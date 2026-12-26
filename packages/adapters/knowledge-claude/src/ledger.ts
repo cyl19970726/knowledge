@@ -1,6 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import {readFile,appendFile} from 'node:fs/promises';
 import type {Pool} from 'pg';
+import type {Question} from '@commerce/knowledge-contracts/v2';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import type {TokenUsage} from './pricing.ts';
 
@@ -13,9 +14,15 @@ export interface SpendSettlement {actualUsd:number;usage:TokenUsage;modelReturne
   /** Protected-name replacements in this call's output (counts only). */
   redactions?:number}
 export interface SpendEntry {id:string;day:string;role:string;operationId:string;model:string;state:'reserved'|'settled'|'released'|'unknown';
-  reservedUsd:number;actualUsd:number|null;usage:TokenUsage|null;requestId:string|null;reason:string|null;createdAt:string;redactions?:number}
+  reservedUsd:number;actualUsd:number|null;usage:TokenUsage|null;requestId:string|null;reason:string|null;createdAt:string;redactions?:number;
+  /** What the call was spent for. Absent in older entries, which count toward the day's total only. */
+  spaceId?:string|null;lane?:SpendLane|null}
+export interface SpendRequest {role:string;operationId:string;model:string;reservedUsd:number;dailyCapUsd:number;now:Date;
+  spaceId?:string|null;lane?:SpendLane|null;
+  /** Part of the day kept for what people ask. Left out, there are no lanes. */
+  personShare?:number}
 export interface SpendLedger {
-  reserve(input:{role:string;operationId:string;model:string;reservedUsd:number;dailyCapUsd:number;now:Date}):Promise<SpendReservation>;
+  reserve(input:SpendRequest):Promise<SpendReservation>;
   settle(id:string,settlement:SpendSettlement):Promise<void>;
   /** The request never reached the provider or was rejected before billing. */
   release(id:string,reason:string):Promise<void>;
@@ -24,24 +31,48 @@ export interface SpendLedger {
   spentToday(now:Date):Promise<number>;
 }
 export const spendDay=(now:Date)=>now.toISOString().slice(0,10);
-const exceeded=(spent:number,reserved:number,cap:number)=>new KnowledgeError('MODEL_DAILY_BUDGET_EXCEEDED',
-  `Daily model budget would be exceeded: ${spent.toFixed(4)} spent or reserved, ${reserved.toFixed(4)} requested, cap ${cap.toFixed(2)} USD`,429);
+export type SpendLane=Question['lane'];
+/** The lanes that share what is not kept for people. A call without a lane is in none of them. */
+export const isOtherLane=(lane:SpendLane|null|undefined):boolean=>!!lane&&lane!=='person';
+export function assertPersonShare(share:number|undefined):void{
+  if(share!==undefined&&!(share>=0&&share<=1))throw new Error('The share kept for people must be between 0 and 1');
+}
+/**
+ * The one rule behind every ledger, in dollars or in calls. The day's cap holds for everyone. Within it all lanes other than `person`
+ * together stop at `1 − personShare`; a call without a lane, or a day without a share, only knows the cap.
+ */
+export function limitReached(input:{used:number;usedByOthers:number;amount:number;cap:number;lane?:SpendLane|null;personShare?:number}):'day'|'lane'|null{
+  if(input.used+input.amount>input.cap)return 'day';
+  // The margin only absorbs binary rounding: a fifth of 200 calls is 40, not 39.
+  return input.personShare!==undefined&&isOtherLane(input.lane)&&input.usedByOthers+input.amount>input.cap*(1-input.personShare)+1e-9?'lane':null;
+}
+function assertWithinBudget(input:SpendRequest,spent:{used:number;usedByOthers:number}):void{
+  const {reservedUsd:amount,dailyCapUsd:cap,lane,personShare}=input,over=limitReached({...spent,amount,cap,lane,personShare});
+  if(over==='day')throw new KnowledgeError('MODEL_DAILY_BUDGET_EXCEEDED',
+    `Daily model budget would be exceeded: ${spent.used.toFixed(4)} spent or reserved, ${amount.toFixed(4)} requested, cap ${cap.toFixed(2)} USD`,429);
+  if(over==='lane')throw new KnowledgeError('MODEL_LANE_BUDGET_EXCEEDED',
+    `The ${lane} lane has reached its part of the daily model budget: ${spent.usedByOthers.toFixed(4)} spent or reserved outside the person lane, ${amount.toFixed(4)} requested, ${personShare} of ${cap.toFixed(2)} USD is kept for people`,429);
+}
+const countedUsd=(entry:SpendEntry)=>entry.state==='released'?0:entry.state==='settled'?entry.actualUsd??0:entry.reservedUsd;
+function spentOn(entries:Iterable<SpendEntry>,day:string){
+  const spent={used:0,usedByOthers:0};
+  for(const entry of entries)if(entry.day===day){spent.used+=countedUsd(entry);if(isOtherLane(entry.lane))spent.usedByOthers+=countedUsd(entry);}
+  return spent;
+}
+const reservedEntry=(input:SpendRequest):SpendEntry=>({id:randomUUID(),day:spendDay(input.now),role:input.role,operationId:input.operationId,model:input.model,state:'reserved',
+  reservedUsd:input.reservedUsd,actualUsd:null,usage:null,requestId:null,reason:null,createdAt:input.now.toISOString(),spaceId:input.spaceId??null,lane:input.lane??null});
 
 export function createMemorySpendLedger():SpendLedger&{entries:SpendEntry[]}{
   const entries:SpendEntry[]=[];
-  const counted=(entry:SpendEntry)=>entry.state==='released'?0:entry.state==='settled'?entry.actualUsd??0:entry.reservedUsd;
-  const spent=(day:string)=>entries.filter(entry=>entry.day===day).reduce((sum,entry)=>sum+counted(entry),0);
   const find=(id:string)=>{const entry=entries.find(item=>item.id===id);if(!entry)throw new Error('Unknown spend reservation');return entry;};
   return {entries,
-    async reserve(input){const day=spendDay(input.now),used=spent(day);
-      if(used+input.reservedUsd>input.dailyCapUsd)throw exceeded(used,input.reservedUsd,input.dailyCapUsd);
-      const entry:SpendEntry={id:randomUUID(),day,role:input.role,operationId:input.operationId,model:input.model,state:'reserved',reservedUsd:input.reservedUsd,
-        actualUsd:null,usage:null,requestId:null,reason:null,createdAt:input.now.toISOString()};
-      entries.push(entry);return {id:entry.id,day,reservedUsd:input.reservedUsd};},
+    async reserve(input){assertWithinBudget(input,spentOn(entries,spendDay(input.now)));
+      const entry=reservedEntry(input);
+      entries.push(entry);return {id:entry.id,day:entry.day,reservedUsd:input.reservedUsd};},
     async settle(id,settlement){Object.assign(find(id),{state:'settled',actualUsd:settlement.actualUsd,usage:settlement.usage,requestId:settlement.requestId,redactions:settlement.redactions??0});},
     async release(id,reason){Object.assign(find(id),{state:'released',reason});},
     async markUnknown(id,reason){Object.assign(find(id),{state:'unknown',reason});},
-    async spentToday(now){return spent(spendDay(now));},
+    async spentToday(now){return spentOn(entries,spendDay(now)).used;},
   };
 }
 
@@ -55,9 +86,11 @@ export async function migrateModelSpend(pool:Pool):Promise<void>{
     CHECK(state<>'settled' OR actual_usd IS NOT NULL))`);
   await pool.query('CREATE INDEX IF NOT EXISTS ccl_knowledge_model_spend_day ON ccl_knowledge_model_spend(day,state)');
   await pool.query('ALTER TABLE ccl_knowledge_model_spend ADD COLUMN IF NOT EXISTS redactions integer NOT NULL DEFAULT 0 CHECK(redactions>=0)');
+  await pool.query(`ALTER TABLE ccl_knowledge_model_spend ADD COLUMN IF NOT EXISTS space_id text,ADD COLUMN IF NOT EXISTS lane text CHECK(lane IN ('fix','person','self'))`);
 }
 
-const COUNTED=`COALESCE(SUM(CASE state WHEN 'released' THEN 0 WHEN 'settled' THEN actual_usd ELSE reserved_usd END),0)::float8`;
+const COUNTED_USD=`SUM(CASE state WHEN 'released' THEN 0 WHEN 'settled' THEN actual_usd ELSE reserved_usd END)`;
+const COUNTED=`COALESCE(${COUNTED_USD},0)::float8`;
 export function createPgSpendLedger(pool:Pool):SpendLedger{
   async function transition(id:string,from:string[],set:string,values:unknown[]){
     const found=await pool.query(`UPDATE ccl_knowledge_model_spend SET ${set},updated_at=now() WHERE id=$1 AND state=ANY($2::text[]) RETURNING id`,[id,from,...values]);
@@ -70,11 +103,11 @@ export function createPgSpendLedger(pool:Pool):SpendLedger{
         await client.query('BEGIN');
         // One lock per day serializes cap checks across processes.
         await client.query("SELECT pg_advisory_xact_lock(hashtext('ccl_knowledge_model_spend'),hashtext($1))",[day]);
-        const used=Number((await client.query(`SELECT ${COUNTED} AS used FROM ccl_knowledge_model_spend WHERE day=$1`,[day])).rows[0].used);
-        if(used+input.reservedUsd>input.dailyCapUsd)throw exceeded(used,input.reservedUsd,input.dailyCapUsd);
+        const spent=(await client.query(`SELECT ${COUNTED} AS used,COALESCE(${COUNTED_USD} FILTER(WHERE lane<>'person'),0)::float8 AS others FROM ccl_knowledge_model_spend WHERE day=$1`,[day])).rows[0];
+        assertWithinBudget(input,{used:Number(spent.used),usedByOthers:Number(spent.others)});
         const id=randomUUID();
-        await client.query(`INSERT INTO ccl_knowledge_model_spend(id,day,role,operation_id,model,state,reserved_usd) VALUES($1,$2,$3,$4,$5,'reserved',$6)`,
-          [id,day,input.role,input.operationId,input.model,input.reservedUsd]);
+        await client.query(`INSERT INTO ccl_knowledge_model_spend(id,day,role,operation_id,model,state,reserved_usd,space_id,lane) VALUES($1,$2,$3,$4,$5,'reserved',$6,$7,$8)`,
+          [id,day,input.role,input.operationId,input.model,input.reservedUsd,input.spaceId??null,input.lane??null]);
         await client.query('COMMIT');
         return {id,day,reservedUsd:input.reservedUsd};
       }catch(error){await client.query('ROLLBACK').catch(()=>undefined);throw error;}
@@ -103,20 +136,16 @@ export function createFileSpendLedger(path:string):SpendLedger{
     return entries;
   }
   const append=async(entry:SpendEntry)=>{await appendFile(path,`${JSON.stringify(entry)}\n`,{mode:0o600});};
-  const counted=(entry:SpendEntry)=>entry.state==='released'?0:entry.state==='settled'?entry.actualUsd??0:entry.reservedUsd;
-  const spent=(entries:Map<string,SpendEntry>,day:string)=>[...entries.values()].filter(entry=>entry.day===day).reduce((sum,entry)=>sum+counted(entry),0);
   const update=(id:string,change:Partial<SpendEntry>)=>serial(async()=>{const entry=(await load()).get(id);
     if(!entry||entry.state!=='reserved')throw new KnowledgeError('MODEL_SPEND_STATE_CONFLICT','Model spend reservation is not in an expected state',409);
     await append({...entry,...change});});
   return {
-    reserve:input=>serial(async()=>{const entries=await load(),day=spendDay(input.now),used=spent(entries,day);
-      if(used+input.reservedUsd>input.dailyCapUsd)throw exceeded(used,input.reservedUsd,input.dailyCapUsd);
-      const entry:SpendEntry={id:randomUUID(),day,role:input.role,operationId:input.operationId,model:input.model,state:'reserved',reservedUsd:input.reservedUsd,
-        actualUsd:null,usage:null,requestId:null,reason:null,createdAt:input.now.toISOString()};
-      await append(entry);return {id:entry.id,day,reservedUsd:input.reservedUsd};}),
+    reserve:input=>serial(async()=>{assertWithinBudget(input,spentOn((await load()).values(),spendDay(input.now)));
+      const entry=reservedEntry(input);
+      await append(entry);return {id:entry.id,day:entry.day,reservedUsd:input.reservedUsd};}),
     settle:(id,s)=>update(id,{state:'settled',actualUsd:s.actualUsd,usage:s.usage,requestId:s.requestId,redactions:s.redactions??0}),
     release:(id,reason)=>update(id,{state:'released',reason}),
     markUnknown:(id,reason)=>update(id,{state:'unknown',reason}),
-    spentToday:now=>serial(async()=>spent(await load(),spendDay(now))),
+    spentToday:now=>serial(async()=>spentOn((await load()).values(),spendDay(now)).used),
   };
 }
