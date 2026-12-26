@@ -28,6 +28,8 @@ export function useFocusBack(view: View): void {
     const places = landing(before.current, view);
     before.current = view;
     if (!places.length) return;
+    // On a phone the whole page scrolls, so what opens would otherwise start halfway down. A picked sentence brings itself into view.
+    if (places[0] === TITLE && !view.open.at(-1)?.said) scrollTo(0, 0);
     let timer = 0, tries = 0;
     const seek = () => {
       if (!lost()) return;
