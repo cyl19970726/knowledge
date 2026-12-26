@@ -53,6 +53,7 @@ export function createPgKnowledgeReceiptPort(pool:Pool):ReceiptPort{
 }
 export * from './operations.ts';
 export * from './sources.ts';
+export {createPgSourcePassages,type PgSourcePassages} from './passages.ts';
 export * from './source-owner.ts';
 export * from './uses.ts';
 export * from './reviews.ts';

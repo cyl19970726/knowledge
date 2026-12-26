@@ -39,6 +39,10 @@
     "./wiki-search-projection": {
       "types": "./dist/types/packages/knowledge/src/wiki-search-projection.d.ts",
       "import": "./dist/wiki-search-projection.js"
+    },
+    "./passages": {
+      "types": "./dist/types/packages/knowledge/src/passages.d.ts",
+      "import": "./dist/passages.js"
     }
   },
   "files": [
@@ -52,7 +56,8 @@
     "wiki-lexical-query",
     "writer-authority",
     "migrations",
-    "wiki-search-projection"
+    "wiki-search-projection",
+    "passages"
   ],
   "scripts": {
     "build": "node ../../scripts/build-knowledge-server.mjs"
