@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import type {Server} from 'node:http';
 import pg from 'pg';
-import {EnvelopeV2Schema,V2_PORTS,type Question} from '@commerce/knowledge-contracts/v2';
+import {DEFAULT_RULES,EnvelopeV2Schema,V2_PORTS,type Question} from '@commerce/knowledge-contracts/v2';
 import {createKnowledgeApplication,createQuestionApplication,type CapabilityContext,type QuestionSeed} from '@commerce/knowledge-application';
 import {createPgKnowledgeReceiptPort,createPgQuestions,createPgSourceRegistry,migrateKnowledgeReadReceipts,migrateQuestions} from '@commerce/knowledge-service-adapter';
 import {createKnowledgeStore} from '@commerce/knowledge-core/store';
@@ -82,11 +82,14 @@ dbTest('v2 routes: nothing without a grant, contract shapes, idempotent writes, 
 
       const take=key(),taken=await send('worker','takeQuestion',want(),{key:take});
       const assignment=EnvelopeV2Schema(V2_PORTS.takeQuestion.result).parse(taken.body).data.assignment!;
-      assert.equal(assignment.question.id,made.question.id);assert.equal(assignment.question.state,'taken');assert.deepEqual(assignment.question.lease,assignment.lease);
+      assert.equal(assignment.question.id,made.question.id);assert.equal(assignment.question.state,'taken');
+      const {id:leaseId,...held}=assignment.lease;assert.deepEqual(assignment.question.lease,held);
       assert.deepEqual([assignment.known,assignment.missing,assignment.lookFor],[[],[made.question.text],[]]);
       assert.deepEqual((await send('worker','takeQuestion',want(),{key:take})).body.data,taken.body.data,'a lost answer is fetched again with the same key');
       const listed=EnvelopeV2Schema(V2_PORTS.questions.result).parse((await send('worker','questions',list)).body).data;
       assert.deepEqual(listed.questions.map(item=>[item.text,item.state]),[['合成：轻土够吗','taken'],['合成：替人问的','waiting']]);
+      const again=await send('person','putQuestion',draft('合成：轻土够吗','person'),{key:key()});
+      assert.deepEqual([again.body.data.question.lease,JSON.stringify([listed,again.body]).includes(leaseId)],[held,false],'who holds it is no secret, the key to it is');
 
       // A stored row that no longer fits the contract stops here instead of going out.
       const client=await pool.connect();
@@ -164,7 +167,7 @@ dbTest('a lease holds until it runs out, moves only with its own id, and an ende
     assert.equal(first.lease.expiresAt,stamp(T0+MINUTE));
     clock.at=T0+MINUTE-1;assert.equal(await take(),null,'still held');
     const renewed=await internal.renew(context,question.id,first.lease.id,120);
-    assert.deepEqual(renewed.lease,{...first.lease,expiresAt:stamp(T0+3*MINUTE-1)});
+    assert.deepEqual(renewed.lease,{takenBy:first.lease.takenBy,expiresAt:stamp(T0+3*MINUTE-1)});
     clock.at=T0+3*MINUTE-2;assert.equal((await list()).state,'taken');
     clock.at=T0+3*MINUTE-1;assert.deepEqual(await list(),question,'a read puts an ended lease back');
     assert.deepEqual((await historyOf(pool,question.id)).map(row=>[row.question.state,row.at.toISOString()]),
@@ -196,6 +199,39 @@ dbTest('a lease holds until it runs out, moves only with its own id, and an ende
     assert.equal((await list(stamp(T0+2*MINUTE))).state,'taken');assert.equal((await list(stamp(T0+3*MINUTE-1))).state,'waiting');
     assert.deepEqual([(await list(stamp(ended-1))).state,(await list(stamp(ended+MINUTE))).state],['taken','waiting']);
     assert.equal(await list(stamp(T0-1)),undefined);
+  });
+});
+
+dbTest('a question that is being digested when its worker dies comes back by itself',{timeout:90_000},async()=>{
+  await withLibrary(async({pool,clock,context,questions})=>{
+    const {internal}=questions,{question}=await internal.put(context,seedOf('合成：消化到一半')),hold=(await internal.take(context,want())).assignment!.lease.id;
+    const {modelCallsPerRound,secondsPerCall}=DEFAULT_RULES.limits,ends=T0+modelCallsPerRound*secondsPerCall*1000;
+    await internal.handBack(context,question.id,hold);
+    const list=async(asOf?:number)=>(await questions.questions(context,{purpose:context.purpose,limit:1,...asOf?{asOf:new Date(asOf).toISOString()}:{}})).questions[0].state;
+    clock.at=ends-1;assert.equal(await list(),'digesting');
+    clock.at=ends+10*MINUTE;assert.equal(await list(),'waiting');
+    assert.deepEqual([await list(ends-1),await list(ends)],['digesting','waiting'],'dated when its time ran out, not when somebody looked');
+    for(const act of [internal.answered,internal.park,internal.handBack])await assert.rejects(act(context,question.id,hold),code('QUESTION_LEASE_INVALID'),'the dead worker cannot come back to it');
+    const next=(await internal.take(context,want())).assignment!;assert.equal(next.question.id,question.id);
+    await internal.handBack(context,question.id,next.lease.id);assert.equal((await internal.answered(context,question.id,next.lease.id)).state,'answered');
+    clock.at+=1000*MINUTE;assert.equal(await list(),'answered','an answer has no deadline');
+    assert.equal((await pool.query('SELECT digest_until,lease_id FROM ccl_knowledge_questions')).rows.every(row=>row.digest_until===null&&row.lease_id===null),true);
+  });
+});
+
+dbTest('merging needs the same words about the same thing, keeps every reason, and lets a mistake reopen an answer',{timeout:90_000},async()=>{
+  await withLibrary(async({pool,context,questions:{internal}})=>{
+    const about=(name:string)=>({about:[{name,pageRef:null}]}),text='合成：哪天开工';
+    const first=await internal.put(context,seedOf(text,{...about('甲厂'),why:'合成理由一'})),other=await internal.put(context,seedOf(text,{...about('乙厂'),why:'合成理由一'}));
+    assert.deepEqual([first.merged,other.merged,(await internal.put(context,seedOf(text,{...about('甲厂'),parent:other.question.id}))).merged],[false,false,false]);
+    const reasons=async()=>(await pool.query<{asked_again:{from:string;why:string}|null}>('SELECT asked_again FROM ccl_knowledge_question_changes WHERE question_id=$1 ORDER BY seq',[first.question.id])).rows.flatMap(row=>row.asked_again?[`${row.asked_again.from} ${row.asked_again.why}`]:[]);
+    for(const why of ['合成理由一','合成理由二','合成理由二'])assert.deepEqual(await internal.put(context,seedOf(text,{...about('甲厂'),why})),{question:first.question,merged:true});
+    assert.deepEqual(await reasons(),['unknown 合成理由二'],'a new reason once, the first one is on the question');
+    const {lease}=(await internal.take(context,want())).assignment!;await internal.handBack(context,first.question.id,lease.id);await internal.answered(context,first.question.id,lease.id);
+    const wrong=await internal.put(context,seedOf(text,{...about('甲厂'),from:'disputed',why:'合成：两边说得不一样'}));
+    assert.deepEqual(wrong,{question:{...first.question,from:'disputed',lane:'fix'},merged:true});
+    assert.deepEqual(await reasons(),['unknown 合成理由二','disputed 合成：两边说得不一样']);
+    assert.equal((await internal.take(context,want())).assignment!.question.id,first.question.id,'and it goes first');
   });
 });
 

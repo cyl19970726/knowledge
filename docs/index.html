@@ -2102,7 +2102,7 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 <tbody>
 <tr>
 <td><code>/put-question</code></td>
-<td>放一道题。只差空格、标点、大小写、全半角的，并成一道</td>
+<td>放一道题。问的是同一样东西、上一级也相同、只差空格、标点、大小写、全半角的，并成一道</td>
 <td><code>questions:write</code></td>
 <td>要</td>
 </tr>
@@ -2123,8 +2123,10 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 <ul>
 <li><strong>三条道</strong>：先“改错的”，再“人问的”，最后“自己想问的”。替人问（<code>from</code> 填 <code>person</code> 或 <code>chat</code>）的主体，身份得是人，不是人的要另有 <code>questions:ask-for-person</code>，没有就退 <code>QUESTION_ORIGIN_FORBIDDEN</code>。</li>
 <li><strong>同一条道里</strong>：先看影响大不大，一样大再比“没把握 ÷ 花多少”，再一样就先来先查。同一道题接连两圈没带来新东西，影响降一档，降到最低为止。</li>
-<li><strong>人又问了一遍</strong>：自己想问的那道挪到“人问的”；改错的留在原处；已经答完、放下的，重新打开。</li>
-<li><strong>租约</strong>：过了期题自动放回去，拿旧租约再来退 <code>QUESTION_LEASE_INVALID</code>，换一个新的幂等键重新领。</li>
+<li><strong>拿不准的不并</strong>：1.5 和 15、-$5 和 $5、16Gb 和 16GB、5 mW 和 5 MW、“停？电够吗”和“停电？够吗”都算两道。<code>about</code> 或 <code>parent</code> 不一样，字一样也算两道。并掉的那一道为什么问，记在底账里。</li>
+<li><strong>又问了一遍</strong>：人问的，自己想问的那道挪到“人问的”。发现写错了、过期了、预测到期了，挪到“改错的”。已经答完、放下的，重新打开。库自己又想到一次，什么都不变。</li>
+<li><strong>租约</strong>：租约号只在领题的回话里给，题上只写谁领着、到几点。过了期题自动放回去，拿旧租约再来退 <code>QUESTION_LEASE_INVALID</code>，换一个新的幂等键重新领。</li>
+<li><strong>消化</strong>：交回去以后有期限，等于一圈最多几次模型调用乘每次最长几秒，过了期题也自动放回去。</li>
 <li><strong>带出来的页</strong>：题挂在某一页上，领的时候带上那页现在的正文，前提是领的人读得到。</li>
 <li>账不改 epoch，不让任何页失效。交答案的口还没开。</li>
 </ul>
