@@ -6,6 +6,8 @@ import {pathToFileURL} from 'node:url';
 import express from 'express';
 import {readPrincipalsFile} from './principals-file.ts';
 import {mountV2Questions} from './v2-questions.ts';
+import type {V2Host} from './v2-route.ts';
+import {libraryIdentities,readLibraryConfig,type LibraryConfig} from './library.ts';
 import type {Express} from 'express';
 import {Pool} from 'pg';
 import {ZodError} from 'zod';
@@ -40,6 +42,13 @@ export interface KnowledgeApiConfig {pool:Pool;
   syntheticFixture?:boolean;feedbackSourceRightsPolicyRef?:string;
   /** Spaces where a reviewing agent may approve pages its own model wrote. None by default. */
   sameModelReviewSpaces?:readonly string[];
+  /** Who writes the library's claims and who checks them. Needs `principals` and a writer grant. */
+  library?:LibraryConfig;
+  /**
+   * What day it is for the library: its questions, claims and rounds. Only whoever builds the API can hand one in. No port, header or variable
+   * moves it, and the start script never sets it. Timeouts and the count of model calls stay on the real clock.
+   */
+  now?:()=>Date;
   /** External model disclosure policy; builds dispatch authorizers that are not supplied explicitly. */
   modelDisclosure?:ModelDisclosurePolicy;authorizeAskDispatch?:Parameters<typeof createAskWikiService>[0]['authorizeExternalDispatch'];
   modelCalls?:ReturnType<typeof createModelCallService>;sourceOwner?:SourceOwnerPort;answerer?:QueryAnswerer;enableSourceIngest?:boolean;compiler?:WikiCompiler;authorizeCompilerDispatch?:Parameters<typeof createWikiCompileApplication>[0]['authorizeExternalDispatch'];sourceReaderIds?:readonly string[];enableMaintenance?:boolean;decisionProvider?:DecisionProvider;authorizeDecisionDispatch?:Parameters<typeof createRelationJudgmentApplication>[0]['authorizeExternalDispatch'];sourcePlanner?:SourcePlanner;authorizeSourcePlannerDispatch?:Parameters<typeof createSourcePlanApplication>[0]['authorizeExternalDispatch'];coordinationPolicy?:Omit<CoordinationPolicy,'providerFingerprint'>}
@@ -71,6 +80,10 @@ export async function createKnowledgeApi(config:KnowledgeApiConfig):Promise<Know
   const principals=apiPrincipals(config);
   for(const {principal} of principals)
     if(!principal.projectId||!principal.spaceIds.length||!principal.purposes.length)throw new Error('Explicit project, space and purpose scope required');
+  if(config.library){
+    if(!config.principals||!config.writerGrant)throw new Error('The library requires its own principals and a trusted writer grant');
+    libraryIdentities(config.library,principals,config.sameModelReviewSpaces);
+  }
   const capabilitiesOf=new Map(principals.map(entry=>[entry.principal.id,entry.capabilities]));
   // Core tables and guard functions must exist before any adapter installs its triggers. Migration does not activate a writer.
   await migrateKnowledge(config.pool);
@@ -324,8 +337,8 @@ export async function createKnowledgeApi(config:KnowledgeApiConfig):Promise<Know
   app.post(`${base}/review-requests/:reviewRequestId/decisions`,route(async(context,req)=>{if(!reviews)throw new KnowledgeError('REVIEW_DISABLED','Reviews are disabled',503);
     return {data:await reviews.decide(capability(context),String(req.params.reviewRequestId),ReviewDecisionSchema.parse(req.body),
       String(req.header('Idempotency-Key')??''))};}));
-  if(config.writerGrant)await mountV2Questions(app,{pool:config.pool,writerGrant:config.writerGrant,store,reader:service,
-    capabilities:id=>capabilitiesOf.get(id)??emptyCapabilities,warnings:config.syntheticFixture?['synthetic_engineering_fixture']:[]});
+  const v2:V2Host={app,now:config.now??(()=>new Date()),capabilities:id=>capabilitiesOf.get(id)??emptyCapabilities,warnings:config.syntheticFixture?['synthetic_engineering_fixture']:[]};
+  if(config.writerGrant)await mountV2Questions(v2,{pool:config.pool,writerGrant:config.writerGrant,store,reader:service});
   return {app,service,research,coordination,listen:()=>new Promise<ReturnType<typeof createHttpServer>>((resolve,reject)=>{const server=createHttpServer(app);
     server.once('error',reject);server.listen(config.port??4311,config.host??'127.0.0.1',()=>resolve(server));})};
 }
@@ -384,7 +397,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
     ...(process.env.KNOWLEDGE_SOURCE_OWNER_URL?{sourceOwner:createHttpSourceOwner({baseUrl:process.env.KNOWLEDGE_SOURCE_OWNER_URL,token:process.env.KNOWLEDGE_SOURCE_OWNER_TOKEN??'',
       supportsBoundedContent:process.env.KNOWLEDGE_SOURCE_OWNER_BOUNDED==='1'})}:{}),
     ...(process.env.KNOWLEDGE_SOURCE_READER_IDS?{sourceReaderIds:list(process.env.KNOWLEDGE_SOURCE_READER_IDS)}:{}),
-    sameModelReviewSpaces:list(process.env.KNOWLEDGE_REVIEW_SAME_MODEL_SPACES),syntheticFixture:process.env.KNOWLEDGE_SYNTHETIC_FIXTURE==='1',...models,
+    library:readLibraryConfig(process.env),sameModelReviewSpaces:list(process.env.KNOWLEDGE_REVIEW_SAME_MODEL_SPACES),syntheticFixture:process.env.KNOWLEDGE_SYNTHETIC_FIXTURE==='1',...models,
     port:Number(process.env.KNOWLEDGE_API_PORT??4311)});
   const server=await api.listen();process.stdout.write(`Knowledge API listening on ${JSON.stringify(server.address())}\n`);
   for(const signal of ['SIGINT','SIGTERM'])process.once(signal,()=>server.close(()=>void pool.end()));
