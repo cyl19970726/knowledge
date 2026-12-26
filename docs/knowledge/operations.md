@@ -111,11 +111,19 @@ Worker 的维护模式须显式开启，并提供确定的项目、空间、用�
 KNOWLEDGE_TEST_CLAUDE_COMMAND="$(command -v claude)" node --import tsx --test packages/adapters/knowledge-claude/test/local-command.real.test.ts
 ```
 
-要重新登录时报 `MODEL_LOGIN_REQUIRED`，额度用完报 `MODEL_RATE_LIMITED`，服务出故障、断网报 `MODEL_UNAVAILABLE`。这三种不算次数，之后十分钟内不再启动命令，审稿单留在队里等下一轮。到了次数上限报 `MODEL_CALL_LIMIT_REACHED`。超时报 `MODEL_CALL_STOPPED`，算一次；一次最长多久，取设置的秒数和作业剩下的时间里短的那个，所以作业自己先知道结果。账的最后一行只写了一半，跳过并记一笔；坏在中间的报 `MODEL_LEDGER_DAMAGED`，停下来等人修，因为上限数不准了。这些结果都是确定的，作业记为 `failed`，不会停在 `outcome_unknown`。
+要重新登录时报 `MODEL_LOGIN_REQUIRED`，额度用完报 `MODEL_RATE_LIMITED`，服务出故障、断网报 `MODEL_UNAVAILABLE`。这三种不算次数，之后十分钟内不再启动命令，审稿单留在队里等下一轮。到了次数上限报 `MODEL_CALL_LIMIT_REACHED`。启动以后先问版本，15 秒还没答，也报 `MODEL_UNAVAILABLE`，资料还没给它。正式那次超时报 `MODEL_CALL_STOPPED`，算一次；一次最长多久，取设置的秒数和作业剩下的时间里短的那个，所以作业自己先知道结果。账的最后一行只写了一半，跳过并记一笔；坏在中间的报 `MODEL_LEDGER_DAMAGED`，停下来等人修，因为上限数不准了。这些结果都是确定的，作业记为 `failed`，不会停在 `outcome_unknown`。
 
-不论用哪种接法，审阅 agent 都不能放行同一个模型写的页（`REVIEW_SAME_MODEL`，同一系列的不同版本也算同一个），这种单子转给人。主体文件里 agent 的 `model` 要照实填，没填也不能放行。某个分库确实要用同一个模型审，把它的空间 id 写进 `KNOWLEDGE_REVIEW_SAME_MODEL_SPACES`（逗号分隔，默认空），API 和审阅 agent 都要设；没写进去的分库照旧不许。这会放松检查，要使用者同意。写的和审的必须是两个主体，这条没有开关。
+不论用哪种接法，审阅 agent 都不能放行同一个模型写的页（`REVIEW_SAME_MODEL`，同一系列的不同版本也算同一个），这种单子转给人。主体文件里 agent 的 `model` 要照实填，没填也不能放行。审阅进程每一轮开头都问一次接口，看主体文件里把自己写成了什么：不是 `agent`、没写模型，或者写的和真在用的不是同一系列，就停下退出，一张也不审。改对主体文件、重启 API 再开。某个分库确实要用同一个模型审，把它的空间 id 写进 `KNOWLEDGE_REVIEW_SAME_MODEL_SPACES`（逗号分隔，默认空），API 和审阅 agent 都要设；没写进去的分库照旧不许。这会放松检查，要使用者同意。写的和审的必须是两个主体，这条没有开关。
 
 其余的仓库测试只用一个假的 `claude` 命令，不调模型。
+
+### 一天的额度按道分（开发工作树候选）
+
+额度可以给“人问的”留一份。设了 `personShare`（0 到 1）以后，“改错的”和“自己想问的”两条道合起来，只能用到一天额度的 `1 − personShare`；人问的能一直用到一天的上限。API 按美元算，本机的 `claude` 命令按次数算，规矩是同一条。
+
+- 一天的上限先看，到了报 `MODEL_DAILY_BUDGET_EXCEEDED`（API）或 `MODEL_CALL_LIMIT_REACHED`（本机）。只是自己那一份用完，报 `MODEL_LANE_BUDGET_EXCEEDED`。这几种都没有调到模型，不花钱、不算次数。
+- 账里每一笔记着是哪个空间、哪条道。没说是哪条道的，和早先的老账，只算进一天的总数。
+- 现在没有环境变量能设它，启动程序也没传，所以默认不分道，和以前一样。等自己一圈一圈查的那个循环写好再接上。
 
 ## 配置多个调用主体（K5 开发工作树候选）
 

@@ -3,7 +3,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import type {Message,MessageCreateParamsNonStreaming,MessageCountTokensParams,OutputConfig,TextBlockParam} from '@anthropic-ai/sdk/resources/messages/messages';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {modelPrice,outputAllowance,usageCost,worstCaseCost,PRICE_TABLE_VERSION,type TokenUsage} from './pricing.ts';
-import type {SpendLedger} from './ledger.ts';
+import {assertPersonShare,type SpendLane,type SpendLedger} from './ledger.ts';
 import type {Redactor} from './redaction.ts';
 
 export type Effort=NonNullable<OutputConfig['effort']>;
@@ -53,7 +53,9 @@ export function createAnthropicTransport(options:{apiKey:string;timeoutMs?:numbe
   };
 }
 
-export interface ClaudeModelConfig {model:string;effort:Effort;maxCallUsd:number;dailyCapUsd:number;maxOutputTokens:number;minOutputTokens?:number}
+export interface ClaudeModelConfig {model:string;effort:Effort;maxCallUsd:number;dailyCapUsd:number;maxOutputTokens:number;minOutputTokens?:number;
+  /** Part of the daily cap kept for what people ask. Left out, every call only knows the cap. */
+  personShare?:number}
 export interface ModelCallInput {
   role:string;operationId:string;system:string;
   /** Large stable context placed before the volatile prompt and marked for caching. */
@@ -63,6 +65,8 @@ export interface ModelCallInput {
   maxMoneyUsd?:number|null;maxOutputTokens?:number;signal:AbortSignal;now?:Date;
   /** When the waiting job gives up. The local command ends itself before that; the API relies on `signal`. */
   deadline?:string;
+  /** What the call is spent for. Without a lane it counts toward the day's total only. */
+  spaceId?:string|null;lane?:SpendLane|null;
 }
 export interface ModelCallResult {
   outcome:'completed'|'refused'|'truncated';text:string;usage:TokenUsage;costUsd:number;reservedUsd:number;
@@ -81,6 +85,7 @@ export function validateModelConfig(config:ClaudeModelConfig):ClaudeModelConfig{
   modelPrice(config.model);
   const money=(value:number,name:string)=>{if(!Number.isFinite(value)||value<=0)throw new Error(`${name} must be a positive USD amount`);};
   money(config.maxCallUsd,'Per-call cap');money(config.dailyCapUsd,'Daily cap');
+  assertPersonShare(config.personShare);
   if(config.maxCallUsd>config.dailyCapUsd)throw new Error('Per-call cap cannot exceed the daily cap');
   if(!Number.isSafeInteger(config.maxOutputTokens)||config.maxOutputTokens<1024||config.maxOutputTokens>128_000)throw new Error('Output token ceiling must be 1024..128000');
   if(!['low','medium','high','xhigh','max'].includes(config.effort))throw new Error('Unknown effort level');
@@ -89,7 +94,7 @@ export function validateModelConfig(config:ClaudeModelConfig):ClaudeModelConfig{
 
 /** Errors the port raises only when no request was billed. Anything else may follow a billed dispatch
  * (for example a ledger conflict while settling), so callers must treat it as an unknown outcome. */
-export const UNBILLED_MODEL_ERRORS:ReadonlySet<string>=new Set(['MODEL_BUDGET_EXCEEDED','MODEL_DAILY_BUDGET_EXCEEDED','MODEL_PRICE_UNKNOWN',
+export const UNBILLED_MODEL_ERRORS:ReadonlySet<string>=new Set(['MODEL_BUDGET_EXCEEDED','MODEL_DAILY_BUDGET_EXCEEDED','MODEL_LANE_BUDGET_EXCEEDED','MODEL_PRICE_UNKNOWN',
   'MODEL_CALL_REJECTED','MODEL_RATE_LIMITED','MODEL_UNAVAILABLE']);
 /** A provider error raised before anything was billed: a request the provider refuses outright (4xx) is
  * MODEL_CALL_REJECTED; rate limits and outages keep their own codes so callers know a later retry can succeed. */
@@ -126,7 +131,8 @@ export function createClaudeModelPort(options:{transport:ClaudeTransport;ledger:
       if(maxTokens<(config.minOutputTokens??1024))
         throw new KnowledgeError('MODEL_BUDGET_EXCEEDED',`Money cap ${cap} USD cannot cover ${inputTokens} input tokens and a useful answer`,422);
       const reservedUsd=worstCaseCost(config.model,inputTokens,maxTokens);
-      const reservation=await options.ledger.reserve({role:input.role,operationId:input.operationId,model:config.model,reservedUsd,dailyCapUsd:config.dailyCapUsd,now:input.now??now()});
+      const reservation=await options.ledger.reserve({role:input.role,operationId:input.operationId,model:config.model,reservedUsd,dailyCapUsd:config.dailyCapUsd,now:input.now??now(),
+        spaceId:input.spaceId,lane:input.lane,personShare:config.personShare});
       let message:Message,requestId:string|null;
       try{({message,requestId}=await options.transport.send({...base,max_tokens:maxTokens},input.signal));}
       catch(error){
