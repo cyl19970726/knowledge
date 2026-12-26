@@ -92,28 +92,38 @@ Worker 的维护模式须显式开启，并提供确定的项目、空间、用�
 | `KNOWLEDGE_CLAUDE_LOCAL_ENABLED` | `1` 时启用。 |
 | `KNOWLEDGE_CLAUDE_LOCAL_LEDGER_FILE` | 必填，绝对路径。每次调用记一笔：角色、模型、用时、字数、按标价折合的美元（只作参考）。不记资料内容。API 和审阅 agent 要填同一个文件，上限才是合起来算的。 |
 | `KNOWLEDGE_CLAUDE_LOCAL_CALLS_PER_ROUND` / `..._CALLS_PER_DAY` / `..._SECONDS_PER_CALL` | 一圈最多几次、一天最多几次（按 UTC 日）、一次最长几秒。默认 40、200、180。 |
-| `KNOWLEDGE_CLAUDE_LOCAL_MODELS` | 按角色换模型，只收 `haiku` 和 `sonnet`，例如 `ask=sonnet`。默认审稿 `review_agent` 用 `sonnet`，其余用 `haiku`。写页和审稿设成同一个，启动就报错，除非设了下面的 `KNOWLEDGE_REVIEW_SAME_MODEL_SPACES`。 |
+| `KNOWLEDGE_CLAUDE_LOCAL_MODELS` | 按角色换模型，只收 `haiku` 和 `sonnet`，例如 `ask=sonnet`。默认审稿 `review_agent` 用 `sonnet`，其余用 `haiku`。写页和审稿设成同一个，启动就报错，除非这个进程管的每个分库都写在下面的 `KNOWLEDGE_REVIEW_SAME_MODEL_SPACES` 里。 |
 | `KNOWLEDGE_CLAUDE_LOCAL_COMMAND` | 命令的位置，默认 `claude`。 |
 | `KNOWLEDGE_CLAUDE_ROLES` | 同上表，但不含 `model_call`：通用模型调用只走 API。 |
 
 外发规则和遮名字的规则与 API 接法相同。审阅 agent 的同名设置加前缀 `KNOWLEDGE_REVIEW_AGENT_CLAUDE_LOCAL_`，这时不用填 `KNOWLEDGE_REVIEW_AGENT_SPEND_FILE`。
 
-命令在一个空的临时文件夹里跑，用完就删；进程被杀、没来得及删的，下次启动时清掉。资料只从标准输入进；系统提示词放在私有文件里，不写在命令行上。不给它任何工具，不读任何设置，也不把 `ANTHROPIC_API_KEY` 传给它。
+命令在一个空的临时文件夹里跑，用完就删；进程被杀时，命令和它起的东西跟着停；没来得及删的文件夹，下次启动时清掉。资料只从标准输入进；系统提示词放在私有文件里，不写在命令行上。不给它任何工具，不读任何设置，也不把 `ANTHROPIC_API_KEY` 传给它。
 
 - 资料照原文递进去，里面的文字不会被当成文件引用展开；另外还有一条禁止读文件的规则，一道失效了还有另一道。
-- 这个命令会把登录账号的邮箱放在资料前面，这里用它的扩展点去掉了。万一哪天去不掉，还有一道：回答里出现资料里没有的邮箱地址，整份退回，报 `MODEL_ADDED_ADDRESS`。账和报错里都不写那个地址。
+- 这个命令会把登录账号的邮箱放在资料前面，这里用它的扩展点去掉了。去不去得掉要看命令的版本，所以只用验过的版本。另外，回答里出现资料里没有的邮箱地址，整份退回，报 `MODEL_ADDED_ADDRESS`；这一道只管回答，拦不住地址发给模型。账和报错里都不写那个地址。
 
-**升级 `claude` 以后要跑一次下面这条**。它用真的命令接一个本机假服务器，不调模型，也不用登录，看本机文件的内容、账号的邮箱有没有跟着发出去，再看几种失败认不认得出。装好依赖、跑过 `npm run build:knowledge-server` 以后，在仓库根目录：
+**只用验过的版本。** 每次调用前先问命令的版本，没验过就不把资料交给它，报 `MODEL_COMMAND_UNCHECKED`，不算次数；回答里报的版本对不上，回答也不要，算一次。两种都停十分钟。
+
+**升级 `claude` 以后先跑下面这条**，两个测试都过了，再把版本号加进 `packages/adapters/knowledge-claude/src/command-versions.ts`，重新打包、重启。它用真的命令接一个本机假服务器，不调模型，也不用登录，看本机文件的内容、账号的邮箱有没有跟着发出去，再看几种失败认不认得出。装好依赖、跑过 `npm run build:knowledge-server` 以后，在仓库根目录：
 
 ```sh
 KNOWLEDGE_TEST_CLAUDE_COMMAND="$(command -v claude)" node --import tsx --test packages/adapters/knowledge-claude/test/local-command.real.test.ts
 ```
 
-要重新登录时报 `MODEL_LOGIN_REQUIRED`，额度用完报 `MODEL_RATE_LIMITED`，服务出故障、断网报 `MODEL_UNAVAILABLE`。这三种不算次数，之后十分钟内不再启动命令，审稿单留在队里等下一轮。到了次数上限报 `MODEL_CALL_LIMIT_REACHED`。超时报 `MODEL_CALL_STOPPED`，算一次；一次最长多久，取设置的秒数和作业剩下的时间里短的那个，所以作业自己先知道结果。账的最后一行只写了一半，跳过并记一笔；坏在中间的报 `MODEL_LEDGER_DAMAGED`，停下来等人修，因为上限数不准了。这些结果都是确定的，作业记为 `failed`，不会停在 `outcome_unknown`。
+要重新登录时报 `MODEL_LOGIN_REQUIRED`，额度用完报 `MODEL_RATE_LIMITED`，服务出故障、断网报 `MODEL_UNAVAILABLE`。这三种不算次数，之后十分钟内不再启动命令，审稿单留在队里等下一轮。到了次数上限报 `MODEL_CALL_LIMIT_REACHED`。启动以后先问版本，15 秒还没答，也报 `MODEL_UNAVAILABLE`，资料还没给它。正式那次超时报 `MODEL_CALL_STOPPED`，算一次；一次最长多久，取设置的秒数和作业剩下的时间里短的那个，所以作业自己先知道结果。账的最后一行只写了一半，跳过并记一笔；坏在中间的报 `MODEL_LEDGER_DAMAGED`，停下来等人修，因为上限数不准了。这些结果都是确定的，作业记为 `failed`，不会停在 `outcome_unknown`。
 
-不论用哪种接法，审阅 agent 都不能放行同一个模型写的页（`REVIEW_SAME_MODEL`，同一系列的不同版本也算同一个），这种单子转给人。主体文件里 agent 的 `model` 要照实填，没填也不能放行。某个分库确实要用同一个模型审，把它的空间 id 写进 `KNOWLEDGE_REVIEW_SAME_MODEL_SPACES`（逗号分隔，默认空），API 和审阅 agent 都要设。这会放松检查，要使用者同意。写的和审的必须是两个主体，这条没有开关。
+不论用哪种接法，审阅 agent 都不能放行同一个模型写的页（`REVIEW_SAME_MODEL`，同一系列的不同版本也算同一个），这种单子转给人。主体文件里 agent 的 `model` 要照实填，没填也不能放行。审阅进程每一轮开头都问一次接口，看主体文件里把自己写成了什么：不是 `agent`、没写模型，或者写的和真在用的不是同一系列，就停下退出，一张也不审。改对主体文件、重启 API 再开。某个分库确实要用同一个模型审，把它的空间 id 写进 `KNOWLEDGE_REVIEW_SAME_MODEL_SPACES`（逗号分隔，默认空），API 和审阅 agent 都要设；没写进去的分库照旧不许。这会放松检查，要使用者同意。写的和审的必须是两个主体，这条没有开关。
 
 其余的仓库测试只用一个假的 `claude` 命令，不调模型。
+
+### 一天的额度按道分（开发工作树候选）
+
+额度可以给“人问的”留一份。设了 `personShare`（0 到 1）以后，“改错的”和“自己想问的”两条道合起来，只能用到一天额度的 `1 − personShare`；人问的能一直用到一天的上限。API 按美元算，本机的 `claude` 命令按次数算，规矩是同一条。
+
+- 一天的上限先看，到了报 `MODEL_DAILY_BUDGET_EXCEEDED`（API）或 `MODEL_CALL_LIMIT_REACHED`（本机）。只是自己那一份用完，报 `MODEL_LANE_BUDGET_EXCEEDED`。这几种都没有调到模型，不花钱、不算次数。
+- 账里每一笔记着是哪个空间、哪条道。没说是哪条道的，和早先的老账，只算进一天的总数。
+- 现在没有环境变量能设它，启动程序也没传，所以默认不分道，和以前一样。等自己一圈一圈查的那个循环写好再接上。
 
 ## 配置多个调用主体（K5 开发工作树候选）
 

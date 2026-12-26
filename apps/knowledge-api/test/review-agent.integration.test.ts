@@ -1,13 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash,randomUUID} from 'node:crypto';
-import type {Server} from 'node:http';
+import {createServer,type Server} from 'node:http';
+import {spawn} from 'node:child_process';
+import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join,resolve} from 'node:path';
 import pg from 'pg';
 import type {Message} from '@anthropic-ai/sdk/resources/messages/messages';
 import {readTestDatabase} from '../../../scripts/runtime/test-database.mjs';
 import {seedKnowledgeSyntheticFixture} from '../../../scripts/runtime/knowledge-synthetic-fixture.ts';
 import {createKnowledgeApi,tokenSha256,type ApiPrincipal} from '../src/index.ts';
-import {reviewAgentClient} from '../src/review-agent.ts';
+import {reviewAgentClient,reviewAgentEnv,wronglyDeclared} from '../src/review-agent.ts';
 import {createKnowledgeClient} from '../../../packages/knowledge-client/src/index.ts';
 import type {WikiCompiler} from '../../../packages/knowledge-application/src/wiki-compile.ts';
 import {createReviewAgent,createClaudeModelPort,createMemorySpendLedger,type ClaudeTransport} from '../../../packages/adapters/knowledge-claude/src/index.ts';
@@ -15,6 +19,42 @@ import {createReviewAgent,createClaudeModelPort,createMemorySpendLedger,type Cla
 const url=readTestDatabase(),dbTest=url?test:test.skip;
 const zero={modelCalls:{state:'known' as const,value:0},tokens:{state:'known' as const,value:0},money:{state:'known' as const,amount:0,currency:'USD',source:'synthetic-local-fixture'}};
 const code=(value:string)=>(error:unknown)=>!!error&&typeof error==='object'&&'code'in error&&error.code===value;
+
+test('the review agent may use the writer\'s model only in a space that is named',()=>{
+  const env=(space:string)=>({KNOWLEDGE_REVIEW_AGENT_CLAUDE_LOCAL_ENABLED:'1',KNOWLEDGE_REVIEW_AGENT_CLAUDE_LOCAL_LEDGER_FILE:'/private/calls.jsonl',
+    KNOWLEDGE_REVIEW_AGENT_CLAUDE_LOCAL_MODELS:'review_agent=haiku',KNOWLEDGE_REVIEW_SAME_MODEL_SPACES:'trial',KNOWLEDGE_REVIEW_AGENT_API_URL:'http://127.0.0.1:1',
+    KNOWLEDGE_REVIEW_AGENT_TOKEN_FILE:'/private/token',KNOWLEDGE_API_PROJECT_ID:'p',KNOWLEDGE_REVIEW_AGENT_SPACE_ID:space});
+  assert.equal(reviewAgentEnv(env('trial')).local!.local.models.review_agent,'haiku');
+  assert.throws(()=>reviewAgentEnv(env('main')),/KNOWLEDGE_REVIEW_AGENT_CLAUDE_LOCAL_MODELS: .* does not name main$/);
+});
+
+test('what the principals file says about the review agent must be what it runs',()=>{
+  const agent=(model:string|null)=>({kind:'agent' as const,model});
+  for(const [declared,model] of [['claude-sonnet-5-5','sonnet'],['claude-sonnet-5-5','claude-sonnet-5-6'],['Synthetic-X','synthetic-x']])assert.equal(wronglyDeclared(agent(declared),model),null);
+  assert.match(wronglyDeclared(agent('claude-sonnet-5-5'),'haiku')!,/as an agent running claude-sonnet-5-5, but it runs haiku/);
+  for(const [actor,said] of [[agent(null),'an agent without a model'],[{kind:'human' as const,model:null},'a human'],[{kind:'human' as const,model:'claude-sonnet-5-5'},'a human'],[{kind:'service' as const,model:null},'a service'],[null,'nothing'],[undefined,'nothing']] as const)
+    assert.ok(wronglyDeclared(actor,'sonnet')!.includes(`declares this review agent as ${said}, but it runs sonnet`),said);
+});
+
+test('declared as another model, the review agent stops before it looks at the queue',{timeout:60_000},async()=>{
+  const folder=mkdtempSync(join(tmpdir(),'review-agent-')),tokenFile=join(folder,'token'),asked:string[]=[];let actor:object={kind:'agent',model:'claude-sonnet-5-5'};
+  writeFileSync(tokenFile,'synthetic-token',{mode:0o600});
+  const server=createServer((req,res)=>{const path=new URL(req.url!,'http://localhost').pathname.split('/knowledge/')[1];asked.push(path);
+    res.setHeader('content-type','application/json');res.end(JSON.stringify({contractVersion:'1.0.0',requestId:randomUUID(),effectiveScope:{projectId:'p',spaceId:'s'},observedAt:new Date().toISOString(),warnings:[],
+      data:path==='capabilities'?{permittedActions:[],purposes:['exploration_reading'],profiles:[],mode:'ready',contractVersion:'1.0.0',policyVersion:'synthetic',limits:{},actor}:{items:[]}}));});
+  await new Promise<void>(done=>server.listen(0,'127.0.0.1',done));
+  const once=()=>new Promise<{code:number|null;said:string}>(done=>{const address=server.address();assert.ok(address&&typeof address!=='string');
+    const child=spawn(process.execPath,['--import','tsx',resolve(import.meta.dirname,'../src/review-agent.ts'),'--once'],{stdio:['ignore','ignore','pipe'],env:{...process.env,
+      KNOWLEDGE_REVIEW_AGENT_CLAUDE_LOCAL_ENABLED:'1',KNOWLEDGE_REVIEW_AGENT_CLAUDE_LOCAL_COMMAND:join(folder,'never-started'),KNOWLEDGE_REVIEW_AGENT_CLAUDE_LOCAL_LEDGER_FILE:join(folder,'calls.jsonl'),
+      KNOWLEDGE_REVIEW_AGENT_API_URL:`http://127.0.0.1:${address.port}`,KNOWLEDGE_REVIEW_AGENT_TOKEN_FILE:tokenFile,KNOWLEDGE_API_PROJECT_ID:'p',KNOWLEDGE_REVIEW_AGENT_SPACE_ID:'s'}});
+    let said='';child.stderr.setEncoding('utf8').on('data',(text:string)=>{said+=text;});child.on('close',code=>done({code,said}));});
+  try{
+    assert.deepEqual(await once(),{code:0,said:''});assert.deepEqual(asked.splice(0),['capabilities','review-requests']);
+    actor={kind:'agent',model:'claude-haiku-5-5'};
+    const stopped=await once();assert.equal(stopped.code,1);assert.match(stopped.said,/claude-haiku-5-5, but it runs sonnet/);
+    assert.deepEqual(asked,['capabilities'],'the queue is never read');
+  }finally{await new Promise(done=>server.close(done));rmSync(folder,{recursive:true,force:true});}
+});
 
 dbTest('review agent over HTTP: decides supported candidates, escalates sensitive ones, never sees its own queue entries',{timeout:120_000},async()=>{
   const admin=new pg.Pool({connectionString:url!,max:2}),schema=`review_agent_${randomUUID().replaceAll('-','')}`;
@@ -36,6 +76,8 @@ dbTest('review agent over HTTP: decides supported candidates, escalates sensitiv
     server=await api.listen();const address=server.address();assert.ok(address&&typeof address!=='string');
     const as=(token:string,port=address.port)=>createKnowledgeClient({baseUrl:`http://127.0.0.1:${port}`,scope,headers:{Authorization:`Bearer ${token}`}});
     const proposer=as(tokens.proposer),agentHttp=as(tokens.agent);
+    assert.deepEqual((await agentHttp.capabilities({includeActor:true})).data.actor,{kind:'agent',model:'claude-opus-5-5'},'what the operator declared');
+    assert.equal('actor' in (await agentHttp.capabilities()).data,false,'only for those who ask');
 
     async function candidate(question:string){
       const text=`合成来源：${question}。${randomUUID()}`;

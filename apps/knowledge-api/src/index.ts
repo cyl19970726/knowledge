@@ -179,6 +179,7 @@ export async function createKnowledgeApi(config:KnowledgeApiConfig):Promise<Know
     ...sourceIntake&&caps.actions.includes('ingest:mentions')&&caps.actions.includes('ingest:read')?['recordEntityMentions']:[]],
     purposes:context.principal.purposes,profiles,mode:config.writerGrant?'ready':'read_only',contractVersion:CONTRACT_VERSION,policyVersion:service.policyVersion,
     ...(req.query.recovery==='1'?{recoveryScope:digest({principalId:context.principal.id,clientInstallationId:context.principal.clientInstallationId,projectId:context.scope.projectId,spaceId:context.scope.spaceId})}:{}),
+    ...(req.query.actor==='1'?{actor:context.principal.actor??null}:{}),
     limits:{queryItems:100,graphNodes:200,receiptTtlSeconds:900,queryIdentityLexicalVersion:2}}};}));
   app.get(`${base}/profiles`,route(async()=>({data:profiles})));
   app.post(`${base}/query`,route((context,req)=>service.query(context,QueryRequestSchema.parse(req.body))));
@@ -347,7 +348,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
     throw new Error('Knowledge writer grant is malformed');
   const list=(value:string|undefined)=>value?.split(',').map(x=>x.trim()).filter(Boolean)??[];
   const pool=new Pool({connectionString:databaseUrl});
-  const claude=readClaudeRuntimeConfig(process.env),local=readLocalClaudeConfig(process.env),settings=claude??local;
+  const claude=readClaudeRuntimeConfig(process.env),local=readLocalClaudeConfig(process.env,spaceIds),settings=claude??local;
   let models:Partial<KnowledgeApiConfig>={};
   if(settings){
     if(!grant)throw new Error('Claude providers require a trusted KNOWLEDGE_WRITER_GRANT_JSON capability');

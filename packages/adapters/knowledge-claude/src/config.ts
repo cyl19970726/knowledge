@@ -47,13 +47,15 @@ export type LocalRole=typeof LOCAL_ROLES[number];
 const LOCAL_MODELS=['haiku','sonnet'] as const;
 export type LocalModel=typeof LOCAL_MODELS[number];
 export interface LocalClaudeConfig {command:string;ledgerFile:string;models:Readonly<Record<LocalRole,LocalModel>>;
-  callsPerRound:number;callsPerDay:number;secondsPerCall:number}
+  callsPerRound:number;callsPerDay:number;secondsPerCall:number;
+  /** Part of the day's calls kept for what people ask. Left out, there are no lanes. */
+  personShare?:number}
 export interface LocalClaudeRuntimeConfig extends Pick<ClaudeRuntimeConfig,'disclosure'|'redactionFile'> {local:LocalClaudeConfig;roles:ReadonlySet<LocalRole>}
 /** Reading, comparing, writing and answering use the small model; reviewing uses the larger one. */
 const LOCAL_MODEL_DEFAULTS:Record<LocalRole,LocalModel>={source_plan:'haiku',relation_judgment:'haiku',wiki_compile:'haiku',ask:'haiku',review_agent:'sonnet'};
 
-/** Off unless explicitly enabled, and never together with the API. */
-export function readLocalClaudeConfig(env:Record<string,string|undefined>):LocalClaudeRuntimeConfig|undefined{
+/** Off unless explicitly enabled, and never together with the API. `spaces`: every space this process works for. */
+export function readLocalClaudeConfig(env:Record<string,string|undefined>,spaces:readonly string[]):LocalClaudeRuntimeConfig|undefined{
   const flag=env.KNOWLEDGE_CLAUDE_LOCAL_ENABLED;
   if(flag===undefined||flag==='0')return undefined;
   if(flag!=='1')throw new Error('KNOWLEDGE_CLAUDE_LOCAL_ENABLED must be 0 or 1');
@@ -67,7 +69,9 @@ export function readLocalClaudeConfig(env:Record<string,string|undefined>):Local
   const models={...LOCAL_MODEL_DEFAULTS};
   for(const item of list(env.KNOWLEDGE_CLAUDE_LOCAL_MODELS)){const [role,model]=item.split('=');
     models[known('KNOWLEDGE_CLAUDE_LOCAL_MODELS',role,LOCAL_ROLES)]=known('KNOWLEDGE_CLAUDE_LOCAL_MODELS',model,LOCAL_MODELS);}
-  if(models.wiki_compile===models.review_agent&&!list(env.KNOWLEDGE_REVIEW_SAME_MODEL_SPACES).length)throw new Error('KNOWLEDGE_CLAUDE_LOCAL_MODELS: wiki_compile and review_agent must use different models');
+  const allowed=list(env.KNOWLEDGE_REVIEW_SAME_MODEL_SPACES),strict=spaces.filter(space=>!allowed.includes(space));
+  if(models.wiki_compile===models.review_agent&&(strict.length||!spaces.length))
+    throw new Error(`KNOWLEDGE_CLAUDE_LOCAL_MODELS: wiki_compile and review_agent must use different models; KNOWLEDGE_REVIEW_SAME_MODEL_SPACES does not name ${strict.join(', ')||'any space of this process'}`);
   const roles=list(env.KNOWLEDGE_CLAUDE_ROLES).map(role=>known('KNOWLEDGE_CLAUDE_ROLES',role,LOCAL_ROLES));
   return {roles:new Set(roles.length?roles:LOCAL_ROLES),...readSharingRules(env),
     local:{command:env.KNOWLEDGE_CLAUDE_LOCAL_COMMAND?.trim()||'claude',ledgerFile,models,callsPerRound:limit('KNOWLEDGE_CLAUDE_LOCAL_CALLS_PER_ROUND',40),
