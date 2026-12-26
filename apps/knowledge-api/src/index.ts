@@ -24,7 +24,8 @@ import {createPgReviewPort,migrateKnowledgeReviews,lookupCapabilityOperation,get
   createPgFeedbackResearchPort,createPgKnowledgeAnswers,migrateKnowledgeAnswers,createPgSourceIntake,migrateSourceIntake,createPgWikiCompilations,migrateWikiCompilations,createPgWikiCompileStage,migrateMaintenanceTasks,createPgMaintenanceTasks,migrateWikiLint,createPgWikiLint,migrateRelationJudgments,createPgRelationJudgments,migrateSourcePlans,createPgSourcePlans,migrateCoordinationRuns,createPgCoordinationRuns,migrateSemanticSweeps,createPgSemanticSweep} from '@commerce/knowledge-service-adapter';
 import {createModelDisclosureAuthorizer,type ModelDisclosurePolicy,createModelCallService,readClaudeRuntimeConfig,readApiKeyFile,createAnthropicTransport,
   createPgSpendLedger,migrateModelSpend,createClaudeModelPort,createClaudeAnswerer,createClaudeSourcePlanner,createClaudeWikiCompiler,createClaudeDecisionProvider,
-  createPgModelCallStore,migrateModelCalls,readRedactionFile,createRedactor} from '@commerce/knowledge-claude-adapter';
+  createPgModelCallStore,migrateModelCalls,readRedactionFile,createRedactor,
+  readLocalClaudeConfig,createLocalClaudePorts,type ClaudeModelPort} from '@commerce/knowledge-claude-adapter';
 import {ExactSetReadSchema,ModelCallRequestSchema,ReviewQueueRequestSchema,CONTRACT_VERSION,CatalogRequestSchema,CompareRequestSchema,GraphRequestSchema,HistoryRequestSchema,KnowledgeRefSchema,QueryRequestSchema,ReadReceiptSchema,
   SourceUpsertSchema,ResearchRequestSchema,CancelRequestSchema,OperationLookupSchema,UseInputSchema,FeedbackInputSchema,ChangesRequestSchema,
   ReviewRequestSchema,ReviewDecisionSchema,FeedbackSourceRequestSchema,AskRequestSchema,SourceEventRequestSchema,EntityMentionExtractionSchema,WikiCompileRequestSchema,MaintenanceCollectRequestSchema,LintRequestSchema,RelationJudgmentRequestSchema,SearchProjectionBuildRequestSchema,SourcePlanRequestSchema,SemanticSweepApiRequestSchema,AnswerResearchRequestSchema} from '@commerce/knowledge-contracts';
@@ -36,6 +37,8 @@ export interface KnowledgeApiConfig {pool:Pool;
   token?:string;principal?:Principal;principals?:readonly ApiPrincipal[];port?:number;host?:string;
   writerGrant?:KnowledgeWriterGrant;enableSyntheticResearch?:boolean;researchProvider?:SyntheticResearchProvider;capabilities?:CapabilityPrincipal;
   syntheticFixture?:boolean;feedbackSourceRightsPolicyRef?:string;
+  /** Spaces where a reviewing agent may approve pages its own model wrote. None by default. */
+  sameModelReviewSpaces?:readonly string[];
   /** External model disclosure policy; builds dispatch authorizers that are not supplied explicitly. */
   modelDisclosure?:ModelDisclosurePolicy;authorizeAskDispatch?:Parameters<typeof createAskWikiService>[0]['authorizeExternalDispatch'];
   modelCalls?:ReturnType<typeof createModelCallService>;sourceOwner?:SourceOwnerPort;answerer?:QueryAnswerer;enableSourceIngest?:boolean;compiler?:WikiCompiler;authorizeCompilerDispatch?:Parameters<typeof createWikiCompileApplication>[0]['authorizeExternalDispatch'];sourceReaderIds?:readonly string[];enableMaintenance?:boolean;decisionProvider?:DecisionProvider;authorizeDecisionDispatch?:Parameters<typeof createRelationJudgmentApplication>[0]['authorizeExternalDispatch'];sourcePlanner?:SourcePlanner;authorizeSourcePlannerDispatch?:Parameters<typeof createSourcePlanApplication>[0]['authorizeExternalDispatch'];coordinationPolicy?:Omit<CoordinationPolicy,'providerFingerprint'>}
@@ -90,7 +93,7 @@ export async function createKnowledgeApi(config:KnowledgeApiConfig):Promise<Know
   const sourceRegistry=createPgSourceRegistry(config.pool,{writerGrant:config.writerGrant,readerIds:config.sourceReaderIds??principals.map(entry=>entry.principal.id)});
   const sources=createSourceApplication(sourceRegistry);
   const useFeedback=createUseFeedbackApplication(createPgUseFeedbackPort(config.pool,{writerGrant:config.writerGrant}));
-  const reviews=config.writerGrant?createReviewApplication(createPgReviewPort(config.pool,config.writerGrant,sourceRegistry)):null;
+  const reviews=config.writerGrant?createReviewApplication(createPgReviewPort(config.pool,config.writerGrant,sourceRegistry,config.sameModelReviewSpaces)):null;
   const feedbackSources=config.writerGrant&&config.feedbackSourceRightsPolicyRef?
     createFeedbackSourceApplication(createPgFeedbackSourcePort(config.pool,{writerGrant:config.writerGrant,rightsPolicyRef:config.feedbackSourceRightsPolicyRef})):null;
   const service=createKnowledgeApplication({store,receipts,sources:routeSourceOwners(sourceRegistry,config.sourceOwner)});
@@ -344,24 +347,30 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
     throw new Error('Knowledge writer grant is malformed');
   const list=(value:string|undefined)=>value?.split(',').map(x=>x.trim()).filter(Boolean)??[];
   const pool=new Pool({connectionString:databaseUrl});
-  const claude=readClaudeRuntimeConfig(process.env);
+  const claude=readClaudeRuntimeConfig(process.env),local=readLocalClaudeConfig(process.env),settings=claude??local;
   let models:Partial<KnowledgeApiConfig>={};
-  if(claude){
+  if(settings){
     if(!grant)throw new Error('Claude providers require a trusted KNOWLEDGE_WRITER_GRANT_JSON capability');
-    await migrateModelSpend(pool);await migrateModelCalls(pool);
-    const redactor=claude.redactionFile?createRedactor(readRedactionFile(claude.redactionFile)):undefined;
-    const transport=createAnthropicTransport({apiKey:readApiKeyFile(claude.apiKeyFile)}),ledger=createPgSpendLedger(pool);
-    const port=createClaudeModelPort({transport,ledger,config:claude.model,
-      redactor,onRedaction:event=>process.stdout.write(`redaction role=${event.role} operation=${event.operationId} replacements=${event.count}\n`)});
-    const has=(role:Parameters<typeof claude.roles.has>[0])=>claude.roles.has(role);
-    models={modelDisclosure:claude.disclosure,
-      ...has('ask')?{answerer:createClaudeAnswerer(port)}:{},
-      ...has('source_plan')&&sourceIntakeEnabled?{sourcePlanner:createClaudeSourcePlanner(port)}:{},
-      ...has('wiki_compile')&&sourceIntakeEnabled?{compiler:createClaudeWikiCompiler(port)}:{},
-      ...has('relation_judgment')?{decisionProvider:createClaudeDecisionProvider(port)}:{},
+    const redactor=settings.redactionFile?createRedactor(readRedactionFile(settings.redactionFile)):undefined;
+    const onRedaction=(event:{role:string;operationId:string;count:number})=>{process.stdout.write(`redaction role=${event.role} operation=${event.operationId} replacements=${event.count}\n`);};
+    type Role='ask'|'source_plan'|'wiki_compile'|'relation_judgment';
+    let portFor:(role:Role)=>ClaudeModelPort,modelCalls:Partial<KnowledgeApiConfig>={};
+    if(claude){
+      await migrateModelSpend(pool);await migrateModelCalls(pool);
+      const transport=createAnthropicTransport({apiKey:readApiKeyFile(claude.apiKeyFile)}),ledger=createPgSpendLedger(pool);
+      const port=createClaudeModelPort({transport,ledger,config:claude.model,redactor,onRedaction});
+      portFor=()=>port;
       // Generic model calls stay unredacted: evaluation arms compare the raw model against the knowledge service.
-      ...has('model_call')?{modelCalls:createModelCallService({port:createClaudeModelPort({transport,ledger,config:claude.model}),store:createPgModelCallStore(pool)})}:{}};
-    process.stdout.write(`Claude providers enabled: model=${claude.model.model} roles=${[...claude.roles].join(',')} redaction=${redactor?'on':'off'} perCallUsd=${claude.model.maxCallUsd} dailyUsd=${claude.model.dailyCapUsd}\n`);
+      if(claude.roles.has('model_call'))modelCalls={modelCalls:createModelCallService({port:createClaudeModelPort({transport,ledger,config:claude.model}),store:createPgModelCallStore(pool)})};
+    }else portFor=createLocalClaudePorts({config:local!.local,redactor,onRedaction}).forRole;
+    const has=(role:Role)=>(settings.roles as ReadonlySet<string>).has(role);
+    models={modelDisclosure:settings.disclosure,
+      ...has('ask')?{answerer:createClaudeAnswerer(portFor('ask'))}:{},
+      ...has('source_plan')&&sourceIntakeEnabled?{sourcePlanner:createClaudeSourcePlanner(portFor('source_plan'))}:{},
+      ...has('wiki_compile')&&sourceIntakeEnabled?{compiler:createClaudeWikiCompiler(portFor('wiki_compile'))}:{},
+      ...has('relation_judgment')?{decisionProvider:createClaudeDecisionProvider(portFor('relation_judgment'))}:{},...modelCalls};
+    process.stdout.write(claude?`Claude providers enabled: model=${claude.model.model} roles=${[...claude.roles].join(',')} redaction=${redactor?'on':'off'} perCallUsd=${claude.model.maxCallUsd} dailyUsd=${claude.model.dailyCapUsd}\n`:
+      `Local claude command enabled: models=${Object.entries(local!.local.models).map(pair=>pair.join('=')).join(',')} roles=${[...local!.roles].join(',')} redaction=${redactor?'on':'off'} callsPerRound=${local!.local.callsPerRound} callsPerDay=${local!.local.callsPerDay} secondsPerCall=${local!.local.secondsPerCall}\n`);
   }
   const api=await createKnowledgeApi({pool,...principals?{principals}:{token},principal:{id:process.env.KNOWLEDGE_API_PRINCIPAL_ID??'local-owner',
     clientInstallationId:process.env.KNOWLEDGE_API_CLIENT_INSTALLATION_ID?.trim()||'local-api',projectId,spaceIds,purposes:['exploration_reading']},
@@ -372,7 +381,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
     ...(process.env.KNOWLEDGE_SOURCE_OWNER_URL?{sourceOwner:createHttpSourceOwner({baseUrl:process.env.KNOWLEDGE_SOURCE_OWNER_URL,token:process.env.KNOWLEDGE_SOURCE_OWNER_TOKEN??'',
       supportsBoundedContent:process.env.KNOWLEDGE_SOURCE_OWNER_BOUNDED==='1'})}:{}),
     ...(process.env.KNOWLEDGE_SOURCE_READER_IDS?{sourceReaderIds:list(process.env.KNOWLEDGE_SOURCE_READER_IDS)}:{}),
-    syntheticFixture:process.env.KNOWLEDGE_SYNTHETIC_FIXTURE==='1',...models,
+    sameModelReviewSpaces:list(process.env.KNOWLEDGE_REVIEW_SAME_MODEL_SPACES),syntheticFixture:process.env.KNOWLEDGE_SYNTHETIC_FIXTURE==='1',...models,
     port:Number(process.env.KNOWLEDGE_API_PORT??4311)});
   const server=await api.listen();process.stdout.write(`Knowledge API listening on ${JSON.stringify(server.address())}\n`);
   for(const signal of ['SIGINT','SIGTERM'])process.once(signal,()=>server.close(()=>void pool.end()));

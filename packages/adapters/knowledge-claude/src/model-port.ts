@@ -61,15 +61,19 @@ export interface ModelCallInput {
   outputFormat?:OutputConfig['format'];
   /** Caller cap in USD; the configured per-call cap still applies. */
   maxMoneyUsd?:number|null;maxOutputTokens?:number;signal:AbortSignal;now?:Date;
+  /** When the waiting job gives up. The local command ends itself before that; the API relies on `signal`. */
+  deadline?:string;
 }
 export interface ModelCallResult {
   outcome:'completed'|'refused'|'truncated';text:string;usage:TokenUsage;costUsd:number;reservedUsd:number;
   /** Protected-name replacements made in this output; never the names themselves. */
   redactions:number;
   modelRequested:string;modelReturned:string|null;requestId:string|null;stopReason:string|null;priceTable:string;
+  /** Where the cost figure comes from, when it is not Anthropic's reported usage. */
+  costSource?:string;
 }
 export interface ClaudeModelPort {
-  readonly config:Readonly<ClaudeModelConfig>;
+  readonly config:Readonly<Pick<ClaudeModelConfig,'model'|'effort'>>;
   call(input:ModelCallInput):Promise<ModelCallResult>;
 }
 
@@ -147,8 +151,8 @@ export function createClaudeModelPort(options:{transport:ClaudeTransport;ledger:
 }
 
 /** Knowledge cost record for one settled call. */
-export function knowledgeCost(result:Pick<ModelCallResult,'usage'|'costUsd'|'priceTable'>){
+export function knowledgeCost(result:Pick<ModelCallResult,'usage'|'costUsd'|'priceTable'|'costSource'>){
   const tokens=result.usage.inputTokens+result.usage.outputTokens+result.usage.cacheCreationInputTokens+result.usage.cacheReadInputTokens;
   return {modelCalls:{state:'known' as const,value:1},tokens:{state:'known' as const,value:tokens},
-    money:{state:'known' as const,amount:result.costUsd,currency:'USD',source:`anthropic_usage:${result.priceTable}`}};
+    money:{state:'known' as const,amount:result.costUsd,currency:'USD',source:result.costSource??`anthropic_usage:${result.priceTable}`}};
 }

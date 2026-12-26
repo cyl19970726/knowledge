@@ -4,6 +4,7 @@ export * from './model-port.ts';
 export * from './providers.ts';
 export * from './disclosure.ts';
 export * from './config.ts';
+export * from './local-command.ts';
 export * from './model-call.ts';
 export * from './redaction.ts';
 export * from './review-agent.ts';

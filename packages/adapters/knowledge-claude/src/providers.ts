@@ -70,7 +70,7 @@ export function createClaudeAnswerer(port:ClaudeModelPort):QueryAnswerer{
       const result=await port.call({role:'ask',operationId:input.operationId,system:ANSWER_SYSTEM,
         cachedPrefix:renderEvidence(input.evidence),
         prompt:[`Purpose: ${input.purpose}`,input.gaps?.length?`Known gaps before answering:\n${list(input.gaps)}`:'',`Question: ${input.question}`].filter(Boolean).join('\n\n'),
-        outputFormat:format(AnswerOutput),maxMoneyUsd:moneyCap(input.budget),signal:input.signal});
+        outputFormat:format(AnswerOutput),maxMoneyUsd:moneyCap(input.budget),signal:input.signal,deadline:input.budget.deadline});
       const ids=new Set(input.evidence.map(item=>item.id));
       const output=result.outcome==='refused'?{outcome:'refused' as const,claims:[],reason:'The model declined to answer',gaps:[]}:parseOutput(result,AnswerOutput,'Answer');
       const parsed=AskProviderAnswerSchema.safeParse(output);
@@ -105,7 +105,7 @@ export function createClaudeSourcePlanner(port:ClaudeModelPort):SourcePlanner{
     async plan(input){
       const result=await port.call({role:'source_plan',operationId:input.operationId,system:PLAN_SYSTEM,
         cachedPrefix:renderEvidence([input.source]),prompt:`Method version: ${input.methodVersion}\nPlan research for the source above.`,
-        outputFormat:format(PlanOutput),maxMoneyUsd:moneyCap(input.budget),signal:input.signal});
+        outputFormat:format(PlanOutput),maxMoneyUsd:moneyCap(input.budget),signal:input.signal,deadline:input.budget.deadline});
       const cost=knowledgeCost(result),meta={modelReturned:result.modelReturned,requestId:result.requestId};
       if(result.outcome==='refused')return {proposal:SourcePlanProposalSchema.parse({outcome:'refused',question:null,queries:[],mentions:[],reason:'The model declined to plan this source',gaps:[]}),raw:null,cost,...meta};
       const output=parseOutput(result,PlanOutput,'Source plan');
@@ -124,8 +124,9 @@ export function createClaudeSourcePlanner(port:ClaudeModelPort):SourcePlanner{
 }
 
 // ---------- Wiki compilation ----------
+const OpenQuestion=z.string().regex(/[?？][\s"'”’」』）)\]】》〉]*$/).describe('One open question, ending with a question mark');
 const DraftOutput=z.object({targetEvidenceId:z.string().nullable(),profileId:z.string(),identityKey:z.string(),title:z.string(),summary:z.string(),
-  claimStatus:z.enum(CLAIM_STATUSES).nullable(),conditions:z.array(z.string()),counterexamples:z.array(z.string()),unknowns:z.array(z.string()),
+  claimStatus:z.enum(CLAIM_STATUSES).nullable(),conditions:z.array(z.string()),counterexamples:z.array(z.string()),unknowns:z.array(OpenQuestion),
   nextQuestions:z.array(z.string()),supportEvidenceIds:z.array(z.string()),rationale:z.string()});
 const CompileOutput=z.object({outcome:z.enum(['proposed','no_change','needs_evidence','refused']),drafts:z.array(DraftOutput),reason:z.string(),gaps:z.array(z.string())});
 function compileSystem(profiles:readonly ProfileRef[]){
@@ -136,7 +137,7 @@ Rules:
 - Propose at most five drafts. Each draft is one page about one subject; identityKey is a short stable key for that subject (for example "person:jane-doe" or "claim:2026-11-company-x-layoffs").
 - To revise an existing page, set targetEvidenceId to that page's evidence id; otherwise null.
 - supportEvidenceIds must cite only supplied evidence ids that directly support the page.
-- conditions: when the page's statements hold. counterexamples: known exceptions or contradicting reports. unknowns: open questions. nextQuestions: what to research next.
+- conditions: when the page's statements hold. counterexamples: known exceptions or contradicting reports. unknowns: what is still open, each one written as a question that ends with a question mark. nextQuestions: what to research next.
 - Event claims: write one "synthesis" page per claim. Set claimStatus to verified (independently confirmed), attributed (reported by a named source, not confirmed), disputed_allegation (asserted and contested), or unsupported (no adequate support). Use null for pages that are not event claims.
 - Do not name or describe private individuals beyond what the evidence states and the subject requires; never speculate about their identity.
 - If nothing new is supported, return "no_change"; if evidence is insufficient, "needs_evidence" with gaps. Only "proposed" carries drafts.
@@ -150,7 +151,7 @@ export function createClaudeWikiCompiler(port:ClaudeModelPort):WikiCompiler{
       const result=await port.call({role:'wiki_compile',operationId:input.operationId,system:compileSystem(input.profiles),
         cachedPrefix:renderEvidence(input.evidence),
         prompt:[`Purpose: ${input.purpose}`,seed,hints,input.gaps.length?`Known gaps:\n${list(input.gaps)}`:'',`Compilation question: ${input.question}`].filter(Boolean).join('\n\n'),
-        outputFormat:format(CompileOutput),maxMoneyUsd:moneyCap(input.budget),signal:input.signal});
+        outputFormat:format(CompileOutput),maxMoneyUsd:moneyCap(input.budget),signal:input.signal,deadline:input.budget.deadline});
       const cost=knowledgeCost(result),meta={modelReturned:result.modelReturned,requestId:result.requestId};
       if(result.outcome==='refused')return {proposal:WikiCompileProposalSchema.parse({outcome:'refused',drafts:[],reason:'The model declined to compile',gaps:[]}),cost,...meta};
       const output=parseOutput(result,CompileOutput,'Compilation');
@@ -193,7 +194,7 @@ export function createClaudeDecisionProvider(port:ClaudeModelPort):DecisionProvi
       const result=await port.call({role:'relation_judgment',operationId:input.operationId,system:DECISION_SYSTEM,
         cachedPrefix:renderEvidence([{...input.state.left,id:'left'},{...input.state.right,id:'right'}]),
         prompt:`Rubric version: ${input.rubricVersion}\nQuestions (one JSON object per line):\n${renderQuestions(input.questions)}`,
-        outputFormat:format(DecisionOutput),maxMoneyUsd:moneyCap(input.budget),signal:input.signal});
+        outputFormat:format(DecisionOutput),maxMoneyUsd:moneyCap(input.budget),signal:input.signal,deadline:input.budget.deadline});
       const byId=new Map(input.questions.map(q=>[q.id,q]));
       const answers=result.outcome==='refused'?input.questions.map(q=>({id:q.id,type:q.type,state:'refused' as const,value:null,probability:null,distribution:null,confidence:null,reason:'The model declined to judge'})):
         parseOutput(result,DecisionOutput,'Decision').answers.flatMap(answer=>{const q=byId.get(answer.id);if(!q)return [];
