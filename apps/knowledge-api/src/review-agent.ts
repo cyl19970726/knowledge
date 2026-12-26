@@ -7,6 +7,8 @@ import {readFileSync,statSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {createKnowledgeClient} from '@commerce/knowledge-client';
+import {modelFamily} from '@commerce/knowledge-application';
+import type {Capabilities} from '@commerce/knowledge-contracts';
 import {createReviewAgent,createClaudeModelPort,createAnthropicTransport,createFileSpendLedger,readApiKeyFile,readClaudeRuntimeConfig,
   readRedactionFile,createRedactor,readLocalClaudeConfig,createLocalClaudePorts,type ReviewAgentClient} from '@commerce/knowledge-claude-adapter';
 
@@ -27,6 +29,15 @@ export function reviewAgentClient(client:ReturnType<typeof createKnowledgeClient
   };
 }
 
+/**
+ * Whether its own model may approve a page is decided by what the principals file says this agent is, so that must be what it runs.
+ * Returns what is wrong, or null. Declared as a person or a service, it would pass that gate unasked.
+ */
+export function wronglyDeclared(actor:Capabilities['actor'],model:string):string|null{
+  if(actor?.kind==='agent'&&actor.model&&modelFamily(actor.model)===modelFamily(model))return null;
+  const declared=!actor?'nothing':actor.kind!=='agent'?`a ${actor.kind}`:actor.model?`an agent running ${actor.model}`:'an agent without a model';
+  return `The principals file declares this review agent as ${declared}, but it runs ${model}. Correct its actor there and restart the API; nothing was reviewed`;
+}
 function readPrivateToken(path:string){
   if((statSync(path).mode&0o077)!==0)throw new Error('Review agent token file must not be readable by group or others (chmod 600)');
   const token=readFileSync(path,'utf8').trim();if(!token)throw new Error('Review agent token file is empty');return token;
@@ -59,7 +70,11 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
   const agent=createReviewAgent({client:reviewAgentClient(client),port,purpose:config.purpose,disclosure:settings.disclosure,redactor});
   process.stdout.write(`Review agent: model=${port.config.model} redaction=${redactor?'on':'off'} ${claude?`perCallUsd=${claude.model.maxCallUsd} dailyUsd=${claude.model.dailyCapUsd}`:`callsPerDay=${local!.local.callsPerDay}`}\n`);
   for(;;){
-    try{for(const result of await agent.runOnce())process.stdout.write(`${JSON.stringify({ticketId:result.ticketId,action:result.action,note:result.note})}\n`);}
+    try{
+      // Before every pass, because the file may change while this process runs.
+      const wrong=wronglyDeclared((await client.capabilities({includeActor:true,purpose:config.purpose})).data.actor,port.config.model);
+      if(wrong){process.stderr.write(`${wrong}\n`);process.exitCode=1;break;}
+      for(const result of await agent.runOnce())process.stdout.write(`${JSON.stringify({ticketId:result.ticketId,action:result.action,note:result.note})}\n`);}
     catch(error){process.stderr.write(`Review pass failed: ${error instanceof Error?error.message:'unknown error'}\n`);}
     if(once)break;
     await new Promise(done=>setTimeout(done,Math.max(10,config.intervalSeconds)*1000));
