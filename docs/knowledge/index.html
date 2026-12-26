@@ -3447,7 +3447,7 @@ make docs-knowledge-check
 </tr>
 <tr>
 <td><code>KNOWLEDGE_CLAUDE_LOCAL_MODELS</code></td>
-<td>按角色换模型，只收 <code>haiku</code> 和 <code>sonnet</code>，例如 <code>ask=sonnet</code>。默认审稿 <code>review_agent</code> 用 <code>sonnet</code>，其余用 <code>haiku</code>。写页和审稿设成同一个，启动就报错，除非这个进程管的每个分库都写在下面的 <code>KNOWLEDGE_REVIEW_SAME_MODEL_SPACES</code> 里。</td>
+<td>按角色换模型，只收全名 <code>claude-haiku-5-5</code> 和 <code>claude-sonnet-5-6</code>，例如 <code>ask=claude-sonnet-5-6</code>；写简称启动就报错，错误里有该填的全名。默认审稿 <code>review_agent</code> 用 <code>claude-sonnet-5-6</code>，其余用 <code>claude-haiku-5-5</code>。写页和审稿设成同一个，启动就报错，除非这个进程管的每个分库都写在下面的 <code>KNOWLEDGE_REVIEW_SAME_MODEL_SPACES</code> 里。</td>
 </tr>
 <tr>
 <td><code>KNOWLEDGE_CLAUDE_LOCAL_COMMAND</code></td>
@@ -3466,6 +3466,7 @@ make docs-knowledge-check
 <li>这个命令会把登录账号的邮箱放在资料前面，这里用它的扩展点去掉了。去不去得掉要看命令的版本，所以只用验过的版本。另外，回答里出现资料里没有的邮箱地址，整份退回，报 <code>MODEL_ADDED_ADDRESS</code>；这一道只管回答，拦不住地址发给模型。账和报错里都不写那个地址。</li>
 </ul>
 <p><strong>只用验过的版本。</strong> 每次调用前先问命令的版本，没验过就不把资料交给它，报 <code>MODEL_COMMAND_UNCHECKED</code>，不算次数；回答里报的版本对不上，回答也不要，算一次。两种都停十分钟。</p>
+<p><strong>只收点了名的模型。</strong> 每次回答都看是哪个模型答的（字写得最多的那个），和要的全名差一个字也不收，报 <code>MODEL_COMMAND_FAILED</code>，算一次。</p>
 <p><strong>升级 <code>claude</code> 以后先跑下面这条</strong>，两个测试都过了，再把版本号加进 <code>packages/adapters/knowledge-claude/src/command-versions.ts</code>，重新打包、重启。它用真的命令接一个本机假服务器，不调模型，也不用登录，看本机文件的内容、账号的邮箱有没有跟着发出去，再看几种失败认不认得出。装好依赖、跑过 <code>npm run build:knowledge-server</code> 以后，在仓库根目录：</p>
 <pre><code class="language-sh">KNOWLEDGE_TEST_CLAUDE_COMMAND=&quot;$(command -v claude)&quot; node --import tsx --test packages/adapters/knowledge-claude/test/local-command.real.test.ts
 </code></pre>
