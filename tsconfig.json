@@ -33,9 +33,5 @@
     "apps/knowledge-web/**/*.ts",
     "apps/knowledge-web/**/*.tsx",
     "scripts/runtime/**/*.ts"
-  ],
-  "exclude": [
-    "packages/knowledge/test/daily-research.test.ts",
-    "packages/knowledge/test/daily-report-archive.test.ts"
   ]
 }

@@ -4,7 +4,7 @@ import {fileURLToPath} from 'node:url';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const suites = [
-  ['packages/knowledge/test', new Set(['daily-research.test.ts', 'daily-report-archive.test.ts'])],
+  ['packages/knowledge/test', new Set()],
   ['packages/knowledge-contracts/test', new Set()],
   ['packages/knowledge-client/test', new Set()],
   ['packages/knowledge-application/test', new Set()],
