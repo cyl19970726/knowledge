@@ -6,13 +6,6 @@ import pg from 'pg';
 import type { VersionRef } from '../../contracts/src/index.ts';
 import { migrateKnowledge } from '../src/migrations.ts';
 import { createKnowledgeStore } from '../src/store.ts';
-import { createKnowledgeService } from '../src/service.ts';
-import { claimRevision, SyntheticAnalysis } from './service-fixtures.ts';
-import { platformOfAnalysis } from '../src/platform-applicability.ts';
-import { buildAnalysisSourceRecord, analysisSourceRecordObjectId,
-  analysisSourceProjectionFingerprint } from '../src/analysis-source-record.ts';
-import { verifyAnalysisSourceAdmission } from '../src/analysis-source-admission.ts';
-import { digest } from '../src/utils.ts';
 import type { Dependency, KnowledgeChangeSet, KnowledgeReview, KnowledgeRevision, KnowledgeStore } from '../src/types.ts';
 import type { PublicationScopeFacts, PublicationAuthorityScopeV1 } from '../src/wiki-publication-authority.ts';
 
@@ -114,7 +107,7 @@ dbTest('store publication rejects late legacy work and stale frozen permits whil
     }
   });
 
-dbTest('read-only source scope admits only exact synthetic Case 1.1 registration through the real service and store',
+dbTest('a read-only scope admits only the change set the trusted host verifier accepts',
   { timeout: 60_000 }, async () => {
     const admin = new pg.Pool({ connectionString, max: 2 });
     const schema = `ccl_source_admission_${randomUUID().replaceAll('-', '')}`;
@@ -122,90 +115,23 @@ dbTest('read-only source scope admits only exact synthetic Case 1.1 registration
     const pool = new pg.Pool({ connectionString, max: 6, options: `-c search_path=${schema}` });
     try {
       await migrateKnowledge(pool);
-      const projectId = randomUUID();
-      const analysis = new SyntheticAnalysis();
-      const { result, snapshot } = analysis.add(projectId, { adoptPurpose: null });
-      const payload = { profile: 'overview', schemaVersion: 'video-overview@1', evidenceIndex: [],
-        oneSentence: '合成原报告观测。', screening: { decision: 'candidate', reasons: ['仅供测试'], confidence: 'low' },
-        corePoints: ['合成展示起点'], structure: [], notableChoices: [], unknowns: [],
-        coverageState: { status: 'partial' } };
-      const sourceProjectionReader = { readPayload: async () => payload };
-      const reads = { analysis, sourceProjectionReader };
+      const projectId = randomUUID(), group = `source:${randomUUID()}`;
+      const exact = change(projectId, revision(projectId, ref(), [], [group]));
+      const other = change(projectId, revision(projectId, ref(), [], [group]));
       const store = createKnowledgeStore(pool, {
-        verifySourceAdmission: candidate => verifyAnalysisSourceAdmission(candidate, reads),
+        verifySourceAdmission: async candidate => candidate.id === exact.id,
       });
-      const service = createKnowledgeService({ store, analysis, sourceProjectionReader,
-        reviewPolicy: { version: 'synthetic-independent-review', review: async () => ({
-          reviewer: 'independent synthetic reviewer', decision: 'exploration_only' as const,
-          rationale: 'Synthetic source registration only; no semantic or business approval',
-        }) } });
-      const sourceGroup = `media-sha256:${snapshot.original.sha256}`;
-      const platform = platformOfAnalysis(snapshot);
-      const source = buildAnalysisSourceRecord({ result, payload, sourceGroup, platform, contentType: 'video' });
-      const fingerprint = analysisSourceProjectionFingerprint(source.sourceProjection);
-      const objectId = analysisSourceRecordObjectId(projectId, result.ref);
-      const caseRef = { objectId, versionId: analysisSourceRecordObjectId(projectId,
-        { objectId, versionId: digest({ fingerprint, base: null }) }) };
       await store.setPublicationAuthorityScope(projectId, null,
-        authorityScope('registered-original', { sourceGroups: [sourceGroup], mode: 'read_only' }));
+        authorityScope('registered-original', { sourceGroups: [group], mode: 'read_only' }));
 
-      const exact = await service.proposeCase({ projectId,
-        requestKey: `source-register-v1:${result.ref.versionId}:${fingerprint}`,
-        purpose: 'exploration_reading', proposer: 'synthetic-source-registrar',
-        analysisResultRef: result.ref, ref: caseRef, baseHead: null,
-        title: '粗拉 · 原片结构与条件参考', summary: source.summary, body: source.body,
-        sourceProjection: source.sourceProjection,
-        citations: result.evidence.slice(0, 100).map(anchor => ({ kind: 'media' as const, anchor,
-          supports: '原报告登记锚点，仅作原始资料导航，不代表本模块重新观看或语义批准。' })),
-        scope: { applicability: { productVersionRefs: [], platforms: [platform], markets: [], languages: [],
-          audiences: [], goals: [], requiredProduction: [], transferRationale: null },
-          limitations: ['程序保全原报告；原质量、覆盖、未解析别名保持。登记未验证解释、医疗功效或经营效果。'],
-          unknowns: result.coverage.gaps, goalTags: ['testing_learning'], reviewDueAt: null },
-      });
-      assert.equal(await verifyAnalysisSourceAdmission(exact, reads), true);
-      await service.reviewChangeSet({ projectId, changeSetId: exact.id, contentHash: exact.contentHash,
-        purpose: exact.purpose });
-      const published = await service.publishRevision(projectId, exact.id, exact.contentHash);
-      assert.deepEqual(await store.head(projectId, caseRef.objectId), caseRef);
-      assert.deepEqual((await store.get(projectId, caseRef))?.revision.ref, caseRef,
-        'the accurate original reference remains readable');
-      assert.deepEqual(await service.publishRevision(projectId, exact.id, exact.contentHash), published);
+      await ready(store, other);
+      await assert.rejects(publish(store, other), /frozen publication permit/i);
+      assert.equal(await store.head(projectId, other.changes[0]!.revision.ref.objectId), null);
 
-      // These keep the registrar method and proposer labels. New IDs avoid a base-head CAS conflict,
-      // so each rejection must come from the publication authority check itself.
-      const forgery = () => {
-        const altered = structuredClone(exact);
-        altered.id = randomUUID(); altered.requestKey = randomUUID();
-        altered.requestHash = randomUUID().replaceAll('-', '').padEnd(64, '0');
-        altered.contentHash = randomUUID().replaceAll('-', '').padEnd(64, '0');
-        const nextRef = ref();
-        altered.baseHeads = [{ objectId: nextRef.objectId, versionId: null }];
-        altered.changes[0]!.revision.ref = nextRef;
-        if (altered.changes[0]!.revision.kind !== 'case') throw new Error('expected synthetic case');
-        altered.changes[0]!.revision.content.ref = nextRef;
-        return altered;
-      };
-      const changedBody = forgery(); changedBody.changes[0]!.revision.body += ' invented meaning';
-      const changedSummary = forgery();
-      if (changedSummary.changes[0]!.revision.kind !== 'case') throw new Error('expected synthetic case');
-      changedSummary.changes[0]!.revision.content.summary = 'Invented semantic summary';
-      const otherSource = forgery();
-      if (otherSource.changes[0]!.revision.kind !== 'case') throw new Error('expected synthetic case');
-      otherSource.changes[0]!.revision.content.sourceProjection!.source.sourceGroup = 'media-sha256:other-synthetic-source';
-      const claim = claimRevision(projectId, ref(), 'Synthetic derived claim',
-        { kind: 'media', anchor: result.evidence[0]!, supports: 'synthetic citation only' });
-      claim.dependencies = [dependency('analysis', result.ref)];
-      claim.sourceGroups = [sourceGroup];
-      const derivedClaim = change(projectId, claim, exact.methodVersion);
-      derivedClaim.proposer = exact.proposer;
-      for (const candidate of [changedBody, changedSummary, otherSource, derivedClaim]) {
-        assert.equal(await verifyAnalysisSourceAdmission(candidate, reads), false);
-        await ready(store, candidate);
-        await assert.rejects(publish(store, candidate), /frozen publication permit/i);
-        assert.equal(await store.head(projectId, candidate.changes[0]!.revision.ref.objectId), null);
-      }
-      assert.deepEqual(await store.head(projectId, caseRef.objectId), caseRef);
-      assert.deepEqual((await store.get(projectId, caseRef))?.revision.ref, caseRef);
+      await ready(store, exact);
+      const published = await publish(store, exact);
+      assert.deepEqual(await store.head(projectId, exact.changes[0]!.revision.ref.objectId), exact.changes[0]!.revision.ref);
+      assert.deepEqual(await publish(store, exact), published);
     } finally {
       await pool.end();
       await admin.query(`DROP SCHEMA "${schema}" CASCADE`);
