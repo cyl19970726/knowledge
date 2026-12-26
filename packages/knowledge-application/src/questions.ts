@@ -1,5 +1,5 @@
 import type {z} from 'zod';
-import {DEFAULT_RULES,type Assignment,type Endpoint,type Lease,type Question,type QuestionDraft,type Rules,type V2_PORTS} from '@commerce/knowledge-contracts/v2';
+import {DEFAULT_RULES,type Assignment,type ClaimRef,type Endpoint,type Lease,type Question,type QuestionDraft,type Rules,type V2_PORTS} from '@commerce/knowledge-contracts/v2';
 import type {KnowledgeRef} from '@commerce/knowledge-contracts';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import type {ReadContext} from './index.ts';
@@ -108,7 +108,9 @@ const excerpt=(text:string,max:number)=>text.slice(0,max).replace(/[\ud800-\udbf
 /** One ledger per space: what the library still has to look up, whoever asked. */
 export function createQuestionApplication(options:{port:QuestionPort;rules?:Rules;
   /** The page as it stands now, under the rights of a page read; null when this reader gets none. */
-  readPage:(context:ReadContext,pageRef:KnowledgeRef)=>Promise<{ref:KnowledgeRef;title:string;body:string}|null>}){
+  readPage:(context:ReadContext,pageRef:KnowledgeRef)=>Promise<{ref:KnowledgeRef;title:string;body:string}|null>;
+  /** What a claim says; null when it is not there, or not for this reader. */
+  readClaim:(context:ReadContext,claim:ClaimRef)=>Promise<{text:string}|null>}){
   const {port}=options,{selfQuestionsPerRound:perRound,modelCallsPerRound,secondsPerCall}=(options.rules??DEFAULT_RULES).limits;
   /** No round can take longer than all its calls at full length. Whoever digests longer than that has died. */
   const digestSeconds=modelCallsPerRound*secondsPerCall;
@@ -116,14 +118,16 @@ export function createQuestionApplication(options:{port:QuestionPort;rules?:Rule
     for(const ref of [seed.pageRef,...seed.about.map(item=>item.pageRef)])
       if(ref&&(ref.projectId!==context.scope.projectId||ref.spaceId!==context.scope.spaceId))
         throw new KnowledgeError('REF_SCOPE_MISMATCH','A question can only point at pages of its own space',403);
+    if(seed.wrongClaim&&!await options.readClaim(context,seed.wrongClaim))throw new KnowledgeError('CLAIM_UNKNOWN','There is no such claim to call wrong',404);
     return port.put(context,seed,key);
   }
   async function take(context:CapabilityContext,request:Request<'takeQuestion'>,key:string|null,round?:number):Promise<Result<'takeQuestion'>>{
     const taken=await port.take(context,request,key,round===undefined?undefined:{round,perRound});
     if(!taken)return {assignment:null};
     const {question,lease}=taken;
-    const page=question.pageRef&&await options.readPage(context,question.pageRef);
-    const known:Assignment['known']=page?[{text:excerpt(`${page.title}\n\n${page.body}`,KNOWN_CHARS),claim:null,pageRef:page.ref}]:[];
+    const page=question.pageRef&&await options.readPage(context,question.pageRef),wrong=question.wrongClaim&&await options.readClaim(context,question.wrongClaim);
+    const known:Assignment['known']=[...wrong?[{text:excerpt(wrong.text,KNOWN_CHARS),claim:question.wrongClaim,pageRef:null}]:[],
+      ...page?[{text:excerpt(`${page.title}\n\n${page.body}`,KNOWN_CHARS),claim:null,pageRef:page.ref}]:[]];
     return {assignment:{question,lease,known,missing:[excerpt(question.text,MISSING_CHARS)],lookFor:[]}};
   }
   return {

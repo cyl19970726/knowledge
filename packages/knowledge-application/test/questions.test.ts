@@ -111,14 +111,20 @@ test('an assignment fits the contract, with the page a question hangs on and tex
   const context:CapabilityContext={scope,principal:{id:'synthetic',clientInstallationId:'synthetic',projectId:scope.projectId,spaceIds:[scope.spaceId],purposes:['exploration_reading']},
     purpose:'exploration_reading',authorization:{actions:[],adapterIds:[],rightsPolicyIds:[]}};
   const taken:Question={...make('unknown'),text:'长'.repeat(2000),pageRef,state:'taken',lease},unused=async()=>{throw new Error('Not part of this test');};
-  let readable=true;const leaseId=randomUUID();
+  let readable=true;const leaseId=randomUUID(),wrongClaim={id:randomUUID(),version:randomUUID()};
   const {internal}=createQuestionApplication({port:{put:unused,settle:unused,list:unused,take:async()=>({question:taken,lease:{id:leaseId,...lease}})},
-    readPage:async(_context,ref)=>{assert.deepEqual(ref,pageRef);return readable?{ref:now,title:'合成页',body:'\u{1f33f}'.repeat(3000)}:null;}});
+    readPage:async(_context,ref)=>{assert.deepEqual(ref,pageRef);return readable?{ref:now,title:'合成页',body:'\u{1f33f}'.repeat(3000)}:null;},
+    readClaim:async(_context,ref)=>{assert.deepEqual(ref,wrongClaim);return readable?{text:'合成：错的那句'}:null;}});
   const take=async()=>TakeQuestionResultSchema.parse(await internal.take(context,{taker:'synthetic',can:['find_sources'],leaseSeconds:60})).assignment!;
   const {known,missing,...given}=await take();
   assert.deepEqual([given.lease.id,'id' in given.question.lease!],[leaseId,false],'the id comes once, beside the question');
   assert.deepEqual([known.length,known[0].pageRef,known[0].claim,missing],[1,now,null,['长'.repeat(1000)]]);
   assert.ok(known[0].text.startsWith('合成页\n\n')&&!/[\ud800-\udbff]$/.test(known[0].text));
   readable=false;assert.deepEqual((await take()).known,[]);
+  Object.assign(taken,{wrongClaim,lane:'fix',from:'person'});assert.deepEqual((await take()).known,[]);
+  const wrong={text:'合成：不对',parent:null,about:[],from:'person' as const,why:'synthetic',wrongClaim};
+  await assert.rejects(internal.put(context,wrong),(error:{code?:string})=>error.code==='CLAIM_UNKNOWN','a claim nobody can point at');
+  readable=true;await assert.rejects(internal.put(context,wrong),/Not part of this test/,'one that is there gets past the check');
+  assert.deepEqual((await take()).known.map(item=>[item.claim,item.pageRef]),[[wrongClaim,null],[null,now]],'the claim called wrong comes first');
   await assert.rejects(internal.put(context,{text:'合成',parent:null,about:[{name:'别处',pageRef:{...pageRef,spaceId:'synthetic-other'}}],from:'unknown',why:'synthetic'}),(error:{code?:string})=>error.code==='REF_SCOPE_MISMATCH');
 });

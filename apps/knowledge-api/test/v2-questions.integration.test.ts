@@ -5,7 +5,7 @@ import type {Server} from 'node:http';
 import pg from 'pg';
 import {DEFAULT_RULES,EnvelopeV2Schema,V2_PORTS,type Question} from '@commerce/knowledge-contracts/v2';
 import {createKnowledgeApplication,createQuestionApplication,type CapabilityContext,type QuestionSeed} from '@commerce/knowledge-application';
-import {createPgKnowledgeReceiptPort,createPgQuestions,createPgSourceRegistry,migrateKnowledgeReadReceipts,migrateQuestions} from '@commerce/knowledge-service-adapter';
+import {createPgKnowledgeReceiptPort,createPgClaimLookup,createPgQuestions,createPgSourceRegistry,migrateKnowledgeReadReceipts,migrateQuestions} from '@commerce/knowledge-service-adapter';
 import {createKnowledgeStore} from '@commerce/knowledge-core/store';
 import {readTestDatabase} from '../../../scripts/runtime/test-database.mjs';
 import {seedKnowledgeSyntheticFixture} from '../../../scripts/runtime/knowledge-synthetic-fixture.ts';
@@ -26,7 +26,7 @@ async function withLibrary(run:(library:{pool:pg.Pool;seed:Seed;clock:{at:number
     await migrateKnowledgeReadReceipts(pool);await migrateQuestions(pool);
     const store=createKnowledgeStore(pool,{writerGrant:seed.writerGrant});
     const reader=createKnowledgeApplication({store,receipts:createPgKnowledgeReceiptPort(pool),sources:createPgSourceRegistry(pool,{writerGrant:seed.writerGrant})});
-    const questions=createQuestionApplication({port:createPgQuestions(pool,{writerGrant:seed.writerGrant,now:()=>new Date(clock.at)}),readPage:currentPageReader(store,reader)});
+    const questions=createQuestionApplication({port:createPgQuestions(pool,{writerGrant:seed.writerGrant,now:()=>new Date(clock.at)}),readPage:currentPageReader(store,reader),readClaim:createPgClaimLookup(pool).find});
     const context:CapabilityContext={scope:{projectId:seed.projectId,spaceId:seed.spaceId},principal:{...seed.principal,actor:{kind:'service',model:null}},purpose:'exploration_reading',
       authorization:{actions:['questions:read','questions:write','questions:take'],adapterIds:[],rightsPolicyIds:[]}};
     await run({pool,seed,clock,context,questions});
