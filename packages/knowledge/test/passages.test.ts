@@ -23,6 +23,7 @@ const MIXED=`# 合成示例：书船
 
 修好了以后，船会停得稳。Mr. Smith said so. It cost 3.14 USD.
 `;
+const FROZEN={headings:'3d2cd16639f73152',lists:'60fccb956ece826e',notLists:'bc75692a11b4b9c0',titles:'7dd34ff015835a12',listLength:'6132d333717afb21',halfRows:'bdd8344fbae53fcf',proseLength:'ca5dee3d0e46433f',rowLength:'1cadfdaec6a96ec7',sentences:'0e947f0f36d035fa',notSentences:'175e40659b814648',numberedLines:'c0ae47d69d5671b3',numberedInProse:'65649012bee5f85a',longRow:'96c9cb9f852783aa',clauses:'6a6f677537a017db',unbroken:'7a117221086e88f1',mixedBreaks:'fe80e3cb47c365d4',carriageReturns:'0cc2735240219154',fiveThousand:'4ec8b8d8492b0971',oneMore:'3e7ad4aa8c053d78',thirtyThousand:'7453806448472043'};
 const texts=(passages:readonly SourcePassage[])=>passages.map(item=>item.text);
 /** The promise the ids rest on: exact slices in order, nothing lost but whitespace, inside the contract's limits. */
 function assertFaithful(text:string):SourcePassage[]{
@@ -64,6 +65,37 @@ test('version 1 is frozen: ids already handed out keep their meaning',()=>{
     'a455a397ac12648671827ce06f5476d281855c6502206dd9eca8ac7becb10cdb','Never update this value: add a cutter version instead');
   assert.deepEqual(cutPassages(text,1),cutPassages(text));
   assert.throws(()=>cutPassages(text,99),{code:'PASSAGE_CUT_UNKNOWN'});
+});
+
+/** One text per rule of version 1, each cut on its own, so that a change to any rule moves at least one of these. */
+const fill=(length:number)=>'长'.repeat(length),around=(lines:readonly string[])=>lines.map(line=>`前一段。\n\n${line}\n\n后一段。`).join('\n\n');
+const RULES:Record<string,string>={
+  headings:around(['# 一级','   ### 缩三格。','    # 缩四格。','###### 六级。','####### 七级。','#\t制表符。','#没有空格。','# 标题\n下一行。\n# 紧跟的标题','正文。\n# 正文里的标题','# 标题\n- 一条\n- 两条\n\n- 三条']),
+  lists:['| 甲 |','- 甲。','* 甲。','+ 甲。','• 甲。','· 甲。','-\t甲。','1. 甲。','12) 甲。','123） 甲。','1、甲。','12、甲。','1.\t甲。','(1)甲。','（12）甲。','(123）甲。','甲\t乙。','  - 甲。']
+    .map(row=>`${row}\n\n${row}\n\n段落。`).join('\n\n'),
+  notLists:['-甲。','1.甲。','1234. 甲。','1234、甲。','(1234)甲。','()甲。',' \t甲。','－ 甲。'].map(row=>`${row}\n\n${row}\n\n段落。`).join('\n\n'),
+  titles:around([fill(39),fill(40),fill(41),`  ${fill(40)}  `,...'。！？!?….；;，,'].map(item=>[...item].length===1?`短句${item}`:item).concat(['短句。  ','两行\n标题','标题一\n\n标题二','- 甲\n\n标题','| 甲','1. 甲\n\n2. 乙'])),
+  listLength:[1190,1194,1195,1196,1200].map(length=>`- ${fill(length-7)}\n\n- 甲\n\n段落。`).join('\n\n'),
+  halfRows:[1,2,3].map(rows=>Array.from({length:4},(_,at)=>`${at<rows?'- ':''}${'一句。'.repeat(100)}`).join('\n')).join('\n\n'),
+  proseLength:[599,600,601,1199,1200,1201,1202].map(length=>`${'一句话。'.repeat(400).slice(0,length)}`).join('\n\n'),
+  rowLength:[1199,1200,1201,2400,2401].map(length=>`${'- 一条。\n'.repeat(400).slice(0,length)}`).join('\n\n段落。\n\n'),
+  sentences:['。','！','？','；','…','……','.','!','?',';','...','?!','。”','。’','。」','。』','。）','。】','。》','.)','.]','."',".'",'.”','.’','。)'].map(end=>`${`一句${end} `.repeat(160)}`).join('\n\n'),
+  notSentences:['A. ','Mr. ','Mrs. ','Ms. ','Dr. ','No. ','vs. ','Fig. ','3.14 ','a.b ','.a ','etc. ','Prof. ','12. ','x!y ','.中','A... '].map(mark=>`${`一句${mark}话，再一句。`.repeat(90)}\n${`${mark}话`.repeat(200)}`).join('\n\n'),
+  numberedLines:[1,12,123,1234].map(number=>`${`${number}. ${fill(70)} ${number}.${fill(20)}\n`.repeat(16)}`).join('\n\n'),
+  numberedInProse:['1','12','123','1234','  12','\t12'].map(number=>`${fill(300)}\n${fill(400)}\n${number}. ${fill(700)}`).join('\n\n'),
+  longRow:`- ${'一句。'.repeat(1000)}\n- 乙。`,
+  clauses:['，','、','：',' ','\t','　',',',':'].map(mark=>`${`一小截${mark}`.repeat(500)}`).join('\n\n'),
+  unbroken:[1200,1201,2400,2401].flatMap(length=>[fill(length),`长${'😀'.repeat(length/2)}`]).join('\n\n'),
+  mixedBreaks:`${fill(1300)}。${'一句。'.repeat(100)}\n${'没有句号的一行\n'.repeat(200)}${`${fill(50)}，`.repeat(40)}`,
+  carriageReturns:'# 标题\r\n\r\n正文。\r\n下一行。\r\n\r\n- 甲\r\n\r\n- 乙\r\n',
+  fiveThousand:Array.from({length:5000},(_,at)=>`${at}。`).join('\n\n'),
+  oneMore:Array.from({length:5001},(_,at)=>`${at}。`).join('\n\n'),
+  thirtyThousand:Array.from({length:30_000},(_,at)=>`第 ${at} 段。`).join('\n\n'),
+};
+test('every rule of version 1 is frozen, one by one',()=>{
+  const cut=Object.fromEntries(Object.entries(RULES).map(([name,text])=>
+    [name,createHash('sha256').update(JSON.stringify(assertFaithful(text).map(item=>[item.start,item.end]))).digest('hex').slice(0,16)]));
+  assert.deepEqual(cut,FROZEN,'Never update these values: add a cutter version instead');
 });
 
 test('long prose without blank lines breaks at the end of a sentence in Chinese and in English',()=>{

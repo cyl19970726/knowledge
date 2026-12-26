@@ -3,7 +3,7 @@
   "updated": "2026-10-29",
   "documents": 45,
   "diagrams": 0,
-  "output_sha256": "d24668c784b47c01d5fee2ed906aa265a803d4485b17c1e2468910b707556756",
+  "output_sha256": "6658273a9a87e3ef0defd879f3537c86b023ffa0121867a35886d0f6d1ebb6cb",
   "source_sha256": {
     "README.md": "720da5c490933452fbe82bf87ef1ee3b49bc9cc9fb68427add66ea392dd227dd",
     "_site/mermaid.bundle.js": "ace4ee4658ac7ecdb9a53096dfa379ad76a921228ea143f5e994389af76b662f",
@@ -141,7 +141,7 @@
     "knowledge/maintenance.md": "e8505b69e49e529606602ea8f30b6664453e8ad01e316c20eeea6bc22e22f256",
     "knowledge/migration.md": "80a3c6d091c9624cc1847bc977dd1322c7130a181a1ed80d55832f56caa3ca82",
     "knowledge/model.md": "7f571b635c046ed44720e764d2dd1deeff3b3e0c261e28441d50d5541a8db6b9",
-    "knowledge/operations.md": "95ecd0ae6f18155e85e095c4be61548ada959e3d849473caaf41f07fa42de664",
+    "knowledge/operations.md": "2b8299d3a2231bbde3bb16d5780a9575e989fd7237e37f2807893e2b618fb4e7",
     "knowledge/ownership.md": "beec4c278aa2fc767c9bbba50555991d1db619d50677fc4bf58bd401d8f62f32",
     "knowledge/product.md": "63652d303febc9398b302d1c99f4f0ceaabb847f3e986fdc8483e63cf0865d04",
     "knowledge/reference/commerce-architecture.md": "f37872e496846682ad44238ed703446a75ed281a7806f70f5f419ff1da6257e6",

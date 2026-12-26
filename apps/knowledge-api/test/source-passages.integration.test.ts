@@ -70,53 +70,53 @@ dbTest('a stored source is cut in the same transaction and every id leads back t
   const old=await pool.query('SELECT external_id FROM ccl_knowledge_source_heads WHERE object_id=$1',[ref.objectId]);
   const newer=await add('# 合成图书船公告\n\n停靠的日子提前到了三月。',{externalIdentity:{adapterId:'document',externalObjectId:old.rows[0].external_id,externalVersion:'2'},expectedSourceHead:ref.versionId});
   assert.equal(newer.objectId,ref.objectId);assert.deepEqual(await passages.passages(context,ref),all);
-  const hits=await passages.search(context,'停靠的日子');assert.deepEqual(hits.map(hit=>hit.sourceRef),[newer]);
+  const {hits}=await passages.search(context,'停靠的日子');assert.deepEqual(hits.map(hit=>hit.sourceRef),[newer]);
 }));
 
 dbTest('one sentence finds the passages, in Chinese and in English, always in the same order',{timeout:60_000},async()=>fixture(async({context,passages,add})=>{
   const ref=await add(TEXT);await add('完全无关的合成内容。');
-  const hits=await passages.search(context,'下次什么时候停靠？');
+  const {hits}=await passages.search(context,'下次什么时候停靠？');
   assert.deepEqual({...hits[0],score:0},{sourceRef:ref,title:'合成图书船公告',passage:'p2',text:cutPassages(TEXT)[1].text,score:0});
   assert.ok(hits[0].score>0&&hits.every((hit,index)=>!index||hits[index-1].score>=hit.score));
-  assert.deepEqual((await passages.search(context,'Which BOAT leaves late?')).map(hit=>hit.passage),['p3']);
-  assert.deepEqual((await passages.search(context,'ＢＯＡＴ')).map(hit=>hit.passage),['p3'],'full-width letters match');
+  assert.deepEqual((await passages.search(context,'Which BOAT leaves late?')).hits.map(hit=>hit.passage),['p3']);
+  assert.deepEqual((await passages.search(context,'ＢＯＡＴ')).hits.map(hit=>hit.passage),['p3'],'full-width letters match');
   const named=await add('鑫澜宸的船票翻了一倍。');
-  assert.deepEqual((await passages.search(context,'鑫澜宸怎么样了')).map(hit=>hit.sourceRef),[named],'a made-up name no dictionary knows');
-  assert.deepEqual(await passages.search(context,'毫不相干的词组'),[]);assert.deepEqual(await passages.search(context,'的'),[]);
+  assert.deepEqual((await passages.search(context,'鑫澜宸怎么样了')).hits.map(hit=>hit.sourceRef),[named],'a made-up name no dictionary knows');
+  assert.deepEqual((await passages.search(context,'毫不相干的词组')).hits,[]);assert.deepEqual((await passages.search(context,'的')).hits,[]);
   const same=[];for(let index=0;index<6;index++)same.push(await add('打平的合成句子。\n\n打平的合成句子。'));
-  const tied=(await passages.search(context,'打平的合成句子',12)).map(hit=>`${hit.sourceRef.objectId}/${hit.passage}`);
+  const tied=(await passages.search(context,'打平的合成句子',12)).hits.map(hit=>`${hit.sourceRef.objectId}/${hit.passage}`);
   assert.deepEqual(tied,same.map(item=>item.objectId).sort().flatMap(id=>[`${id}/p1`,`${id}/p2`]));
-  assert.deepEqual((await passages.search(context,'打平的合成句子',5)).map(hit=>`${hit.sourceRef.objectId}/${hit.passage}`),tied.slice(0,5));
+  assert.deepEqual((await passages.search(context,'打平的合成句子',5)).hits.map(hit=>`${hit.sourceRef.objectId}/${hit.passage}`),tied.slice(0,5));
   for(const [query,limit] of [['',5],['x'.repeat(2001),5],['合成',0],['合成',101],['合成',1.5]] as const)
     await assert.rejects(passages.search(context,query,limit),hasCode('PASSAGE_SEARCH_INPUT'));
 }));
 
 dbTest('passages follow the rights of their source and refuse by default',{timeout:60_000},async()=>fixture(async value=>{
   const {pool,context,registry,passages,add}=value,ref=await add(TEXT),query='停靠的日子';
-  const closed=async(who:CapabilityContext,why:string)=>{assert.deepEqual(await passages.search(who,query),[],why);
+  const closed=async(who:CapabilityContext,why:string)=>{assert.deepEqual((await passages.search(who,query)).hits,[],why);
     assert.equal(await passages.passages(who,ref),null,why);assert.equal(await passages.passage(who,ref,'p2'),null,why);};
   const refused=async(who:CapabilityContext)=>{await assert.rejects(passages.search(who,query),hasCode('SOURCE_FORBIDDEN'));
     await assert.rejects(passages.passages(who,ref),hasCode('SOURCE_FORBIDDEN'));await assert.rejects(passages.passage(who,ref,'p2'),hasCode('SOURCE_FORBIDDEN'));};
-  assert.equal((await passages.search(context,query)).length,1);
+  assert.equal((await passages.search(context,query)).hits.length,1);
   const stranger={...context,principal:{...context.principal,id:'not-a-reader'}};
   await closed(stranger,'not among the readers');
   await refused({...context,purpose:'marketing_decision'});
   await refused({...context,principal:{...context.principal,spaceIds:['other-space']}});
   await refused({...context,principal:{...context.principal,projectId:'another-project'}});
   const elsewhere={...context,scope:{...context.scope,spaceId:'other-space'}};
-  assert.deepEqual(await passages.search(elsewhere,query),[],'another space the caller may enter holds nothing');
+  assert.deepEqual((await passages.search(elsewhere,query)).hits,[],'another space the caller may enter holds nothing');
   await assert.rejects(passages.passages(elsewhere,ref),hasCode('SOURCE_FORBIDDEN'));
   assert.equal(await passages.passages(elsewhere,{...ref,spaceId:'other-space'}),null);
   // The rights hold just as well while a source still waits for the backfill.
   await forget(value);assert.equal(await passages.passages(stranger,ref),null);
-  assert.equal(await passages.backfill(context.scope.projectId),1);
+  assert.deepEqual(await passages.backfill(context.scope.projectId),{done:1,skipped:[]});
   await registry.revoke(context,ref,1,randomUUID());await closed(context,'revoked');
   await forget(value);await closed(context,'revoked and not cut');
   // One purpose only, or no text at all: never cut, never found.
   const before=await count(pool);
   const feedback=await add(JSON.stringify({schemaVersion:'feedback-source/1.0',purpose:context.purpose,observation:'合成反馈提到停靠的日子'}),{sourceKind:'caller_feedback',sourceSchemaVersion:'feedback-source/1.0'});
   const reference=await add('x',{custody:{mode:'reference_only',opaqueLocator:'synthetic-locator'}});
-  assert.equal(await count(pool),before);assert.deepEqual(await passages.search(context,query),[]);
+  assert.equal(await count(pool),before);assert.deepEqual((await passages.search(context,query)).hits,[]);
   for(const item of [feedback,reference])assert.equal(await passages.passages(context,item),null);
   await passages.backfill(context.scope.projectId);assert.equal((await pool.query('SELECT count(*)::int n FROM ccl_knowledge_source_passages WHERE object_id=ANY($1)',[[feedback.objectId,reference.objectId]])).rows[0].n,0);
 }));
@@ -133,9 +133,11 @@ dbTest('old sources are cut later in small steps: same ids, no page touched, saf
   assert.equal(await count(pool),0,'reading stores nothing');
   const stop=new AbortController();let batches=0;
   const stopping={query:pool.query.bind(pool),connect:async()=>{if(++batches===2)stop.abort();return pool.connect();}} as unknown as pg.Pool;
-  assert.equal(await createPgSourcePassages(stopping,{writerGrant:value.grant}).backfill(projectId,{signal:stop.signal,batch:1}),2,'stops between two batches');
-  assert.equal(await passages.backfill(projectId,{batch:2}),3,'goes on where it stopped');
-  assert.equal(await passages.backfill(projectId),0);
+  assert.equal((await createPgSourcePassages(stopping,{writerGrant:value.grant}).backfill(projectId,{signal:stop.signal,batch:1})).done,2,'stops between two batches');
+  const waiting=async(who=context)=>(await passages.search(who,'合成长文')).uncut;
+  assert.deepEqual([await waiting(),await waiting({...context,principal:{...context.principal,id:'not-a-reader'}})],[3,0],'a search says what it could not look through, to those who may know');
+  assert.deepEqual(await passages.backfill(projectId,{batch:2}),{done:3,skipped:[]},'goes on where it stopped');
+  assert.deepEqual(await passages.backfill(projectId),{done:0,skipped:[]});assert.equal(await waiting(),0);
   assert.deepEqual(await Promise.all(refs.map(ref=>passages.passages(context,ref))),cutAtIntake);
   assert.deepEqual(await standing(pool),before,'epoch, pages, invalidities and events are untouched');
   assert.deepEqual(await payloads(),stored,'nothing already stored was rewritten');
@@ -150,8 +152,32 @@ dbTest('passages are cut again by the version recorded with their source, never 
   assert.deepEqual(await passages.passages(context,ref),all,'stored passages are read as they are');
   await write('DELETE FROM ccl_knowledge_source_passages');
   await assert.rejects(passages.passages(context,ref),hasCode('PASSAGE_CUT_UNKNOWN'));
-  await assert.rejects(passages.backfill(context.scope.projectId),hasCode('PASSAGE_CUT_UNKNOWN'));
+  assert.deepEqual((await passages.backfill(context.scope.projectId)).skipped.map(item=>item.objectId),[ref.objectId]);
   assert.equal(await count(pool),0);
+}));
+
+dbTest('a source that cannot be cut is named and holds up nobody',{timeout:60_000},async()=>fixture(async value=>{
+  const {pool,context,passages,add,write}=value,{projectId}=context.scope,refs:KnowledgeRef[]=[];
+  for(let index=0;index<6;index++)refs.push(await add(`合成的第 ${index} 份。`));
+  await forget(value);
+  // One is refused by the cutter, one by the database halfway through its insert.
+  await write('UPDATE ccl_knowledge_source_versions SET passage_cut=99 WHERE object_id=$1',[refs[1].objectId]);
+  await pool.query(`ALTER TABLE ccl_knowledge_source_passages ADD CONSTRAINT synthetic_refusal CHECK (object_id<>'${refs[4].objectId}')`);
+  const key=(ref:KnowledgeRef)=>({spaceId:ref.spaceId,objectId:ref.objectId,versionId:ref.versionId}),byId=<T extends {objectId:string}>(items:T[])=>items.sort((left,right)=>left.objectId<right.objectId?-1:1);
+  for(const [batch,done] of [[2,4],[5,0]] as const){
+    const result=await passages.backfill(projectId,{batch});
+    assert.equal(result.done,done);assert.deepEqual(byId(result.skipped.map(({reason,...item})=>{assert.ok(reason);return item;})),byId([key(refs[1]),key(refs[4])]));
+  }
+  assert.equal(await count(pool),4);assert.equal((await passages.search(context,'合成的')).uncut,2,'and a search goes on saying so');
+  await pool.query('ALTER TABLE ccl_knowledge_source_passages DROP CONSTRAINT synthetic_refusal');
+  assert.deepEqual((await passages.backfill(projectId)).skipped.map(item=>item.objectId),[refs[1].objectId],'tried again by the next run');
+}));
+
+dbTest('a query too long to be used whole says so',{timeout:60_000},async()=>fixture(async({context,passages,add})=>{
+  await add(TEXT);const words=(count:number)=>Array.from({length:count},(_,index)=>`word${index}`).join(' ');
+  assert.deepEqual([(await passages.search(context,words(64))).termsDropped,(await passages.search(context,words(65))).termsDropped],[false,true]);
+  // Names no dictionary knows are paired up here, after the shared planner has counted its own terms.
+  assert.equal((await passages.search(context,`${words(64)} 鑫澜宸`)).termsDropped,true);
 }));
 
 dbTest('a started server cuts what is missing behind its back and no published page notices',{timeout:60_000},async()=>isolated(async pool=>{
