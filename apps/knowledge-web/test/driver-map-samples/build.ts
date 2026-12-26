@@ -50,7 +50,7 @@ export function buildHome(script: Script): Sample {
   const topic: Question = { ...common, id: 'topic', text: script.topic, why: '你给的选题', about: [thing(script, script.topic)], parent: null, pageRef: script.pages?.[script.topic] ? pageRef(script.topic) : null, from: 'person', lane: 'person', impact: 3, uncertainty: 2, costEstimate: 40, state: 'digesting' };
   const questions = [topic, ...script.questions.map(({ learned, about, page, uncertainty = 2, costEstimate = 8, ...question }): Question => ({
     ...common, ...question, about: [thing(script, about)], parent: topic.id, pageRef: page ? pageRef(page) : null, lane: LANE_OF[question.from], uncertainty, costEstimate, createdAt: learned,
-    lease: question.state === 'taken' ? { id: question.id, takenBy: writer.principalId, expiresAt: script.now } : null }))];
+    lease: question.state === 'taken' ? { takenBy: writer.principalId, expiresAt: script.now } : null }))];
   const { modelCalls, ...round } = script.round, unknown = { state: 'unknown' as const, reason: 'synthetic' };
   return { maps, ...serve({
     maps, claims, claimsAt: (asOf = script.now) => claims.filter(claim => claim.times.learned <= asOf && (claim.replacedBy === null || claims.find(next => next.id === claim.replacedBy!.id)!.times.learned > asOf)), questions, sources, limits: { modelCallsPerDay: script.modelCallsPerDay }, pageIds: pageNames(script, claims), pageAt: (name, asOf) => pageOf(script, claims, name, asOf ?? script.now),
