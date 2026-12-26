@@ -9,3 +9,5 @@ export * from './command-versions.ts';
 export * from './model-call.ts';
 export * from './redaction.ts';
 export * from './review-agent.ts';
+export * from './claim-prompts.ts';
+export * from './claim-models.ts';
