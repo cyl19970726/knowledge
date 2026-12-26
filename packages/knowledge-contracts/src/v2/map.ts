@@ -36,7 +36,7 @@ const isOpenGap = (question: Question) => (question.from === 'unknown' || questi
  * Who is driving the topic. Pure: the same claims give the same map, whatever order they arrive in.
  *
  * Walks the claims backwards from the topic, so a node's layer is its shortest distance to it. Things that move together
- * have no direction and are walked both ways. When more than fourteen nodes qualify, the ones kept are those with the
+ * have no direction and are walked both ways; what merely comes before is walked like a driver but never makes a loop. When more than fourteen nodes qualify, the ones kept are those with the
  * largest impact × closeness, and a node is only kept if something nearer the topic that it touches is kept too.
  */
 export function buildDriverMap(input: DriverMapInput): DriverMap {

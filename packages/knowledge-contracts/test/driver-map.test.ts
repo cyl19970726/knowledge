@@ -9,7 +9,7 @@ const template = demo.claims.find(claim => claim.kind === 'drives')!;
 const named = (name: string): Endpoint => ({ name, page: null });
 const paged = (name: string, page: number): Endpoint => ({ name, page: { ...DEMO_SCOPE, domain: 'knowledge', objectId: uuid(1, page), versionId: uuid(2, page), contentDigest: null } });
 let serial = 0;
-function drive(from: Endpoint, to: Endpoint, change: Partial<Claim> = {}, direction: 'pushes' | 'holds_back' | 'moves_together' = 'pushes', weight: 1 | 2 | 3 = 2): Claim {
+function drive(from: Endpoint, to: Endpoint, change: Partial<Claim> = {}, direction: 'pushes' | 'holds_back' | 'moves_together' | 'comes_before' = 'pushes', weight: 1 | 2 | 3 = 2): Claim {
   serial++;
   return { ...template, id: uuid(3, serial), version: uuid(4, serial), replaces: null, drives: { from, to, direction, weight, statedIn: template.supports[0]! }, ...change };
 }
@@ -87,11 +87,12 @@ test('a claim that needs another look is hidden by default and only dashed when 
 });
 
 test('loops are pushes only, shortest first, at most three, and a long ring ends', () => {
-  const ring = (ids: string[], direction: 'pushes' | 'holds_back' = 'pushes') => ids.map((id, index) => drive(named(id), named(ids[(index + 1) % ids.length]!), {}, direction));
+  const ring = (ids: string[], direction: 'pushes' | 'holds_back' | 'comes_before' = 'pushes') => ids.map((id, index) => drive(named(id), named(ids[(index + 1) % ids.length]!), {}, direction));
   const into = drive(named('a'), named('topic'));
   const loops = (claims: Claim[]) => { const map = build(claims), name = names(map); return map.loops.map(loop => loop.map(id => name.get(id))); };
   assert.deepEqual(loops([into, ...ring(['a', 'b', 'c']), ...ring(['a', 'd'])]), [['a', 'd'], ['a', 'b', 'c']]);
   assert.deepEqual(loops([into, ...ring(['a', 'b'], 'holds_back')]), []);
+  assert.deepEqual(loops([into, ...ring(['a', 'b'], 'comes_before')]), [], 'order in time is not a cause');
   assert.equal(loops([into, ...ring(['a', 'b']), ...ring(['a', 'c']), ...ring(['a', 'd']), ...ring(['a', 'e'])]).length, 3);
   assert.deepEqual(loops([into, ...ring(Array.from({ length: 400 }, (_, index) => index ? `x${index}` : 'a'))]), [], 'a ring that does not fit is not shown as one');
 });

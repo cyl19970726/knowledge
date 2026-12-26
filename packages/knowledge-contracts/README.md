@@ -10,12 +10,14 @@ The schemas bound text, arrays, cursors, bytes and graph depth. The application 
 
 ## Contract v2 (`@commerce/knowledge-contracts/v2`)
 
-v2 names five things: question, source, claim, page and rules. It adds the five ports (`ask`, `read_page`, `put_back`, `put_question`, `take_question`), two reads for the web (`map`, `rounds`) and `buildDriverMap`, a pure function that both the server and the browser can call. **These are types and one algorithm. No server route, table or MCP tool implements v2 yet**, and v1 keeps its version, shapes and stored values.
+v2 names five things: question, source, claim, page and rules. It adds the five ports (`ask`, `read_page`, `put_back`, `put_question`, `take_question`), five reads (`map`, `rounds`, `claims`, `questions`, `changes`) and two pure functions that both the server and the browser can call: `buildDriverMap` and `confidenceOf`. **These are types and two algorithms. No server route, table or MCP tool implements v2 yet**, and v1 keeps its version, shapes and stored values.
 
-- A frozen claim or page holds only what its author wrote. `independent`, `confidence`, `state` and source features are computed, appear only in the read shapes, and can be recomputed without publishing a new version.
+- A frozen claim or page holds only what its author wrote. `independent`, `confidence`, `state`, source features and passages are computed, appear only in the read shapes, and can be recomputed without publishing a new version.
 - A page leans on an exact claim version, never on a whole page. A sentence without a passage or a claim is refused.
-- `pushes` and `holds_back` need a passage that says so, or two independent sources. Anything less can only be `moves_together`.
-- `conflicts` and `staleBasis` default to the strict value.
-- The driver map is computed from claims and never stored. A line without a supporting passage is not drawn, so an unanswered question appears as a node with `near`, not as a line. Loops are rings of `pushes`.
+- `pushes` and `holds_back` need a passage that says so, or two independent sources. Anything less can only be `moves_together`. This is checked at the gate (`driveIsBacked`); a published claim that later loses a source becomes `needs_review` and still reads.
+- An explanation or a forecast may stand on other claims alone. Everything else needs a passage.
+- Nothing is `high` until someone has searched for the opposite (`searchedAgainst`).
+- `conflicts`, `staleBasis` and `doubtful` default to the strict value.
+- The driver map is computed from claims and never stored. A line without a supporting passage is not drawn, so an unanswered question appears as a node with `near`, not as a line. Loops are rings of `pushes`; `comes_before` is only order in time.
 
 `@commerce/knowledge-contracts/v2/demo` exports `createDemo()`, a fully invented data set for tests and for building the web. Every source in it is marked synthetic; do not load it as knowledge.
