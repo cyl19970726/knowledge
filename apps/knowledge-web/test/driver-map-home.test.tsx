@@ -1,4 +1,4 @@
-import type { Cite, Page, Source } from '@commerce/knowledge-contracts/v2';
+import type { Cite, DriverMap, Page, Source } from '@commerce/knowledge-contracts/v2';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -370,7 +370,12 @@ test('every view of the contract demo draws', () => {
       ...pages.map(({ pageRef }) => ({ page: pageRef.objectId })), ...sources.map(({ ref }): Shown => ({ open: [{ kind: 'source', id: `${ref.objectId}/${ref.versionId}`, said: null }] }))];
     for (const view of views) { const markup = draw(view, wide, demo); assert.match(markup, /示例，内容是编的/); assert.doesNotMatch(markup, /undefined|NaN|\[object|找不到了|没取到/); }
   }
-  for (const node of demo.data.now.nodes) if (node.pageRef) assert.ok(pages.some(page => page.pageRef.objectId === node.pageRef!.objectId), node.name);
+  for (const { asOf } of demo.data.now.goBackTo) for (const { name, pageRef } of (demo.readMap({ questionId: demo.data.now.question.id, asOf }) as DriverMap).nodes) if (pageRef) {
+    const page = demo.readPage({ pageId: pageRef.objectId, asOf }) as Page;
+    assert.equal(page.title, name, asOf);
+    assert.ok(page.sentences.every(sentence => !sentence.claim || Date.parse(claimOf(demo.data, sentence.claim).times.learned) <= Date.parse(asOf)), `${name} on ${asOf} says nothing learned later`);
+    assert.doesNotMatch(draw({ at: asOf, page: pageRef.objectId }, true, demo), /undefined|NaN|没取到/);
+  }
 });
 
 test('nothing asks for typing and no value is left blank', () => {
