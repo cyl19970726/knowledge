@@ -199,7 +199,7 @@ export const ClaimSchema = z.strictObject({
   id: IdSchema, version: IdSchema, ...claimBody,
   /**
    * Independent originals behind `supports`; for an explanation or a forecast, also behind every claim in `because`, all the way down.
-   * Each passage is followed from hand to hand to whoever said it first: when A has it from B, and B has it from C, both count as C.
+   * Each passage is followed from hand to hand to everyone who may have said it first; two passages are two only if nobody is in both.
    * One text, one source in all its versions, or one speaker counts once; two names of one thing are one. A cited report counts through the
    * originals it cites, never as itself. Whatever cannot be traced for certain adds one at most, all together. `countIndependent` is the one way to count.
    */
@@ -282,6 +282,8 @@ export const QuestionOriginSchema = z.enum(['person', 'chat', 'unknown', 'disput
 export const LaneSchema = z.enum(['fix', 'person', 'self']);
 export const LeaseSchema = z.strictObject({ id: IdSchema, takenBy: Text(200), expiresAt: TimestampSchema });
 export type Lease = z.infer<typeof LeaseSchema>;
+/** Who holds a question and until when. The id of a lease goes only to whoever took it: with it anyone could hand the question back for them. */
+export const HeldSchema = LeaseSchema.omit({ id: true });
 export const QuestionSchema = z.strictObject({
   id: IdSchema, text: Text(), parent: IdSchema.nullable(), pageRef: PageRefSchema.nullable(),
   /** The things this question is about; the driver map hangs an unanswered question next to the first one it shows. */
@@ -294,7 +296,7 @@ export const QuestionSchema = z.strictObject({
   /** Expected model calls. Within a lane the greater impact goes first; among equals, the greater uncertainty ÷ costEstimate. */
   costEstimate: z.int().min(1).max(100_000),
   state: z.enum(['waiting', 'taken', 'digesting', 'answered', 'parked']),
-  why: Text(1000), proposedBy: ActorSchema, reviewedBy: ActorSchema.nullable(), lease: LeaseSchema.nullable(), createdAt: TimestampSchema,
+  why: Text(1000), proposedBy: ActorSchema, reviewedBy: ActorSchema.nullable(), lease: HeldSchema.nullable(), createdAt: TimestampSchema,
 }).superRefine((question, ctx) => {
   if ((question.state === 'taken') !== (question.lease !== null)) issue(ctx, ['lease'], 'A taken question, and only that, holds a lease');
   // A person who points out a mistake goes into the fix lane. The self lane is capped, so nothing a person asked may end up there.
@@ -444,7 +446,7 @@ export const PutBackResultSchema = z.discriminatedUnion('what', [
 ]);
 export type PutBackResult = z.infer<typeof PutBackResultSchema>;
 
-/** `merged` means the library already had this question, and `question` is that one. */
+/** `merged` means the library already had this question, and `question` is that one. The words are the same but for full or half width, spaces, and `?`, `.` or `!` at the end. */
 export const PutQuestionResultSchema = z.strictObject({ question: QuestionSchema, merged: z.boolean() });
 export const TakeQuestionRequestSchema = z.strictObject({ taker: Text(200), can: z.array(z.enum(['find_sources', 'write_report', 'try_it'])).min(1).max(3), leaseSeconds: z.int().min(60).max(86_400) });
 export const AssignmentSchema = z.strictObject({
