@@ -32,6 +32,9 @@ test('another number or another negation is always another question',()=>{
 });
 test('a unit keeps its case, an amount keeps its sign, and a sentence keeps its pauses',()=>{
   differ('16Gb 够吗','16GB 够吗','16gb 够吗');same('16 GB 够吗','16GB够吗？','１６ＧＢ 够吗');
+  differ('HBM 每 GB 多少钱','HBM 每 Gb 多少钱');differ('按 MW 算吗','按 mW 算吗');differ('要多少 MWh','要多少 mWh');differ('链路是几百 Gbps','链路是几百 GBps');differ('price per MB','price per Mb');
+  same('HBM3E 够吗','hbm3e 够吗','Hbm3E够吗？');same('H100 GPU 缺吗','h100 gpu 缺吗');same('GB200 缺吗','gb200 缺吗');same('GPT-4o 涨价吗','gpt-4O 涨价吗');same('5 KW 够吗','5 kW 够吗');same('2026 CAPEX 多少','2026 capex 多少');same('第 3 Phase 完了吗','第 3 phase 完了吗');
+  differ('要 5 M 吗','要 5 m 吗');differ('要几 M 吗','要几 m 吗');same('M 是什么','m 是什么');differ('撑 5 ms 吗','撑 5 Ms 吗');same('MS 是谁','ms 是谁');differ('压到 5 MPa 吗','压到 5 mPa 吗');
   differ('要 5 mW 吗','要 5 MW 吗');differ('要五百 mW 吗','要五百 MW 吗');differ('要几 mW 吗','要几 MW 吗');
   same('ABC 有 5 MW 吗','abc 有5MW吗');
   differ('亏了 -$5 亿吗','亏了 $5 亿吗');differ('亏了 -US$5 亿吗','亏了 US$5 亿吗');differ('亏了 -RMB 5 亿吗','亏了 RMB 5 亿吗');differ('亏了 -¥5 亿吗','亏了 ¥5 亿吗');

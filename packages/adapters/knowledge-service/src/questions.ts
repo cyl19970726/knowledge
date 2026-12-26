@@ -100,7 +100,7 @@ export function createPgQuestions(pool:Pool,options:{writerGrant:KnowledgeWriter
             WHERE ${here} AND question->>'state'='waiting' AND question->>'lane'=ANY($3)
             ORDER BY array_position($3::text[],question->>'lane'),
               (question->>'impact')::int DESC,(question->>'uncertainty')::float8/(question->>'costEstimate')::float8 DESC,
-              (question->>'createdAt')::timestamptz,id COLLATE "C" LIMIT 1 OFFSET $4`,[...args,lanes,skip])).rows[0]?.question;
+              seq LIMIT 1 OFFSET $4`,[...args,lanes,skip])).rows[0]?.question;
           if(!question)return {questionId:null,leaseId:null};
           if(!canTake(question,request.can))continue;
           const leaseId=randomUUID(),held={takenBy:request.taker,expiresAt:new Date(now.getTime()+request.leaseSeconds*1000).toISOString()};

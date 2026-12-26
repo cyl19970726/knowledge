@@ -92,9 +92,14 @@ Worker 的维护模式须显式开启，并提供确定的项目、空间、用�
 | `KNOWLEDGE_CLAUDE_LOCAL_ENABLED` | `1` 时启用。 |
 | `KNOWLEDGE_CLAUDE_LOCAL_LEDGER_FILE` | 必填，绝对路径。每次调用记一笔：角色、模型、用时、字数、按标价折合的美元（只作参考）。不记资料内容。API 和审阅 agent 要填同一个文件，上限才是合起来算的。 |
 | `KNOWLEDGE_CLAUDE_LOCAL_CALLS_PER_ROUND` / `..._CALLS_PER_DAY` / `..._SECONDS_PER_CALL` | 一圈最多几次、一天最多几次（按 UTC 日）、一次最长几秒。默认 40、200、180。 |
-| `KNOWLEDGE_CLAUDE_LOCAL_MODELS` | 按角色换模型，只收 `haiku` 和 `sonnet`，例如 `ask=sonnet`。默认审稿 `review_agent` 用 `sonnet`，其余用 `haiku`。写页和审稿设成同一个，启动就报错，除非这个进程管的每个分库都写在下面的 `KNOWLEDGE_REVIEW_SAME_MODEL_SPACES` 里。 |
+| `KNOWLEDGE_CLAUDE_LOCAL_MODELS` | 按角色换模型，只收全名 `claude-haiku-5-5` 和 `claude-sonnet-5-6`，例如 `ask=claude-sonnet-5-6`；写简称启动就报错，错误里有该填的全名。默认审稿 `review_agent` 用 `claude-sonnet-5-6`，其余用 `claude-haiku-5-5`。写页和审稿设成同一个，启动就报错，除非这个进程管的每个分库都写在下面的 `KNOWLEDGE_REVIEW_SAME_MODEL_SPACES` 里。 |
 | `KNOWLEDGE_CLAUDE_LOCAL_COMMAND` | 命令的位置，默认 `claude`。 |
 | `KNOWLEDGE_CLAUDE_ROLES` | 同上表，但不含 `model_call`：通用模型调用只走 API。 |
+
+**从写简称的旧版升上来：**
+
+- 两处的模型名都要改成全名：API 的 `KNOWLEDGE_CLAUDE_LOCAL_MODELS`，和审阅进程的 `KNOWLEDGE_REVIEW_AGENT_CLAUDE_LOCAL_MODELS`。
+- 先让没做完的活做完，再升。模型名算在幂等键里，名字一换，拿旧键重试会报冲突，或者重做一遍。
 
 外发规则和遮名字的规则与 API 接法相同。审阅 agent 的同名设置加前缀 `KNOWLEDGE_REVIEW_AGENT_CLAUDE_LOCAL_`，这时不用填 `KNOWLEDGE_REVIEW_AGENT_SPEND_FILE`。
 
@@ -105,6 +110,8 @@ Worker 的维护模式须显式开启，并提供确定的项目、空间、用�
 
 **只用验过的版本。** 每次调用前先问命令的版本，没验过就不把资料交给它，报 `MODEL_COMMAND_UNCHECKED`，不算次数；回答里报的版本对不上，回答也不要，算一次。两种都停十分钟。
 
+**只收点了名的模型。** 每次回答都看是哪个模型答的（字写得最多的那个），和要的全名差一个字也不收，报 `MODEL_COMMAND_FAILED`，算一次。
+
 **升级 `claude` 以后先跑下面这条**，两个测试都过了，再把版本号加进 `packages/adapters/knowledge-claude/src/command-versions.ts`，重新打包、重启。它用真的命令接一个本机假服务器，不调模型，也不用登录，看本机文件的内容、账号的邮箱有没有跟着发出去，再看几种失败认不认得出。装好依赖、跑过 `npm run build:knowledge-server` 以后，在仓库根目录：
 
 ```sh
@@ -113,7 +120,7 @@ KNOWLEDGE_TEST_CLAUDE_COMMAND="$(command -v claude)" node --import tsx --test pa
 
 要重新登录时报 `MODEL_LOGIN_REQUIRED`，额度用完报 `MODEL_RATE_LIMITED`，服务出故障、断网报 `MODEL_UNAVAILABLE`。这三种不算次数，之后十分钟内不再启动命令，审稿单留在队里等下一轮。到了次数上限报 `MODEL_CALL_LIMIT_REACHED`。启动以后先问版本，15 秒还没答，也报 `MODEL_UNAVAILABLE`，资料还没给它。正式那次超时报 `MODEL_CALL_STOPPED`，算一次；一次最长多久，取设置的秒数和作业剩下的时间里短的那个，所以作业自己先知道结果。账的最后一行只写了一半，跳过并记一笔；坏在中间的报 `MODEL_LEDGER_DAMAGED`，停下来等人修，因为上限数不准了。这些结果都是确定的，作业记为 `failed`，不会停在 `outcome_unknown`。
 
-不论用哪种接法，审阅 agent 都不能放行同一个模型写的页（`REVIEW_SAME_MODEL`，同一系列的不同版本也算同一个），这种单子转给人。主体文件里 agent 的 `model` 要照实填，没填也不能放行。审阅进程每一轮开头都问一次接口，看主体文件里把自己写成了什么：不是 `agent`、没写模型，或者写的和真在用的不是同一系列，就停下退出，一张也不审。改对主体文件、重启 API 再开。某个分库确实要用同一个模型审，把它的空间 id 写进 `KNOWLEDGE_REVIEW_SAME_MODEL_SPACES`（逗号分隔，默认空），API 和审阅 agent 都要设；没写进去的分库照旧不许。这会放松检查，要使用者同意。写的和审的必须是两个主体，这条没有开关。
+不论用哪种接法，审阅 agent 都不能放行同一个模型写的页（`REVIEW_SAME_MODEL`，同一系列的不同版本也算同一个，名字认不出的也当同一个），这种单子转给人。主体文件里 agent 的 `model` 要照实填，没填也不能放行。审阅进程每一轮开头都问一次接口，看主体文件里把自己写成了什么：不是 `agent`、没写模型，或者写的和真在用的不是同一系列，就停下退出，一张也不审。改对主体文件、重启 API 再开。某个分库确实要用同一个模型审，把它的空间 id 写进 `KNOWLEDGE_REVIEW_SAME_MODEL_SPACES`（逗号分隔，默认空），API 和审阅 agent 都要设；没写进去的分库照旧不许。这会放松检查，要使用者同意。写的和审的必须是两个主体，这条没有开关。
 
 其余的仓库测试只用一个假的 `claude` 命令，不调模型。
 
@@ -151,6 +158,7 @@ KNOWLEDGE_TEST_CLAUDE_COMMAND="$(command -v claude)" node --import tsx --test pa
 
 - 是两个主体。这条没有开关。
 - 都登记成 `agent`，都写了 `model`。
+- 型号的名字认得出。认得的只有 Haiku、Sonnet、Opus、Fable 四个系列，拼错的、别家的都不启动，报错里写明是哪个名字。
 - 不是同一系列的模型。写的人能用的每个分库都列在 `KNOWLEDGE_REVIEW_SAME_MODEL_SPACES` 里，才准相同。
 - 写的人够得着的分库和用途，审的人都够得着。
 
@@ -211,9 +219,10 @@ Worker 只有宿主显式提供 `maintenance.semanticSweep` 和支持 `relation_
 
 特征是语言、发布日期、发布者、指纹、种类、立场、提到了谁，和原话分开存：`ccl_knowledge_source_features` 存特征，`ccl_knowledge_source_heard_from` 存每一段是听谁说的。改它们不出新版本，不改 epoch，不让任何页失效。
 
-- 放原件的时候，程序先填有把握的。没把握的空着，等模型提议。
+- 放原件的时候，程序只填自己算得出来的：语言和指纹。没把握的空着，等模型提议。
+- 发布者和日期是放原件的人报的，记在他名下：人放的记人，智能体放的记它的型号，模型以后能改。主体文件里没写清是谁的，记成 `undeclared`，也能改。没报的空着，不算有人填过。
 - 提议要有 `sources:features` 这个权限动作，现有的主体配置都没带，要用的人单独加。模型盖不掉人填的，也盖不掉程序填实的；人填的要由身份是人的主体来写。没盖成的格子在返回的 `kept` 里。
-- 数独立来源按说话的人数：同一个说话人写几份都算一个，照抄的几份算一个，转述的算到原来那份。有名字的说话人各算一个，只有他自己的原件或数据才算第一手。追不到头的（`heardFrom` 是空的，或者指的那份不在库里），合起来最多算一个。
+- 数独立来源按说话的人数，**说不准就算查不到**：同一个说话人写几份、名字换种写法都算一个，转述的算到原来那个人。照抄的几份先并成一份，几份说得不一样就算查不到。同一份原件的几个版本不会越加越多。有名字的说话人各算一个，只有他自己的原件或数据才算第一手。查不到的合起来最多加一个；它可能的那个人已经数过了，就不加。
 - 现在只有里面的口，还没有 HTTP 接口。
 
 ## 修改文档后的检查

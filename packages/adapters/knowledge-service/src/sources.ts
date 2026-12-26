@@ -8,7 +8,7 @@ import {digest} from '@commerce/knowledge-core/utils';
 import type {KnowledgeWriterGrant} from '@commerce/knowledge-core/writer-authority';
 import {capabilityTransaction,migrateCapabilityReceipts,installCapabilityWriterGuards} from './transaction.ts';
 import {PASSAGE_CUT_VERSION} from '@commerce/knowledge-core/passages';
-import {programFeatures} from '@commerce/knowledge-application';
+import {authorOf,firstFeatures,reportedFeatures} from '@commerce/knowledge-application';
 import {migrateSourcePassages,storeSourcePassages} from './passages.ts';
 import {migrateSourceFeatures,storeSourceFeatures} from './source-features.ts';
 const sha=(s:string)=>createHash('sha256').update(s).digest('hex');
@@ -152,7 +152,8 @@ export async function upsertSourceInTransaction(client:PoolClient,context:Capabi
     [context.scope.projectId,context.scope.spaceId,objectId,versionId,identity.externalVersion,input,id,supersedes,PASSAGE_CUT_VERSION]);
    if(input.custody.mode==='managed_copy'&&input.sourceKind!=='caller_feedback'){
      await storeSourcePassages(client,{...context.scope,objectId,versionId},input.custody.text,PASSAGE_CUT_VERSION);
-     await storeSourceFeatures(client,{...context.scope,objectId,versionId},programFeatures(input,input.custody.text));}
+     await storeSourceFeatures(client,{...context.scope,objectId,versionId},firstFeatures(input,input.custody.text,authorOf(context.principal.actor)),
+       Object.fromEntries(Object.keys(reportedFeatures(input)).map(name=>[name,context.principal.id])));}
    if(old)await client.query(`INSERT INTO ccl_knowledge_invalidities(project_id,domain,object_id,version_id,reason,state)
     VALUES($1,'source',$2,$3,'source_superseded','stale') ON CONFLICT DO NOTHING`,[context.scope.projectId,objectId,old.head_version]);
    await client.query('UPDATE ccl_knowledge_projects SET epoch=epoch+1 WHERE project_id=$1',[context.scope.projectId]);

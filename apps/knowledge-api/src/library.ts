@@ -1,4 +1,4 @@
-import {modelFamily} from '@commerce/knowledge-application';
+import {areTwoFamilies,modelFamily} from '@commerce/knowledge-application';
 import type {ApiPrincipal} from './index.ts';
 
 /** Whoever writes claims for the library and whoever checks them, by principal id. */
@@ -13,12 +13,13 @@ export function libraryIdentities(library:LibraryConfig,principals:readonly ApiP
   const named=(role:keyof LibraryConfig)=>{const found=principals.find(entry=>entry.principal.id===library[role]);
     if(!found)throw new Error(`The library's ${role} is not among the configured principals`);
     if(found.principal.actor?.kind!=='agent'||!found.principal.actor.model)throw new Error(`The library's ${role} must be declared as an agent, with its model`);
+    if(modelFamily(found.principal.actor.model)===null)throw new Error(`The library's ${role} is declared with the model "${found.principal.actor.model}", which is not one this service knows. Check the spelling`);
     return {entry:found,model:found.principal.actor.model};};
   const writer=named('writer'),reviewer=named('reviewer');
   if(writer.entry===reviewer.entry)throw new Error('The library needs two principals: nobody checks what they wrote themselves');
   for(const cell of ['spaceIds','purposes'] as const)
     if(writer.entry.principal[cell].some(item=>!reviewer.entry.principal[cell].includes(item)))throw new Error(`The library's reviewer must reach the same ${cell==='spaceIds'?'spaces':'purposes'} as its writer`);
-  if(modelFamily(writer.model)===modelFamily(reviewer.model)&&writer.entry.principal.spaceIds.some(space=>!sameModelSpaces.includes(space)))
+  if(!areTwoFamilies(writer.model,reviewer.model)&&writer.entry.principal.spaceIds.some(space=>!sameModelSpaces.includes(space)))
     throw new Error('The library\'s reviewer must run another model than its writer');
   return {writer:writer.entry,reviewer:reviewer.entry};
 }

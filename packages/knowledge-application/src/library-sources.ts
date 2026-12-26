@@ -4,8 +4,8 @@ import type {PutBackRequest,PutBackResult,Question,ReadSourceRequestSchema,Sourc
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {digest} from '@commerce/knowledge-core/utils';
 import type {Principal,ReadContext} from './index.ts';
-import {applyFeatures,isOpenCell,type FeatureAuthor,type FeatureProposal,type FeatureProposalResult,type SourceFeaturePort} from './source-features.ts';
-import {authorizeSourceWrite,type CapabilityContext} from './sources.ts';
+import {UNDECLARED,applyFeatures,authorOf,isOpenCell,type FeatureProposal,type FeatureProposalResult,type SourceFeaturePort} from './source-features.ts';
+import {assertStorable,authorizeSourceWrite,type CapabilityContext} from './sources.ts';
 
 export type SourcePutBack=Omit<Extract<PutBackRequest,{what:'source'}>,'what'>;
 export type PutBackJob=Extract<PutBackResult,{what:'source'}>['job'];
@@ -16,23 +16,21 @@ export interface LibrarySourcePort {
 /** Runs once the source is stored and before the answer goes out. A replayed key runs it again, so one stored source must always lead to one job. */
 export type OnStored=(context:CapabilityContext,stored:{sourceRef:KnowledgeRef}&Pick<SourcePutBack,'questionId'|'leaseId'>)=>Promise<PutBackJob>;
 
-function authorOf(actor:Principal['actor']):FeatureAuthor{
-  if(actor?.kind==='human')return null;
-  if(actor?.kind==='service')return 'program';
-  if(actor?.model)return {model:actor.model};
-  throw new KnowledgeError('FEATURE_MODEL_REQUIRED','Features need a sender known to be a person, a service, or an agent with its model',403);
-}
-/** Puts in what came along with a source. Whoever sends one was not asked to judge it: only a person replaces what another principal's model found out. */
+const isModel=(author:unknown):boolean=>typeof author==='object'&&author!==null&&digest(author)!==digest(UNDECLARED);
+/**
+ * Puts in what came along with a source. Whoever sends one was not asked to judge it: what another person settled stays, whoever sends,
+ * and what another principal's model found out stays unless a person sends.
+ */
 export function fillKnown(held:{features:SourceFeatures;proposedBy:Readonly<Record<string,string>>},known:FeatureProposal['features'],sender:Principal):FeatureProposalResult{
   if(!Object.keys(known).length)return {features:held.features,kept:[]};
   const author=authorOf(sender.actor),cells:Record<string,unknown>=held.features,by:Record<string,unknown>=held.features.by;
-  const theirs=Object.keys(known).filter(name=>author!==null&&typeof by[name]==='object'&&!isOpenCell(cells[name])&&held.proposedBy[name]!==sender.id);
+  const theirs=Object.keys(known).filter(name=>held.proposedBy[name]!==sender.id&&(author===null?by[name]===undefined:isModel(by[name])&&!isOpenCell(cells[name])));
   const {features,kept}=applyFeatures(held.features,Object.fromEntries(Object.entries(known).filter(([name])=>!theirs.includes(name))),author);
   return {features,kept:[...theirs,...kept]};
 }
-/** When it was fetched and which head the sender saw belong to the sending, not to the source. */
+/** When it was fetched and which head the sender saw belong to the sending, not to the source. Publisher and day are features: they can be put right without a new version. */
 export function sameSource(stored:SourceUpsert,sent:SourceUpsert):boolean{
-  const frozen=({obtainedAt:_at,expectedSourceHead:_head,existingObjectId:_object,...rest}:SourceUpsert)=>digest(rest);
+  const frozen=({obtainedAt:_at,expectedSourceHead:_head,existingObjectId:_object,publisher:_publisher,publishedAt:_day,...rest}:SourceUpsert)=>digest(rest);
   return frozen(stored)===frozen(sent);
 }
 /** The ledger keeps the id of a lease beside the question, never in it. */
@@ -42,22 +40,39 @@ const outside=(context:ReadContext,ref:KnowledgeRef)=>ref.projectId!==context.sc
 export const createPutBack=(options:{port:LibrarySourcePort;onStored?:OnStored})=>async(context:CapabilityContext,request:PutBackRequest,key:string):Promise<PutBackResult>=>{
   if(request.what!=='source')throw new KnowledgeError('PUT_BACK_KIND_UNSUPPORTED',`This library does not take a ${request.what} yet`,501);
   const {what,title,features,questionId,leaseId}=request,source=authorizeSourceWrite(context,request.source);
+  assertStorable({title,features});
+  if(Object.keys(features).length&&authorOf(context.principal.actor)===UNDECLARED)
+    throw new KnowledgeError('FEATURE_MODEL_REQUIRED','Features need a sender known to be a person, a service, or an agent with its model',403);
   if(features.mentions?.some(({pageRef})=>pageRef&&outside(context,pageRef)))throw new KnowledgeError('REF_SCOPE_MISMATCH','A source can only mention pages of its own space',403);
   // Neither is ever cut into passages, so nobody could read it back or cite it.
   if(source.custody.mode!=='managed_copy'||source.sourceKind==='caller_feedback')
     throw new KnowledgeError('PUT_BACK_TEXT_REQUIRED','A source for the library brings its own text; an address or feedback cannot be read back',422);
+  if(!/[^\s\p{C}\p{Default_Ignorable_Code_Point}]/u.test(source.custody.text))
+    throw new KnowledgeError('PUT_BACK_TEXT_REQUIRED','custody.text has nothing to read in it, only blanks',422);
   const sourceRef=await options.port.put(context,{title,source,features,questionId,leaseId},key);
   try{return {what,sourceRef,job:await options.onStored?.(context,{sourceRef,questionId,leaseId})??null};
   }catch(cause){throw Object.assign(new KnowledgeError('PUT_BACK_UNFINISHED','The source is stored, but not what follows from it; send the same again with the same key',503),{commitStatus:'committed',cause});}
 };
 
 const CLOSED=new Set(['SOURCE_UNREADABLE','SOURCE_PURPOSE_FORBIDDEN','SOURCE_DIGEST_MISMATCH']);
+const versionOf=({objectId,versionId}:KnowledgeRef)=>`${objectId}/${versionId}`;
+/** That a passage was heard from a source this reader cannot read is said, and which source is not. Only on the way out: the library counts by the whole. */
+async function withoutClosedOrigins(port:Pick<SourceFeaturePort,'unreadable'>,context:ReadContext,source:Source):Promise<Source>{
+  const named=new Map(source.passages.flatMap(({heardFrom})=>heardFrom&&'sourceRef' in heardFrom?[[versionOf(heardFrom.sourceRef),heardFrom.sourceRef]]:[]));
+  if(!named.size)return source;
+  const closed=new Set((await port.unreadable(context,[...named.values()])).map(versionOf));
+  const hidden=source.passages.filter(({heardFrom})=>heardFrom&&'sourceRef' in heardFrom&&closed.has(versionOf(heardFrom.sourceRef))).map(({id})=>id);
+  if(!hidden.length)return source;
+  const which=hidden.length>20?`${hidden.slice(0,20).join('、')} 等 ${hidden.length} 段`:hidden.join('、');
+  return {...source,record:{...source.record,limitations:[...source.record.limitations.slice(0,99),`${which}另有出处，你看不到。`]},
+    passages:source.passages.map(item=>hidden.includes(item.id)?{...item,heardFrom:null}:item)};
+}
 /** Whoever may read the source gets it. Everybody else hears the same as for a source that does not exist. */
-export const createReadSource=(port:Pick<SourceFeaturePort,'readSource'>)=>async(context:ReadContext,{sourceRef,passages,purpose}:z.infer<typeof ReadSourceRequestSchema>):Promise<Source>=>{
+export const createReadSource=(port:Pick<SourceFeaturePort,'readSource'|'unreadable'>)=>async(context:ReadContext,{sourceRef,passages,purpose}:z.infer<typeof ReadSourceRequestSchema>):Promise<Source>=>{
   if(purpose!==context.purpose)throw new KnowledgeError('PURPOSE_MISMATCH','Requested purpose differs from authenticated context',403);
   if(outside(context,sourceRef))throw new KnowledgeError('REF_SCOPE_MISMATCH','This source belongs to another space',403);
   const source=sourceRef.domain!=='source'?null:await port.readSource(context,sourceRef,passages).catch((error:unknown)=>{
     if(error instanceof KnowledgeError&&CLOSED.has(error.code))return null;throw error;});
   if(!source)throw new KnowledgeError('NOT_FOUND','There is no such source to read here',404);
-  return source;
+  return withoutClosedOrigins(port,context,source);
 };

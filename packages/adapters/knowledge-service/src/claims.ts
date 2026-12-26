@@ -5,7 +5,7 @@ import {aliasesOf,hiddenClaims,publishClaim,restateClaims,settleClaim,type Claim
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {digest} from '@commerce/knowledge-core/utils';
 import {assertKnowledgeWriterAuthority,type KnowledgeWriterGrant} from '@commerce/knowledge-core/writer-authority';
-import {readCountableSources} from './source-features.ts';
+import {fillFeatures,publisherNames,readCountableSources} from './source-features.ts';
 import {installCapabilityWriterGuards} from './transaction.ts';
 
 /** One frozen row per version, and beside it one row each time something worked out about it changes. Neither touches the epoch or the invalidities. */
@@ -97,11 +97,12 @@ export function createPgClaims(pool:Pool,options:{writerGrant:KnowledgeWriterGra
   }
   /** The pages of this space lend their names, so that a name and a page that mean one speaker count as one. */
   async function ledgerOf(client:PoolClient,context:ReadContext,claims:readonly LedgerClaim[],now:Date,rules:Rules):Promise<ClaimLedger>{
+    await fillFeatures(client,context.scope);
     const pages=(await client.query<{object_id:string;title:string;identity:{key:string;aliases:string[]}}>(`SELECT r.object_id,r.title,r.payload->'content'->'identity' AS identity
       FROM ccl_knowledge_heads h JOIN ccl_knowledge_revisions r USING(project_id,object_id,version_id)
       WHERE h.project_id=$1 AND r.kind='wiki_page' AND r.payload->'binding'->>'spaceId'=$2`,scoped(context))).rows;
     return {claims,now,rules,aliases:aliasesOf(pages.map(row=>({objectId:row.object_id,names:[row.title,row.identity.key,...row.identity.aliases]}))),
-      sources:want=>readCountableSources(client,context.scope,want)};
+      publishers:await publisherNames(client,context.scope),sources:want=>readCountableSources(client,context.scope,want)};
   }
   /** Order of arrival: whatever is written while someone is paging lands after every page already read. */
   async function page<R extends {seq:string}>(context:ReadContext,port:'claims'|'changes',{asOf,cursor,limit}:{asOf?:string;cursor?:string;limit:number},rowsAfter:(after:string)=>Promise<R[]>){

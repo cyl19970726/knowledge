@@ -75,10 +75,19 @@ export const canTake=(_question:Question,can:Request<'takeQuestion'>['can']):boo
 // Signs that carry meaning (5% is not 5, C# is not C, a != b is not a = b) are never treated as punctuation.
 const GAP=/((?:(?![%‰#&@*/\\]|!=)[\s\p{P}])+)/u,PAUSE=/[,.;:?!。、…—–―]/u,UNSPACED=/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
 const spaced=(char:string)=>/[\p{L}\p{M}]/u.test(char)&&!UNSPACED.test(char);
-/** 16Gb is not 16GB and 5 mW is not 5 MW, so letters keep their case after a number, in digits or in words. */
-const lowered=(text:string)=>text.replace(/([\p{N}〇零一二三四五六七八九十百千万亿兆两几少][\s\p{Pd}]*)?((?:[^\P{L}\p{Script=Han}]|\p{M})+)/gu,(all,number?:string)=>number?all:all.toLowerCase());
+/** Units that another case turns into another unit: bytes and bits, mega and milli. GB200 is the name of a thing, not a unit. */
+const UNIT=/^(?:[kmgtpe]i?b(?:ps)?|mwh?|mhz)$/iu;
+/** These are units only behind an amount, and so is any single letter. A number that belongs to a name (HBM3E, GPT-4o) is no amount. */
+const UNIT_OF_AMOUNT=/^(?:\p{L}|m[aglmsv]|mah|m?pa|nm)$/iu,AMOUNT=/(?:\p{N}[\p{N}.,]*|[〇零一二三四五六七八九十百千万亿兆两几少])[\s\p{Pd}]*$/u,LETTERS=/(?:[^\P{L}\p{Script=Han}]|\p{M})+/gu;
+function isUnit(word:string,before:string,after:string):boolean{
+  if(UNIT.test(word))return !/^\p{Pd}?\p{N}/u.test(after);
+  const amount=UNIT_OF_AMOUNT.test(word)&&AMOUNT.exec(before);
+  return !!amount&&!/[^\P{L}\p{Script=Han}]\p{Pd}?$/u.test(before.slice(0,amount.index));
+}
+const lowered=(text:string)=>text.replace(LETTERS,(word,at:number)=>isUnit(word,text.slice(Math.max(0,at-40),at),text.slice(at+word.length,at+word.length+2))?word:word.toLowerCase());
 /**
- * Two texts with the same key are the same question: only spaces, full or half width, case and punctuation differ.
+ * Two texts with the same key are the same question: only spaces, full or half width, case and punctuation differ. Units keep their case, with a
+ * number before them or not: a price per GB is not a price per Gb.
  * Where dropping a mark could turn one number, sign or sentence into another (1.5 and 15, -$5 and $5, not able and notable, 停？电够 and 停电？够), it stays.
  * The key is stored and unique, so a later change means working out every old one again. When in doubt, two questions stay two.
  */

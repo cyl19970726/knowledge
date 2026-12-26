@@ -38,8 +38,8 @@ function bench(pool:pg.Pool,clock:{at:number},context:CapabilityContext,writerGr
   return {claims,context,publish,describe,
     replace:(old:ClaimRef,why:NonNullable<Claim['replacedWhy']>,draft:ClaimDraft)=>publish({...draft,replaces:{claim:refOf(old),why}}),
     /** One passage for each entry of `heard`, in the words of the publisher unless told otherwise. */
-    async source(publisher:string,options:{heard?:(HeardFrom|null)[];kind?:SourceFeatures['kind'];readers?:string[];after?:KnowledgeRef;externalId?:string}={}):Promise<KnowledgeRef>{
-      const heard=options.heard??[{name:publisher}],text=heard.map((_,index)=>`合成的第 ${index+1} 段，编号 ${randomUUID()}。`).join('\n\n');
+    async source(publisher:string,options:{text?:string;heard?:(HeardFrom|null)[];kind?:SourceFeatures['kind'];readers?:string[];after?:KnowledgeRef;externalId?:string}={}):Promise<KnowledgeRef>{
+      const heard=options.heard??[{name:publisher}],text=options.text??heard.map((_,index)=>`合成的第 ${index+1} 段，编号 ${randomUUID()}。`).join('\n\n');
       const {ref}=await registryFor(options.readers??['library-reviewer','library-person','synthetic-outsider','synthetic-both']).upsert(context,SourceUpsertSchema.parse({externalIdentity:{adapterId:'manual',externalObjectId:options.externalId??randomUUID(),externalVersion:randomUUID()},expectedSourceHead:options.after?.versionId??null,
         sourceSchemaVersion:'document-text@1',contentDigest:createHash('sha256').update(text).digest('hex'),custody:{mode:'managed_copy',text},sourceKind:'document',author:null,publisher,acquirer:'claims-test',publishedAt:'2026-05-01T00:00:00.000Z',
         obtainedAt:stamp(T0),assertionKind:'source_claim',sourceGroups:[],anchors:[],actualCoverage:[],limitations:['Synthetic test'],rightsPolicyRef:'synthetic-local-only'}),randomUUID());
@@ -215,6 +215,8 @@ dbTest('the gate checks each passage against the exact stored version, and a sec
   assert.deepEqual(moved.map(item=>[item.version,item.state,item.independent]),[[both.version,'needs_review',1]]);
   assert.deepEqual((await book.changes()).at(-1)!.because,{sourceRef:other});
   const kept=await rows();assert.equal(kept,2);assert.deepEqual([await book.claims.internal.restate(book.context),await rows()],[[],kept]);
+  const less=await book.replace(both,'less_support',draftOf('合成旧版第二段',[at(old,2)]));
+  assert.deepEqual((await book.list()).map(item=>[item.version,item.state,item.independent,item.replacedWhy]),[[both.version,'replaced',1,'less_support'],[less.version,'standing',1,null]]);
 }));
 
 dbTest('sources are found by pointer, by name and by page, also those stored before features and passages were',{timeout:90_000},async()=>withLibrary(async({pool,clock,book})=>{
@@ -226,6 +228,14 @@ dbTest('sources are found by pointer, by name and by page, also those stored bef
   assert.equal(await count(),1);assert.deepEqual(await book.claims.internal.restate(book.context),[]);
   await assert.rejects(book.publish(draftOf('合成引错',[at(first,2)])),code('CLAIM_PASSAGE_UNKNOWN'),'cut on the spot, it has one passage');
   await book.sql('DELETE FROM ccl_knowledge_source_heard_from WHERE object_id=$1',[middle.objectId]);assert.equal(await count(),2,'nobody knows any more whom the third had it from');
+
+  assert.deepEqual((await pool.query('SELECT count(*)::int AS n FROM ccl_knowledge_source_versions v FULL JOIN ccl_knowledge_source_features f USING(project_id,space_id,object_id,version_id) WHERE v.version_id IS NULL OR f.version_id IS NULL')).rows,[{n:0}],'what was missing was worked out again');
+
+  const text='合成的同一段话，一个字也没有改过。',original=await book.source('合成早报',{text}),sure=async()=>(await book.publish(draftOf('合成只引一份',[at(original)]))).confidence;
+  assert.equal(await sure(),'medium');const copy=await book.source('合成晚报',{text});
+  assert.equal(await sure(),'low','a copy that says otherwise is found, though nobody cites it');assert.equal((await book.publish(draftOf('合成照抄',[at(original),at(copy)]))).independent,1);
+  const far=await book.source('合成远人');await book.source('Synthetic  Press',{kind:'report',heard:[{name:'合成远人'}]});
+  assert.equal((await book.publish(draftOf('合成换种写法',[at(far),at(await book.source('合成近人',{kind:'report',heard:[{name:'ＳＹＮＴＨＥＴＩＣ press'}]}))]))).independent,1,'one name, however it is written');
 
   const seed=await seedKnowledgeSyntheticFixture(pool,`synthetic-${randomUUID()}`),authorization={...seed.authorization,actions:['claims:read','sources:features']};
   const pages=bench(pool,clock,{scope:{projectId:seed.projectId,spaceId:seed.spaceId},principal:seed.principal,purpose:'exploration_reading',authorization},seed.writerGrant);
