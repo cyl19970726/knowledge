@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {randomUUID} from 'node:crypto';
-import {ClaimSchema,DEFAULT_RULES,StateChangeSchema,countIndependent,type Actor,type Cite,type Claim,type ClaimDraft,type ClaimRef,type CountedSource,type HeardFrom,type Rules,type SourceFeatures} from '@commerce/knowledge-contracts/v2';
+import {ClaimSchema,DEFAULT_RULES,StateChangeSchema,confidenceOf,countIndependent,type Actor,type Cite,type Claim,type ClaimRef,type CountedSource,type HeardFrom,type Rules,type SourceFeatures} from '@commerce/knowledge-contracts/v2';
 import {SYNTHETIC_NOTICE,createDemo} from '@commerce/knowledge-contracts/v2/demo';
-import {aliasesOf,createClaimApplication,hiddenClaims,publishClaim,restateClaims,settleClaim,type ClaimLedger,type ClaimMove,type ClaimPort,type ClaimSubmission,type CountableSource,type SourceWant} from '../src/claims.ts';
+import {aliasesOf,claimFingerprint,createClaimApplication,hiddenClaims,publishClaims,restateClaims,settleClaim,type ClaimLedger,type ClaimMove,type ClaimPort,type ClaimSubmission,type CountableSource,type SourceWant,type WrittenClaim} from '../src/claims.ts';
 import type {CapabilityContext} from '../src/sources.ts';
+import {seededRandom} from '../../../scripts/runtime/test-random.ts';
 
 /** Every source, name and number here is synthetic. */
 const scope={projectId:'synthetic',spaceId:'synthetic-space'},T0=Date.parse('2026-03-01T00:00:00.000Z'),DAY=86_400_000;
@@ -20,40 +21,41 @@ function source(index:number,publisher:string|null,heard:(HeardFrom|null)[],kind
   return {ref:sourceRef(index),revoked:false,features:{language:null,publishedAt:'2026-02-01',publisher,fingerprint:String(index).padStart(64,'0'),kind,side:null,mentions:[],by:{}},
     passages:heard.map((heardFrom,at)=>({id:`p${at+1}`,text:`合成的第 ${at+1} 段。`,heardFrom}))};
 }
-type DraftOver=Partial<ClaimDraft>&{kind?:Claim['kind']};
+type DraftOver=Partial<WrittenClaim>&{kind?:Claim['kind']};
 /** A fact by default; any other kind brings the cells it needs. */
-function draftOf(text:string,over:DraftOver={}):ClaimDraft{
-  const cells:Partial<Record<Claim['kind'],Partial<ClaimDraft>>>={
+function draftOf(text:string,over:DraftOver={}):WrittenClaim{
+  const cells:Partial<Record<Claim['kind'],Partial<WrittenClaim>>>={
     drives:{drives:{from:{name:'合成甲物',pageRef:null},to:{name:'合成乙物',pageRef:null},direction:'pushes',weight:2,statedIn:null}},
     number:{number:{value:50,unit:'%',of:'合成的一半',period:null,howCounted:'逐个数的'}},
     forecast:{forecast:{lookAt:'合成的结果',where:'合成公告',countsAsTrue:'写明已经发生',countsAsFalse:'到期没有写',saidBy:'合成某人',saidOdds:null,ourOdds:null}},
     view:{view:{saidBy:'合成某人',saidIn:cite(1)},supports:[]},explanation:{supports:[]}};
   const kind=over.kind??'fact';
-  return {text,kind,times:{happened:null,published:null,learned:'2026-03-01T00:00:00.000Z',due:kind==='forecast'?'2026-12-01':null},supports:[cite(1)],opposes:[],because:[],angles:[],scope:null,replaces:null,proposedBy:writer,
+  return {text,kind,times:{happened:null,published:null,due:kind==='forecast'?'2026-12-01':null},supports:[cite(1)],opposes:[],because:[],angles:[],scope:null,replaces:null,proposedBy:writer,
     ...cells[kind],...over};
 }
+type Extra=Partial<Omit<ClaimSubmission,'draft'>>;
+const submit=(draft:WrittenClaim,extra:Extra={}):ClaimSubmission=>({draft,searchedAgainst:null,reviewedBy:reviewer,reviewedDraft:claimFingerprint(draft),...extra});
 /** The ledger in memory: what the database does, without one. */
 function library(sources:CountableSource[],options:{rules?:Rules;aliases?:ReadonlyMap<string,string>;scope?:typeof scope}={}){
   const state={at:T0,claims:[] as {claim:Claim;publishedAt:string}[],changes:[] as (ClaimMove&{at:string})[],asked:[] as SourceWant[],sources,rules:options.rules??DEFAULT_RULES,made:0};
   const ledger=():ClaimLedger=>({claims:state.claims,aliases:options.aliases??new Map(),rules:state.rules,now:new Date(state.at),sources:async want=>{state.asked.push(want);
     const named=new Set(state.sources.filter(item=>want.versions.some(ref=>ref.versionId===item.ref.versionId)||want.publishers.includes(item.features.publisher??'')).map(item=>item.features.fingerprint));
-    return state.sources.filter(item=>named.has(item.features.fingerprint));},publishers:[...new Set(state.sources.flatMap(item=>item.features.publisher??[]))]});
+    return state.sources.filter(item=>named.has(item.features.fingerprint));},signed:state.sources.flatMap(({ref,revoked,features:{publisher}})=>revoked||publisher===null?[]:[{objectId:ref.objectId,name:publisher}])});
   function keep(moves:ClaimMove[]){
     const at=new Date(state.at).toISOString();
-    assert.equal(new Set(moves.map(move=>keyOf(move.claim))).size,moves.length,'one row for each claim at one time');
-    for(const move of moves){
+      for(const move of moves){
       ClaimSchema.parse(move.claim);StateChangeSchema.parse({claim:refOf(move.claim),from:move.from,to:move.claim.state,at,because:move.because});state.changes.push({...move,at});
       const held=state.claims.find(item=>keyOf(item.claim)===keyOf(move.claim));assert.equal(held?.claim.state??null,move.from);
       state.claims=held?state.claims.map(item=>item===held?{...item,claim:move.claim}:item):[...state.claims,{claim:move.claim,publishedAt:at}];
     }
     return moves;
   }
-  const publish=async(draft:ClaimDraft,extra:Partial<Omit<ClaimSubmission,'draft'>>={})=>{
-    const made={id:uuid(5,++state.made),version:uuid(6,state.made)};
-    return keep(await publishClaim({draft,searchedAgainst:null,reviewedBy:reviewer,...extra},options.scope??scope,ledger(),made))[0]!.claim;};
-  return {state,publish,
-    replace:(old:ClaimRef,why:NonNullable<Claim['replacedWhy']>,draft:ClaimDraft,extra?:Partial<Omit<ClaimSubmission,'draft'>>)=>publish({...draft,replaces:{claim:refOf(old),why}},extra),
-    settle:(ref:ClaimRef,to:'withdrawn'|'came_true'|'came_false',by=reviewer)=>keep(settleClaim(refOf(ref),to,by,state.claims.map(item=>item.claim)))[0]!.claim,
+  const publishAll=async(...submissions:ClaimSubmission[])=>{
+    const {published,moves}=await publishClaims(submissions,options.scope??scope,ledger(),()=>({id:uuid(5,++state.made),version:uuid(6,state.made)}));keep(moves);return published;};
+  const publish=async(draft:WrittenClaim,extra:Extra={})=>(await publishAll(submit(draft,extra)))[0]!;
+  return {state,publish,publishAll,
+    replace:(old:ClaimRef,why:NonNullable<Claim['replacedWhy']>,draft:WrittenClaim,extra?:Extra)=>publish({...draft,replaces:{claim:refOf(old),why}},extra),
+    settle:(ref:ClaimRef,to:'withdrawn'|'came_true'|'came_false',by=reviewer)=>keep(settleClaim(refOf(ref),to,by,state.claims.map(item=>item.claim),new Date(state.at)))[0]!.claim,
     restate:async()=>keep(await restateClaims(ledger())),
     now:(ref:ClaimRef)=>state.claims.find(item=>item.claim.version===ref.version)!.claim,
     withdraw(index:number){state.sources=state.sources.map(item=>item.ref.versionId===uuid(2,index)?{...item,revoked:true}:item);}};
@@ -66,9 +68,9 @@ test('the demo goes through the gate claim by claim and comes out as it is writt
   const book=library(sources,{rules:demo.rules,scope:{projectId:sources[0]!.ref.projectId,spaceId:sources[0]!.ref.spaceId}}),ours=new Map<string,Claim>(),theirs=new Map<string,Claim>();
   const mine=(ref:ClaimRef)=>refOf(ours.get(ref.version)!);
   for(const item of [...demo.claims].sort((a,b)=>Date.parse(a.times.learned)-Date.parse(b.times.learned))){
-    const {id:_id,version,independent:_independent,searchedAgainst,confidence:_confidence,state:_state,replacedBy:_by,replacedWhy:_why,reviewedBy,judgedBy:_judged,...draft}=item;
+    const {id:_id,version,independent:_independent,searchedAgainst,confidence:_confidence,state:_state,replacedBy:_by,replacedWhy:_why,reviewedBy,judgedBy:_judged,times:{learned:_learned,...times},...draft}=item;
     book.state.at=Date.parse(item.times.learned);
-    const claim=await book.publish({...draft,because:draft.because.map(mine),replaces:draft.replaces&&{...draft.replaces,claim:mine(draft.replaces.claim)}},{searchedAgainst,reviewedBy:reviewedBy!});
+    const claim=await book.publish({...draft,times,because:draft.because.map(mine),replaces:draft.replaces&&{...draft.replaces,claim:mine(draft.replaces.claim)}},{searchedAgainst,reviewedBy:reviewedBy!});
     ours.set(version,claim);theirs.set(claim.version,item);
   }
   // The one the demo marks by hand, half a year on; nothing but the day brings that about, and no other claim of that age is marked in it.
@@ -100,11 +102,11 @@ test('the demo goes through the gate claim by claim and comes out as it is writt
 });
 
 test('the gate names what is wrong, each time with a code of its own',async()=>{
-  const book=library([...two(),{...source(4,'合成丁',[own('合成丁')]),revoked:true}]);
+  const book=library([...two(),{...source(4,'合成丁',[own('合成丁')]),revoked:true},source(5,'合成戊',[null])]);
   const fact=await book.publish(draftOf('合成事实')),contested=await book.publish(draftOf('合成争议',{opposes:[cite(2)]}));
   const uncounted=await book.publish(draftOf('合成的数',{kind:'number',number:{value:1,unit:'个',of:'合成',period:null,howCounted:null}})),counted=await book.publish(draftOf('合成数过的数',{kind:'number'}));
   const gone=book.settle(await book.publish(draftOf('合成撤下的')),'withdrawn'),before=book.state.claims.length;
-  const refused=async(expected:string,status:number,over:DraftOver,extra:Partial<Omit<ClaimSubmission,'draft'>>={})=>{await assert.rejects(book.publish(draftOf('合成的新话',over),extra),code(expected,status),expected);
+  const refused=async(expected:string,status:number,over:DraftOver,extra:Extra={})=>{await assert.rejects(book.publish(draftOf('合成的新话',over),extra),code(expected,status),expected);
     assert.equal(book.state.claims.length,before,expected);};
   await refused('CLAIM_SELF_REVIEWED',403,{},{reviewedBy:{...reviewer,principalId:writer.principalId}});
   await refused('CLAIM_PASSAGE_UNKNOWN',422,{supports:[cite(1,9)]});
@@ -132,11 +134,12 @@ test('the gate names what is wrong, each time with a code of its own',async()=>{
   await refused('CLAIM_BASIS_NOT_COUNTED',422,{because:[refOf(uncounted)]});
   await refused('CLAIM_DRIVE_UNBACKED',422,{kind:'drives'});
   await refused('CLAIM_DRIVE_UNBACKED',422,{kind:'drives',supports:[cite(1),cite(1,2)]});
+  await refused('CLAIM_DRIVE_UNBACKED',422,{kind:'drives',supports:[cite(1),cite(5)]});
   // The same drafts, mended.
   for(const [over,extra] of [[{supports:[cite(1),cite(2,2)],angles:[pageRef(1)]},{searchedAgainst:searched(cite(3))}],[{kind:'explanation',because:[fact,contested,counted].map(refOf)}],[{supports:[{...cite(1),sourceRef:{...sourceRef(1),contentDigest:null}}]}],
-    [{kind:'drives',supports:[cite(1),cite(2)]}],[{kind:'drives',drives:{...draftOf('',{kind:'drives'}).drives!,statedIn:[cite(1)]}}],[{kind:'drives',drives:{...draftOf('',{kind:'drives'}).drives!,direction:'moves_together'}}],
-    [{},{searchedAgainst:searched(cite(4))}]] as [DraftOver,Partial<Omit<ClaimSubmission,'draft'>>?][])await book.publish(draftOf('合成的新话',over),extra);
-  assert.equal(book.state.claims.length,before+7,'and what was only searched may have been taken back since');
+    [{kind:'drives',supports:[cite(1),cite(2)]}],[{supports:[cite(1),cite(5)]}],[{kind:'drives',drives:{...draftOf('',{kind:'drives'}).drives!,statedIn:[cite(1)]}}],[{kind:'drives',drives:{...draftOf('',{kind:'drives'}).drives!,direction:'moves_together'}}],
+    [{},{searchedAgainst:searched(cite(4))}]] as [DraftOver,Extra?][])await book.publish(draftOf('合成的新话',over),extra);
+  assert.equal(book.state.claims.length,before+8,'and what was only searched may have been taken back since');
 });
 
 test('nothing new leans on a claim that is being looked at again, was replaced, or has come true',async()=>{
@@ -152,7 +155,7 @@ test('nothing new leans on a claim that is being looked at again, was replaced, 
 test('a new version keeps the id and the kind, follows only a version that nobody replaced, and says why truthfully',async()=>{
   const book=library(two()),words=(over:DraftOver={})=>draftOf('合成事实',{supports:[cite(1),cite(2)],opposes:[cite(3)],...over});
   const first=await book.publish(words());
-  const refused=async(why:NonNullable<Claim['replacedWhy']>,draft:ClaimDraft,expected:string,status=422)=>assert.rejects(book.replace(first,why,draft),code(expected,status),`${why}: ${expected}`);
+  const refused=async(why:NonNullable<Claim['replacedWhy']>,draft:WrittenClaim,expected:string,status=422)=>assert.rejects(book.replace(first,why,draft),code(expected,status),`${why}: ${expected}`);
   await assert.rejects(book.replace({id:first.id,version:uuid(6,99)},'was_wrong',words({text:'改了'})),code('CLAIM_REPLACED_UNKNOWN',422));
   await refused('has_changed',words({kind:'view',view:{saidBy:'合成某人',saidIn:cite(1)},text:'改了'}),'CLAIM_REPLACED_KIND');
   for(const over of [{text:'改了'},{scope:'另一处'},{supports:[cite(1)]},{opposes:[]},{opposes:[cite(3),cite(1,2)]}])await refused('more_support',words(over),'CLAIM_NOT_MORE_SUPPORT');
@@ -179,11 +182,11 @@ test('a new version keeps the id and the kind, follows only a version that nobod
 
 test('when something falls, everything that leans on it is marked, each with the nearest cause',async()=>{
   for(const fall of ['was_wrong','has_changed','more_opposition','withdrawn','came_false'] as const){
-    const book=library(two()),base=await book.publish(draftOf('合成底'));
+    const book=library(two(),{rules:{...DEFAULT_RULES,reviewAfterDays:3650}}),base=await book.publish(draftOf('合成底'));
     const forecast=await book.publish(draftOf('合成预测',{kind:'forecast',because:[refOf(base)]})),bottom=fall==='came_false'?forecast:base;
     const middle=await book.publish(draftOf('合成中',{kind:'explanation',because:[refOf(bottom)]})),aside=await book.publish(draftOf('合成旁',{supports:[cite(2)]}));
     const top=await book.publish(draftOf('合成顶',{kind:'explanation',because:[aside,middle].map(refOf)})),contested=await book.publish(draftOf('合成争议',{supports:[cite(2)],opposes:[cite(3)],because:[refOf(top)]}));
-    const count=book.state.changes.length;book.state.at+=DAY;
+    const count=book.state.changes.length;book.state.at=Date.parse('2026-12-01T00:00:00.000Z');
     if(fall==='withdrawn'||fall==='came_false')book.settle(bottom,fall);
     else await book.replace(bottom,fall,draftOf(fall==='more_opposition'?'合成底':'合成底改',fall==='more_opposition'?{opposes:[cite(3)]}:{}));
     assert.deepEqual([middle,top,contested,aside].map(item=>book.now(item).state),['needs_review','needs_review','needs_review','standing'],fall);
@@ -249,7 +252,7 @@ test('hearsay is fetched hop by hop, by pointer, by name and by page, and each t
   const claim=await book.publish(draftOf('合成事实',{supports:[cite(1),cite(4),cite(5)]}));
   assert.deepEqual([claim.independent,claim.confidence],[1,'medium'],'three passages, and all of them are the fourth speaker');
   const versions=book.state.asked.flatMap(want=>want.versions.map(ref=>ref.versionId)),publishers=book.state.asked.flatMap(want=>[...want.publishers]);
-  assert.deepEqual([versions.sort(),publishers.sort()],[[1,2,4,5].map(index=>uuid(2,index)),['合成丁','合成丙社']],'only names that somebody here published under');
+  assert.deepEqual([versions.sort(),publishers.sort()],[[1,2,4,5].map(index=>uuid(2,index)),['合成丙社']],'only names that somebody here published under, and not one who speaks in the very text it was read in');
   assert.equal((await library(chain).publish(draftOf('合成事实',{supports:[cite(1),cite(4),cite(5)]}))).independent,3,'without the page a name and a page are two, and neither leads on');
   assert.deepEqual([...aliasesOf([{objectId:'a',names:['一','同名','一']},{objectId:'b',names:['二','同名']}])],[['一','a'],['二','b']],'a name of two pages leads to neither');
   assert.deepEqual([...aliasesOf([{objectId:'a',names:['Synthetic  Ship','ＳＹＮＴＨＥＴＩＣ ship']}])],[['synthetic ship','a']],'one name, however it is written');
@@ -261,10 +264,14 @@ test('hearsay is fetched hop by hop, by pointer, by name and by page, and each t
   const {features}=source(2,'合成乙',[],'report'),copied=library([source(1,'合成甲',[from(2)],'report'),{...source(2,'合成乙',[own('合成乙'),own('合成丙'),own('合成丁')]),features:{...features,fingerprint:source(3,'',[]).features.fingerprint}},
     {...source(3,'合成丙',[own('合成丙')]),features:{...source(3,'合成丙',[]).features,publishedAt:'2026-01-01'}},source(4,'合成丁',[own('合成丁')])]);
   assert.equal((await copied.publish(draftOf('合成事实',{supports:[cite(1),cite(4)]}))).independent,1);
-  // Words that a copy also claims are not certainly anybody's, so the second is followed on, and so is the third, who may be the fourth.
+  // Words that a copy also claims are not certainly anybody's: the second or the third, and that adds one at most.
   const same={...source(2,'',[]).features,publisher:'合成丙'},claimed=library([source(1,'合成甲',[own('合成乙')],'report'),source(2,'合成乙',[own('合成乙')]),{...source(3,'合成丙',[own('合成丙')]),features:same},
     source(4,'合成丙',[own('合成丁')],'report'),source(5,'合成丁',[own('合成丁')])]);
-  assert.equal((await claimed.publish(draftOf('合成事实',{supports:[cite(1),cite(5)]}))).independent,1);
+  const unsure=await claimed.publish(draftOf('合成事实',{supports:[cite(1),cite(5)]}));assert.deepEqual([unsure.independent,unsure.confidence],[2,'medium']);
+  // A copy of what the second wrote has it from somebody else, and that one had it from the last: so it may have been the last.
+  const twice=source(3,'合成戊',[own('合成丙')],'report'),beside=library([source(1,'合成甲',[own('合成乙')],'report'),source(2,'合成乙',[own('合成丁')],'report'),{...twice,features:{...twice.features,fingerprint:source(2,'',[]).features.fingerprint}},
+    source(4,'合成丙',[own('合成己')],'report'),source(5,'合成己',[own('合成己')])]);
+  assert.equal((await beside.publish(draftOf('合成事实',{supports:[cite(1),cite(5)]}))).independent,1);
   const ring=library([source(1,'合成甲',[from(2)],'report'),source(2,'合成乙',[own('合成甲')],'report')]);
   assert.equal((await ring.publish(draftOf('合成事实',{supports:[cite(1),cite(2)]}))).independent,1,'a ring comes to an end');
 });
@@ -277,31 +284,51 @@ test('a claim counts the same whatever else is on the ledger',async()=>{
   await book.publish(draftOf('合成别的',{supports:[cite(2)]}));assert.deepEqual(await book.restate(),[]);
 });
 
-test('what is gathered for a claim is all that the count needs, whatever the library looks like',async()=>{
-  let seed=7;const pick=(below:number)=>Math.floor((seed=(seed*48271)%2147483647)/2147483647*below);
-  const page=pageRef(1),names=['合成甲','Synthetic Ship','SYNTHETIC  ship','合成丙','合成丁','合成页名'],aliases=aliasesOf([{objectId:page.objectId,names:['合成页名','合成丙']}]),seen=new Set<number>();
-  for(let round=0;round<4000;round+=1){
-    const size=2+pick(5),heard=():HeardFrom|null=>[()=>null,()=>own(names[pick(names.length)]!),()=>own(names[pick(names.length)]!),()=>from(1+pick(size+1)),()=>({pageRef:page})][pick(5)]!();
-    const sources=Array.from({length:size},(_,at)=>{const made=source(at+1,pick(6)?names[pick(names.length)]!:null,Array.from({length:1+pick(3)},heard),pick(2)?'original_document':'report'),text=pick(3);
-      return {...made,revoked:!pick(9),features:{...made.features,fingerprint:String(pick(3)?at+10:text).padStart(64,'0')},passages:made.passages.map(item=>pick(6)?item:{...item,text:'合成的另一种切法。'})};});
-    const open=sources.flatMap((item,at)=>item.revoked?[]:[at+1]);if(!open.length)continue;
-    const cites=[...new Map(Array.from({length:1+pick(4)},()=>{const at=open[pick(open.length)]!;return cite(at,1+pick(sources[at-1]!.passages.length));}).map(item=>[JSON.stringify(item),item])).values()];
-    const all=sources.filter(item=>!item.revoked).map(({ref,features,passages})=>({record:{ref},features,passages}) as unknown as CountedSource);
-    const {independent}=await library(sources,{aliases}).publish(draftOf('合成事实',{supports:cites})),expected=countIndependent(cites,all,aliases);
-    assert.equal(independent,expected.independent,JSON.stringify({cites,sources}));seen.add(independent);
+test('what is gathered for the claims of one write is all that the count needs, whatever the library looks like',async t=>{
+  const page=pageRef(1),names=['合成甲','合成乙','Synthetic Ship','SYNTHETIC  ship','合成丙','合成丁','合成戊','合成页名'],aliases=aliasesOf([{objectId:page.objectId,names:['合成页名','合成丙']}]);
+  const worlds=new Set<string>(),seen=new Map<string,number>(),note=(kind:string)=>seen.set(kind,(seen.get(kind)??0)+1);
+  for(let seed=1;seed<=4000;seed+=1){
+    const {next,pick}=seededRandom(seed),size=2+next(6),gone=new Set(Array.from({length:size},(_,at)=>at+1).filter(()=>!next(9)));
+    // Some are another version of an earlier source, and signed with another name.
+    const objects=Array.from({length:size},(_,at)=>at&&!next(3)?1+next(at):at+1);objects.forEach((of,at)=>{objects[at]=objects[of-1]!;});
+    const refs=objects.map((of,at)=>({...sourceRef(at+1),objectId:uuid(1,of)}));
+    const heard=(at:number)=>pick<()=>HeardFrom|null>([()=>null,...Array.from({length:6},()=>()=>own(pick(names))),()=>({sourceRef:pick(refs)}),()=>({sourceRef:refs[at]!}),()=>from(size+1),()=>({pageRef:page})])();
+    const sources=refs.map((ref,at):CountableSource=>{const made=source(at+1,next(6)?pick(names):null,Array.from({length:1+next(3)},()=>heard(at)),next(2)?'original_document':'report');
+      return {...made,ref,revoked:gone.has(objects[at]!),features:{...made.features,fingerprint:String(next(2)?at+10:next(2)).padStart(64,'0')},passages:made.passages.map(item=>next(4)?item:{...item,text:'合成的另一种切法。'})};});
+    const open=sources.filter(item=>!item.revoked);if(!open.length)continue;
+    const all=open.map(({ref,features,passages})=>({record:{ref},features,passages}) as unknown as CountedSource),book=library(sources,{aliases});
+    const cited=Array.from({length:1+next(3)},()=>[...new Map(Array.from({length:1+next(8)},()=>{const {ref,passages}=pick(open);return {sourceRef:ref,passage:pick(passages).id};}).map(item=>[JSON.stringify(item),item])).values()]);
+    const claims=await book.publishAll(...cited.map((supports,at)=>submit(draftOf(`合成事实 ${at}`,{supports}),{searchedAgainst:searched()})));
+    claims.forEach(({independent,confidence},at)=>{const expected=countIndependent(cited[at]!,all,aliases);
+      assert.deepEqual([independent,confidence],[expected.independent,confidenceOf({...expected,opposition:'none',rivalsAgree:false,expired:false,searchedAgainst:true,leansOn:[]},DEFAULT_RULES.confidence)],JSON.stringify({seed,cited:cited[at],sources}));note(`counts ${Math.min(independent,3)}`);});
+    assert.deepEqual(await book.restate(),[],`world ${seed}: all of them at once come out as each did alone`);
+    worlds.add(JSON.stringify([cited,sources]));
+    const signedBy=(item:CountableSource)=>item.features.publisher;
+    for(const [kind,there] of Object.entries({'taken back':open.length<size,'several claims':claims.length>1,copies:new Set(open.map(item=>item.features.fingerprint)).size<open.length,
+      'signed anew':open.some(one=>open.some(other=>one.ref.objectId===other.ref.objectId&&signedBy(one)&&signedBy(other)&&signedBy(one)!==signedBy(other))),
+      'points at itself':open.some(item=>item.passages.some(({heardFrom})=>heardFrom&&'sourceRef' in heardFrom&&heardFrom.sourceRef===item.ref))}))if(there)note(kind);
   }
-  assert.ok([1,2,3].every(count=>seen.has(count)));
+  t.diagnostic(`${worlds.size} different libraries; ${[...seen].map(([kind,count])=>`${kind}: ${count}`).join(', ')}`);
+  assert.ok(worlds.size>3500&&seen.size===8&&[...seen.values()].every(count=>count>250),'the libraries differ, and each kind of trouble is among them');
+});
+
+test('a source that was signed with two names makes them one speaker, though no claim cites it',async()=>{
+  const other=(of:number,item:CountableSource):CountableSource=>({...item,ref:{...item.ref,objectId:uuid(1,of)}});
+  const sources=[source(1,'合成甲',[own('合成甲')]),source(2,'合成乙',[own('合成乙')]),source(3,'合成甲',[own('合成丙')],'report'),other(3,source(4,'合成乙',[own('合成丙')],'report'))];
+  const book=library(sources),claim=await book.publish(draftOf('合成事实',{supports:[cite(1),cite(2)]}));assert.equal(claim.independent,1);
+  book.withdraw(3);book.withdraw(4);await book.restate();assert.equal(book.now(claim).independent,2,'once it is taken back, it joins nobody');
 });
 
 test('a claim keeps its words when a source behind it was taken back, and says it has less behind it',async()=>{
   const book=library([...two(),source(5,'合成戊',[own('合成戊')])]),words=(...supports:Cite[])=>draftOf('合成事实',{supports});
   const first=await book.publish(words(cite(1),cite(2),cite(5))),above=await book.publish(draftOf('合成顶',{kind:'explanation',because:[refOf(first)]}));
-  const refused=(draft:ClaimDraft)=>assert.rejects(book.replace(first,'less_support',draft),code('CLAIM_NOT_LESS_SUPPORT',422));
+  const refused=(draft:WrittenClaim)=>assert.rejects(book.replace(first,'less_support',draft),code('CLAIM_NOT_LESS_SUPPORT',422));
   await refused(words(cite(1),cite(5)));book.withdraw(2);await book.restate();assert.equal(book.now(first).state,'needs_review');
   for(const draft of [words(cite(1)),words(cite(1),cite(5),cite(1,2)),{...words(cite(1),cite(5)),text:'改了'},draftOf('合成事实',{supports:[cite(1),cite(5)],opposes:[cite(3)]})])await refused(draft);
   const second=await book.replace(first,'less_support',words(cite(1),cite(5)));
   assert.deepEqual([second.id,second.state,second.independent,book.now(first).state,book.now(first).replacedWhy],[first.id,'standing',2,'replaced','less_support']);
-  assert.deepEqual([book.now(above).state,book.state.changes.at(-1)!.because],['needs_review',{claim:refOf(first)}],'whoever leaned on it looks again');
+  await book.restate();const marks=book.state.changes.filter(change=>change.claim.version===above.version&&change.claim.state!==change.from);
+  assert.deepEqual([book.now(above).state,marks.map(change=>change.because)],['needs_review',[null,{claim:refOf(first)}]],'whoever leaned on it looks again, though there is less to lean on that still holds');
 });
 
 test('a source that was taken back stops counting, and its claims are looked at again but never removed',async()=>{
@@ -311,11 +338,83 @@ test('a source that was taken back stops counting, and its claims are looked at 
   assert.equal(told.confidence,'low');
   book.withdraw(2);const moves=await book.restate();
   assert.deepEqual([both,one,against,view,above].map(item=>{const now=book.now(item);return [now.state,now.independent,now.confidence];}),
-    [['needs_review',1,'medium'],['needs_review',0,'low'],['contested',1,'medium'],['needs_review',0,null],['standing',0,'low']]);
-  assert.deepEqual(moves.map(({claim,because})=>[claim.version,because]),[[both.version,{sourceRef:sourceRef(2)}],[one.version,{sourceRef:sourceRef(2)}],[view.version,{sourceRef:sourceRef(2)}],[above.version,null]]);
+    [['needs_review',1,'medium'],['needs_review',0,'low'],['standing',1,'medium'],['needs_review',0,null],['needs_review',0,'low']]);
+  assert.deepEqual(moves.map(({claim,because})=>[claim.version,because]),[[both.version,{sourceRef:sourceRef(2)}],[one.version,{sourceRef:sourceRef(2)}],[against.version,{sourceRef:sourceRef(2)}],[view.version,{sourceRef:sourceRef(2)}],[above.version,{claim:refOf(one)}]]);
   assert.deepEqual([book.state.claims.length,await book.restate()],[6,[]]);
   book.withdraw(3);assert.deepEqual((await book.restate()).map(move=>move.claim.version),[],'a pointer to it now leads nowhere, which still counts one');
   assert.deepEqual([book.now(told).independent,book.now(told).state],[1,'standing']);
+});
+
+test('a source that was taken back marks everything above it, all the way up, and before that is worked out nothing new leans there',async()=>{
+  const book=library([...two(),source(5,'合成戊',[own('合成戊')])]),lean=(text:string,...on:ClaimRef[])=>book.publish(draftOf(text,{kind:'explanation',because:on.map(refOf)}));
+  const said=await book.publish(draftOf('合成看法',{kind:'view',view:{saidBy:'合成某人',saidIn:cite(2)}})),fact=await book.publish(draftOf('合成底',{supports:[cite(1),cite(2)]}));
+  const middle=await lean('合成中',fact),guess=await book.publish(draftOf('合成预测',{kind:'forecast',because:[refOf(middle)]})),top=await lean('合成顶',said,guess),aside=await book.publish(draftOf('合成旁'));
+  const right=await book.publish(draftOf('合成说中的',{kind:'forecast',supports:[cite(2)],because:[refOf(fact)]})),after=await lean('合成事后',right);book.settle(right,'came_true');
+  book.withdraw(2);
+  for(const on of [said,fact,middle,guess,top]){assert.equal(book.now(on).state,'standing');await assert.rejects(lean('合成新话',on),code('CLAIM_BASIS_SOURCE_WITHDRAWN',409),on.text);}
+  for(const on of [aside,after])await lean('合成新话',on);
+  const marked=(await book.restate()).filter(move=>move.claim.state==='needs_review');
+  assert.deepEqual(marked.map(({claim,because})=>[claim.text,because]),[['合成看法',{sourceRef:sourceRef(2)}],['合成底',{sourceRef:sourceRef(2)}],['合成中',{claim:refOf(fact)}],['合成预测',{claim:refOf(middle)}],['合成顶',{claim:refOf(said)}]],'each names the nearest cause, up to the top');
+  assert.deepEqual([book.now(after).state,book.now(right).state,await book.restate()],['standing','came_true',[]],'what came true stays true');
+});
+
+test('a claim that nobody looked at for long is due itself and marks nothing above it',async()=>{
+  const book=library(two()),base=await book.publish(draftOf('合成底'));book.state.at+=60*DAY;
+  const top=await book.publish(draftOf('合成顶',{kind:'explanation',because:[refOf(base)]}));book.state.at+=60*DAY;
+  assert.deepEqual((await book.restate()).map(({claim,because})=>[claim.version,claim.state,because]),[[base.version,'needs_review',null]]);assert.equal(book.now(top).state,'standing');
+});
+
+test('once what lies below was looked at and still stands, a claim marked only for that stands again',async()=>{
+  for(const [why,ends] of [['more_support','standing'],['less_support','needs_review']] as const){
+    const book=library(two()),lean=(text:string,...on:ClaimRef[])=>draftOf(text,{kind:'explanation',because:on.map(refOf)}),states=(...claims:ClaimRef[])=>claims.map(item=>book.now(item).state);
+    const bottom=await book.publish(draftOf('合成底',{supports:[cite(1),cite(2)]})),middleOf=(on:ClaimRef,supports:Cite[])=>({...lean('合成中',on),supports});
+    const middle=await book.publish(middleOf(bottom,[cite(1),cite(2)])),top=await book.publish(lean('合成顶',middle));
+    let next:Claim;
+    if(why==='less_support'){book.withdraw(2);await book.restate();next=await book.replace(bottom,why,draftOf('合成底'));}
+    else next=await book.replace(bottom,'more_opposition',draftOf('合成底',{supports:[cite(1),cite(2)],opposes:[cite(3)]}));
+    assert.deepEqual(states(middle,top),['needs_review','needs_review']);
+    // Looked at again: the same words, now on the newest version of what they lean on.
+    const again=await book.replace(middle,why,middleOf(next,why==='less_support'?[cite(1)]:[cite(1),cite(2)]));assert.equal(again.state,'standing');
+    await book.restate();assert.deepEqual([book.now(top).state,await book.restate()],[ends,[]],why);
+    if(ends==='standing')assert.deepEqual([book.state.changes.at(-1)!.claim.version,book.state.changes.at(-1)!.because],[top.version,null]);
+    else assert.equal((await book.replace(top,'more_support',lean('合成顶',again))).state,'standing','with less below it, somebody has to look');
+  }
+});
+
+test('opposition from a source that was taken back is kept on the page of the ledger and counts for nothing',async()=>{
+  const book=library([...two(),source(5,'合成戊',[own('合成戊')])]),words=(over:DraftOver={})=>draftOf('合成争议',{opposes:[cite(2),cite(3)],...over});
+  const claim=await book.publish(words());assert.equal(claim.state,'contested');
+  book.withdraw(2);assert.deepEqual(await book.restate(),[],'one of the two still speaks against it');
+  const grown=await book.replace(claim,'more_support',words({supports:[cite(1),cite(5)]}));assert.deepEqual([grown.state,book.state.changes.at(-2)!.because],['contested',{sourceRef:sourceRef(3)}],'the old line comes along, the cause is the one that counts');
+  book.withdraw(3);assert.deepEqual((await book.restate()).map(({claim:item,from,because})=>[item.version,from,item.state,because]),[[grown.version,'contested','standing',{sourceRef:sourceRef(2)}]]);
+  assert.deepEqual([book.now(grown).opposes,await book.restate()],[[cite(2),cite(3)],[]]);
+  const again=await book.replace(grown,'more_support',words({supports:[cite(1),cite(5),cite(1,2)]}));assert.equal(again.state,'standing');
+  await assert.rejects(book.publish(words()),code('CLAIM_SOURCE_WITHDRAWN',409),'nobody else may start from it');
+  await assert.rejects(book.replace(again,'more_opposition',words({supports:again.supports,opposes:[cite(2),cite(3),cite(2,2)]})),code('CLAIM_SOURCE_WITHDRAWN',409));
+});
+
+test('what goes in is the very draft that was checked, and the ledger says when it was learned',async()=>{
+  const book=library(two()),draft=draftOf('合成事实',{supports:[cite(1),cite(2)],opposes:[cite(3)]}),signed=claimFingerprint(draft);book.state.at+=1234;
+  const others:WrittenClaim[]=[{...draft,text:'合成事实。'},{...draft,supports:[cite(1)]},{...draft,opposes:[]},{...draft,scope:'合成一处'},{...draft,times:{...draft.times,published:'2026-02-01'}},{...draft,angles:[pageRef(1)]},{...draft,proposedBy:{...writer,model:'model-c'}}];
+  for(const other of others)await assert.rejects(book.publish(other,{reviewedDraft:signed}),code('CLAIM_REVIEWED_ANOTHER_DRAFT',409));
+  assert.equal(book.state.claims.length,0);
+  const claim=await book.publish({...draft,text:' 合成事实 ',drives:undefined},{reviewedDraft:signed});
+  assert.deepEqual([claim.text,claim.times.learned],['合成事实',new Date(T0+1234).toISOString()],'spaces around the words and a cell nobody filled are no other draft');
+  assert.throws(()=>claimFingerprint({...draft,supports:[]}),code('CLAIM_DRAFT_INVALID',422));
+});
+
+test('two claims that speak against each other go in together, or neither does',async()=>{
+  const book=library(two()),old=await book.publish(draftOf('合成说有')),above=await book.publish(draftOf('合成顶',{kind:'explanation',because:[refOf(old)]})),before=book.state.changes.length;
+  const both=(against:Cite)=>[submit(draftOf('合成说有',{opposes:[cite(2)],replaces:{claim:refOf(old),why:'more_opposition'}})),submit(draftOf('合成说没有',{supports:[cite(2)],opposes:[against]}))];
+  await assert.rejects(book.publishAll(...both(cite(1,9))),(error:unknown)=>code('CLAIM_PASSAGE_UNKNOWN',422)(error)&&/^Claim 2 of 2: /.test((error as Error).message));
+  assert.deepEqual([book.state.changes.length,book.now(old).state],[before,'standing'],'and the first of them left no trace');
+  const [yes,no]=await book.publishAll(...both(cite(1)));
+  assert.deepEqual([yes!.id===old.id,yes!.state,no!.state,book.now(old).replacedWhy,book.now(above).state],[true,'contested','contested','more_opposition','needs_review']);
+  assert.deepEqual(book.state.changes.slice(before).filter(change=>change.from===null).map(change=>change.because),[{sourceRef:sourceRef(2)},{sourceRef:sourceRef(1)}]);
+  // Each sees those before it: the second replaces what the first leans on, and the first is told to look again at once.
+  const [top,mended]=await book.publishAll(submit(draftOf('合成新顶',{kind:'explanation',because:[refOf(no!)]})),submit(draftOf('合成说很少',{supports:[cite(2)],replaces:{claim:refOf(no!),why:'was_wrong'}})));
+  assert.deepEqual([top!.state,mended!.state,await book.restate()],['needs_review','standing',[]]);
+  await assert.rejects(book.publishAll(...both(cite(1))),code('CLAIM_ALREADY_REPLACED',409));
 });
 
 test('hearsay does not pass through a source that was taken back',async()=>{
@@ -365,11 +464,13 @@ test('only a forecast comes true or false, never by the word of whoever proposed
     assert.throws(()=>book.settle(base,to),code('CLAIM_NOT_A_FORECAST',422));
     assert.throws(()=>book.settle(first,to,{...reviewer,principalId:writer.principalId}),code('CLAIM_SELF_JUDGED',403));
   }
+  assert.throws(()=>book.settle(first,'came_false'),code('CLAIM_NOT_DUE',409));
   const right=book.settle(first,'came_true');assert.deepEqual([right.state,right.judgedBy,book.now(above).state],['came_true',reviewer,'standing']);
+  book.state.at=Date.parse('2026-11-30T23:59:59.999Z');assert.throws(()=>book.settle(second,'came_false'),code('CLAIM_NOT_DUE',409),'it may still come true');book.state.at+=1;
   assert.deepEqual([book.settle(second,'came_false').judgedBy,book.settle(third,'withdrawn',writer).judgedBy],[reviewer,null],'anyone may withdraw, and that is no judgement');
   for(const ref of [first,second,third])for(const to of ['withdrawn','came_false'] as const)assert.throws(()=>book.settle(ref,to),code('CLAIM_SETTLED',409));
   const old=await book.publish(draftOf('合成旧话'));await book.replace(old,'was_wrong',draftOf('合成新话'));assert.throws(()=>book.settle(old,'withdrawn'),code('CLAIM_SETTLED',409));
-  assert.deepEqual(book.state.changes.filter(change=>['came_true','came_false','withdrawn'].includes(change.claim.state)).map(change=>change.because),[null,null,null]);
+  book.state.at=T0;assert.deepEqual(book.state.changes.filter(change=>['came_true','came_false','withdrawn'].includes(change.claim.state)).map(change=>change.because),[null,null,null]);
   assert.deepEqual(await book.restate(),[]);
 });
 
@@ -389,11 +490,13 @@ test('reading needs its own action and the purpose one came in with; a malformed
     await assert.rejects(read(context('claims:read'),{purpose:'exploration_reading',limit:5}),code('PURPOSE_MISMATCH',403));
     await read(context('claims:read'),{purpose:'exam',limit:5});
   }
-  const submission:ClaimSubmission={draft:draftOf('合成事实'),searchedAgainst:null,reviewedBy:reviewer};
-  for(const bad of [{...submission,draft:{...submission.draft,supports:[]}},{...submission,draft:{...submission.draft,state:'standing'}},{...submission,searchedAgainst:{}},{...submission,reviewedBy:null}])
-    await assert.rejects(internal.publish(context(),bad as ClaimSubmission),code('CLAIM_DRAFT_INVALID',422));
+  const submission=submit(draftOf('合成事实'));
+  for(const bad of [{...submission,draft:{...submission.draft,supports:[]}},{...submission,draft:{...submission.draft,state:'standing'}},{...submission,searchedAgainst:{}},{...submission,reviewedBy:null},{...submission,reviewedDraft:'合成的指纹'},
+    {...submission,draft:{...submission.draft,times:{...submission.draft.times,learned:'2026-03-01T00:00:00.000Z'}}},{...submission,draft:{...submission.draft,times:'合成'}},{...submission,draft:null},null])
+    await assert.rejects(internal.publish(context(),[submission,bad as unknown as ClaimSubmission],'synthetic-key'),code('CLAIM_DRAFT_INVALID',422));
+  for(const many of [[],Array.from({length:51},()=>submission)])await assert.rejects(internal.publish(context(),many,'synthetic-key'),code('CLAIM_BATCH_SIZE',422));
   assert.deepEqual(seen,[['claims',2],['changes',2]]);
-  assert.deepEqual((await internal.publish(context(),submission) as unknown as unknown[]).slice(2),[submission,rules]);
+  assert.deepEqual((await internal.publish(context(),[submission],'synthetic-key') as unknown as unknown[]).slice(2),[[submission],rules,'synthetic-key']);
   assert.deepEqual((await internal.restate(context()) as unknown as unknown[]).at(-1),rules);
-  await assert.rejects(internal.settle(context(),{id:randomUUID(),version:randomUUID()},'withdrawn',{} as Actor));
+  await assert.rejects(internal.settle(context(),{id:randomUUID(),version:randomUUID()},'withdrawn',{} as Actor,'synthetic-key'));
 });

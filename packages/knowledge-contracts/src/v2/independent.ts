@@ -36,11 +36,17 @@ function once<K, V>(make: (key: K) => V): (key: K) => V {
   const made = new Map<K, V>();
   return key => { if (!made.has(key)) made.set(key, make(key)); return made.get(key)!; };
 }
-/** Names that mean the same speaker, in groups. The group goes by its first name in order, whichever pair came first. */
-function groups() {
-  const under = new Map<string, string>();
+/**
+ * Which names mean one speaker: those that `aliases` joins, and those that versions of one source are signed with. A name leads to the first of its
+ * group in order, whichever pair came first.
+ */
+export function nameGroups(aliases: ReadonlyMap<string, string>, signed: Iterable<{ objectId: string; name: string }>): (name: string) => string {
+  const under = new Map<string, string>(), signedAs = new Map<string, string>();
   const find = (name: string): string => { let at = name; while (under.has(at)) at = under.get(at)!; return at; };
-  return { find, join(one: string, other: string) { const [first, second] = [find(one), find(other)].sort() as [string, string]; if (first !== second) under.set(second, first); } };
+  const join = (one: string, other: string) => { const [first, second] = [find(one), find(other)].sort() as [string, string]; if (first !== second) under.set(second, first); };
+  for (const [name, same] of aliases) join(nameKey(name), nameKey(same));
+  for (const { objectId, name } of signed) { join(signedAs.get(objectId) ?? nameKey(name), nameKey(name)); signedAs.set(objectId, nameKey(name)); }
+  return name => find(nameKey(name));
 }
 
 /**
@@ -72,13 +78,9 @@ export const countIndependent = (cites: readonly Cite[], sources: readonly Count
 export interface IndependentCount { independent: number; traced: number; firstHand: number }
 /** The same count for many claims over one set of sources: what leads where is worked out once. More sources than one claim needs do not change its count. */
 export function independentCounter(sources: readonly CountedSource[], aliases: ReadonlyMap<string, string> = new Map()): (cites: readonly Cite[]) => IndependentCount {
-  const byRef = new Map(sources.map(source => [keyOf(source.record.ref), source])), names = groups(), signed = new Map<string, string>();
-  for (const [name, same] of aliases) names.join(nameKey(name), nameKey(same));
-  for (const { record: { ref: { objectId } }, features: { publisher } } of byRef.values()) if (publisher !== null) {
-    names.join(signed.get(objectId) ?? nameKey(publisher), nameKey(publisher));
-    signed.set(objectId, nameKey(publisher));
-  }
-  const speaker = (name: string) => `name:${names.find(nameKey(name))}`;
+  const byRef = new Map(sources.map(source => [keyOf(source.record.ref), source]));
+  const groupOf = nameGroups(aliases, [...byRef.values()].flatMap(({ record, features: { publisher } }) => publisher === null ? [] : [{ objectId: record.ref.objectId, name: publisher }]));
+  const speaker = (name: string) => `name:${groupOf(name)}`;
   const texts = new Map<string, Text>(), publishedBy = new Map<string, CountedSource[]>();
   for (const source of byRef.values()) {
     const { fingerprint, publisher } = source.features, id = `text:${fingerprint}`, text = texts.get(id) ?? { id, copies: [], publishers: new Set<string>() };

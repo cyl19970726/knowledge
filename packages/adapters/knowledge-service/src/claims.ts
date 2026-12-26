@@ -1,15 +1,16 @@
 import {randomUUID} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
 import {ClaimDraftSchema,ClaimSchema,type Actor,type Claim,type ClaimDraft,type ClaimRef,type Rules,type StateChange} from '@commerce/knowledge-contracts/v2';
-import {aliasesOf,hiddenClaims,publishClaim,restateClaims,settleClaim,type ClaimLedger,type ClaimLookup,type ClaimMove,type ClaimPort,type LedgerClaim,type ReadContext} from '@commerce/knowledge-application';
+import {aliasesOf,hiddenClaims,publishClaims,restateClaims,settleClaim,type ClaimLedger,type ClaimLookup,type ClaimMove,type ClaimPort,type LedgerClaim,type ReadContext} from '@commerce/knowledge-application';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {digest} from '@commerce/knowledge-core/utils';
 import {assertKnowledgeWriterAuthority,type KnowledgeWriterGrant} from '@commerce/knowledge-core/writer-authority';
-import {fillFeatures,publisherNames,readCountableSources} from './source-features.ts';
-import {installCapabilityWriterGuards} from './transaction.ts';
+import {fillFeatures,readCountableSources,signedNames} from './source-features.ts';
+import {capabilityTransaction,installCapabilityWriterGuards,migrateCapabilityReceipts} from './transaction.ts';
 
 /** One frozen row per version, and beside it one row each time something worked out about it changes. Neither touches the epoch or the invalidities. */
 export async function migrateClaims(pool:Pool):Promise<void>{
+  await migrateCapabilityReceipts(pool);
   await pool.query(`CREATE TABLE IF NOT EXISTS ccl_knowledge_claims(
       project_id text NOT NULL,space_id text NOT NULL,id text NOT NULL,version text NOT NULL,seq bigint GENERATED ALWAYS AS IDENTITY,
       at timestamptz NOT NULL,draft jsonb NOT NULL,searched_against jsonb,reviewed_by jsonb NOT NULL,
@@ -79,30 +80,32 @@ export function createPgClaimLookup(pool:Pool):ClaimLookup{
 /** Every write holds the project row lock taken by the writer authority check, so two writers are served one after the other. */
 export function createPgClaims(pool:Pool,options:{writerGrant:KnowledgeWriterGrant;now?:()=>Date}):ClaimPort{
   const clock=()=>options.now?.()??new Date();
-  /** Works out the moves from the ledger as it is under the lock, then writes them down, all with one time. The first move is the one `by` decided on. */
-  async function write(context:ReadContext,work:(claims:readonly LedgerClaim[],now:Date,client:PoolClient)=>Promise<ClaimMove[]>|ClaimMove[],by:Actor|null=null):Promise<ClaimMove[]>{
-    const args=scoped(context),client=await pool.connect();
-    try{await client.query('BEGIN');await assertKnowledgeWriterAuthority(client,context.scope.projectId,options.writerGrant);
-      const now=clock(),at=now.toISOString(),claims=(await claimRows(client,args)).map((row):LedgerClaim=>({claim:claimOf(row),publishedAt:row.at.toISOString()}));
-      const moves=await work(claims,now,client);
-      for(const [index,{claim:moved,from,because}] of moves.entries()){
-        const {id,version,searchedAgainst,reviewedBy,independent,confidence,state,replacedBy,replacedWhy,judgedBy,...draft}=ClaimSchema.parse(moved);
-        if(from===null)await client.query(`INSERT INTO ccl_knowledge_claims(project_id,space_id,id,version,at,draft,searched_against,reviewed_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
-          [...args,id,version,at,ClaimDraftSchema.parse(draft),searchedAgainst,reviewedBy]);
-        await client.query(`INSERT INTO ccl_knowledge_claim_changes(project_id,space_id,claim_id,claim_version,at,from_state,standing,because,decided_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-          [...args,id,version,at,from,{independent,confidence,state,replacedBy,replacedWhy,judgedBy},because,index===0?by:null]);
-      }
-      await client.query('COMMIT');return moves;
-    }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
+  /** The clock, but never before the last row: a clock that was set back would otherwise change what an earlier moment looked like. */
+  async function moment(client:PoolClient,context:ReadContext):Promise<Date>{
+    const last=(await client.query<{at:Date|null}>(`SELECT max(at) AS at FROM ccl_knowledge_claim_changes WHERE ${here}`,scoped(context))).rows[0]!.at;
+    return new Date(Math.max(clock().getTime(),last?.getTime()??0));
   }
+  const onLedger=async(client:PoolClient,context:ReadContext)=>(await claimRows(client,scoped(context))).map((row):LedgerClaim=>({claim:claimOf(row),publishedAt:row.at.toISOString()}));
+  /** All moves of one write get one time. The first of them is the one that `by` decided on. */
+  async function record(client:PoolClient,context:ReadContext,moves:readonly ClaimMove[],at:string,by:Actor|null=null):Promise<void>{
+    for(const [index,{claim:moved,from,because}] of moves.entries()){
+      const {id,version,searchedAgainst,reviewedBy,independent,confidence,state,replacedBy,replacedWhy,judgedBy,...draft}=ClaimSchema.parse(moved);
+      if(from===null)await client.query(`INSERT INTO ccl_knowledge_claims(project_id,space_id,id,version,at,draft,searched_against,reviewed_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
+        [...scoped(context),id,version,at,ClaimDraftSchema.parse(draft),searchedAgainst,reviewedBy]);
+      await client.query(`INSERT INTO ccl_knowledge_claim_changes(project_id,space_id,claim_id,claim_version,at,from_state,standing,because,decided_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+        [...scoped(context),id,version,at,from,{independent,confidence,state,replacedBy,replacedWhy,judgedBy},because,index===0?by:null]);
+    }
+  }
+  const once=<T>(context:ReadContext,action:string,key:string,input:unknown,apply:(client:PoolClient)=>Promise<T>):Promise<T>=>{scoped(context);
+    return capabilityTransaction(pool,context,action,key,input,options.writerGrant,apply);};
   /** The pages of this space lend their names, so that a name and a page that mean one speaker count as one. */
-  async function ledgerOf(client:PoolClient,context:ReadContext,claims:readonly LedgerClaim[],now:Date,rules:Rules):Promise<ClaimLedger>{
+  async function ledgerOf(client:PoolClient,context:ReadContext,now:Date,rules:Rules):Promise<ClaimLedger>{
     await fillFeatures(client,context.scope);
     const pages=(await client.query<{object_id:string;title:string;identity:{key:string;aliases:string[]}}>(`SELECT r.object_id,r.title,r.payload->'content'->'identity' AS identity
       FROM ccl_knowledge_heads h JOIN ccl_knowledge_revisions r USING(project_id,object_id,version_id)
       WHERE h.project_id=$1 AND r.kind='wiki_page' AND r.payload->'binding'->>'spaceId'=$2`,scoped(context))).rows;
-    return {claims,now,rules,aliases:aliasesOf(pages.map(row=>({objectId:row.object_id,names:[row.title,row.identity.key,...row.identity.aliases]}))),
-      publishers:await publisherNames(client,context.scope),sources:want=>readCountableSources(client,context.scope,want)};
+    return {claims:await onLedger(client,context),now,rules,aliases:aliasesOf(pages.map(row=>({objectId:row.object_id,names:[row.title,row.identity.key,...row.identity.aliases]}))),
+      signed:await signedNames(client,context.scope),sources:want=>readCountableSources(client,context.scope,want)};
   }
   /** Order of arrival: whatever is written while someone is paging lands after every page already read. */
   async function page<R extends {seq:string}>(context:ReadContext,port:'claims'|'changes',{asOf,cursor,limit}:{asOf?:string;cursor?:string;limit:number},rowsAfter:(after:string)=>Promise<R[]>){
@@ -114,10 +117,20 @@ export function createPgClaims(pool:Pool,options:{writerGrant:KnowledgeWriterGra
     return {rows:shown,nextCursor:rows.length>limit?Buffer.from(JSON.stringify({binding,after:shown.at(-1)!.seq})).toString('base64url'):null};
   }
   return {
-    publish:async(context,submission,rules)=>(await write(context,async(claims,now,client)=>
-      publishClaim(submission,context.scope,await ledgerOf(client,context,claims,now,rules),{id:randomUUID(),version:randomUUID()})))[0]!.claim,
-    restate:async(context,rules)=>(await write(context,async(claims,now,client)=>restateClaims(await ledgerOf(client,context,claims,now,rules)))).map(move=>move.claim),
-    settle:async(context,claim,to,by)=>(await write(context,claims=>settleClaim(claim,to,by,claims.map(item=>item.claim)),by))[0]!.claim,
+    // The receipt keeps an object: a bare list would be sent as an array of the database.
+    publish:async(context,submissions,rules,key)=>(await once(context,'claims:publish',key,submissions,async client=>{
+      const now=await moment(client,context),{published,moves}=await publishClaims(submissions,context.scope,await ledgerOf(client,context,now,rules),()=>({id:randomUUID(),version:randomUUID()}));
+      await record(client,context,moves,now.toISOString());return {published};})).published,
+    /** Needs no key: a second run finds nothing to change. */
+    async restate(context,rules){
+      scoped(context);const client=await pool.connect();
+      try{await client.query('BEGIN');await assertKnowledgeWriterAuthority(client,context.scope.projectId,options.writerGrant);
+        const now=await moment(client,context),moves=await restateClaims(await ledgerOf(client,context,now,rules));
+        await record(client,context,moves,now.toISOString());await client.query('COMMIT');return moves.map(move=>move.claim);
+      }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}},
+    settle:(context,claim,to,by,key)=>once(context,'claims:settle',key,{claim,to,by},async client=>{
+      const now=await moment(client,context),moves=settleClaim(claim,to,by,(await onLedger(client,context)).map(item=>item.claim),now);
+      await record(client,context,moves,now.toISOString(),by);return moves[0]!.claim;}),
     claims:(context,request)=>asReader(pool,context,async(client,args,readable,hidden)=>{
       const {rows,nextCursor}=await page(context,'claims',request,after=>claimRows(client,args,{asOf:request.asOf??null,after,hidden,limit:request.limit+1}));
       // Nothing leans on a passage that was only searched, so the claim stays and just that passage goes.

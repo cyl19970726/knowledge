@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CONTRACT_VERSION } from '../src/index.js';
-import { AnswerSchema, CONTRACT_VERSION_V2, ClaimDraftSchema, ClaimSchema, DEFAULT_RULES, DriverMapSchema, EnvelopeV2Schema, PageDraftSchema, PageSchema, PutBackRequestSchema, QuestionDraftSchema, QuestionSchema, RoundSchema, PutBackResultSchema, ReadDraftResultSchema, ReadSourceRequestSchema, RulesSchema, SearchResultSchema, SourceSchema, StateChangeSchema, V2_PORTS, claimsToReview, confidenceOf, driveIsBacked, isComparable, latestSame, saysTheSame, saysTheSameAgainstMore, saysTheSameWithLess, uncertaintyOf, type Backing, type Claim, type PageDraft } from '../src/v2/index.js';
+import { AnswerSchema, CONTRACT_VERSION_V2, countIndependent, ClaimDraftSchema, ClaimSchema, DEFAULT_RULES, DriverMapSchema, EnvelopeV2Schema, PageDraftSchema, PageSchema, PutBackRequestSchema, QuestionDraftSchema, QuestionSchema, RoundSchema, PutBackResultSchema, ReadDraftResultSchema, ReadSourceRequestSchema, RulesSchema, SearchResultSchema, SourceSchema, StateChangeSchema, V2_PORTS, claimsToReview, confidenceOf, driveIsBacked, isComparable, latestSame, saysTheSame, saysTheSameAgainstMore, saysTheSameWithLess, uncertaintyOf, type Backing, type Claim, type PageDraft } from '../src/v2/index.js';
 import { SYNTHETIC_NOTICE, createDemo } from '../src/v2/demo.js';
 
 const demo = createDemo();
@@ -42,7 +42,7 @@ test('the demo keeps its own rules: nothing is learned before it is published, a
   const publishedAt = new Map(demo.sources.map(source => [source.record.ref.versionId, source.features.publishedAt!]));
   for (const item of demo.claims) {
     for (const cite of [...item.supports, ...item.opposes, ...(item.view ? [item.view.saidIn] : [])]) assert.ok(publishedAt.get(cite.sourceRef.versionId)! <= item.times.learned.slice(0, 10), item.text);
-    assert.equal(driveIsBacked(item, item.independent), true, item.text);
+    assert.equal(driveIsBacked(item, countIndependent(item.supports, demo.sources).traced), true, item.text);
   }
   for (const state of ['standing', 'contested', 'needs_review', 'replaced'] as const) {
     const settled = demo.claims.filter(item => item.state === state).map(item => item.version).sort();

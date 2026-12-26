@@ -41,8 +41,10 @@ export async function fillFeatures(client:PoolClient,scope:Scope):Promise<void>{
     for(const row of rows)await storeSourceFeatures(client,{...scope,objectId:row.object_id,versionId:row.version_id},firstFeatures(row.payload,row.text,UNDECLARED));
   }
 }
-export const publisherNames=async(db:Pick<PoolClient,'query'>,scope:Scope):Promise<string[]>=>(await db.query<{name:string}>(`SELECT DISTINCT features->>'publisher' AS name
-  FROM ccl_knowledge_source_features WHERE project_id=$1 AND space_id=$2 AND features->>'publisher' IS NOT NULL`,[scope.projectId,scope.spaceId])).rows.map(row=>row.name);
+/** Under which names each source was published, over all its versions. One that was taken back joins no names any more. */
+export const signedNames=async(db:Pick<PoolClient,'query'>,scope:Scope)=>(await db.query<{objectId:string;name:string}>(`SELECT DISTINCT f.object_id AS "objectId",f.features->>'publisher' AS name
+  FROM ccl_knowledge_source_features f JOIN ccl_knowledge_source_heads h ON h.project_id=f.project_id AND h.space_id=f.space_id AND h.object_id=f.object_id
+  WHERE f.project_id=$1 AND f.space_id=$2 AND NOT h.revoked AND f.features->>'publisher' IS NOT NULL`,[scope.projectId,scope.spaceId])).rows;
 /**
  * Many sources at once, named by exact version or by who published them, each with all its copies. For counting only, and only inside the service: it
  * says where each passage leads and asks for no reader, because a count is the same whoever looks. What has no features cannot be cited by passage.
