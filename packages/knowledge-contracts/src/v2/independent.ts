@@ -52,8 +52,9 @@ function groups() {
  * - A `heardFrom` that points at a source does not say which passage. It leads on only if every passage there leads to one and the same speaker.
  * - Sources with one fingerprint are one text. A passage of it belongs to whoever its copies name; copies that name different speakers lead nowhere.
  *   Next to a copy that was cut otherwise it may be anyone named in that copy.
- * - What is not written down is never guessed. One copy or one passage on the way that does not say, and the passage leads nowhere: a null is not
- *   taken for the source's own words, not even in an original, and an unsigned source has no words of its own.
+ * - What is not written down is never guessed. One copy or one passage on the way that does not say, and the passage leads nowhere: neither a
+ *   null nor a `heardFrom` that points at the very source it is in is taken for that source's own words, not even in an original, and an unsigned
+ *   source has no words of its own.
  * - Names are one speaker when `aliases` joins them, or when versions of one source are signed with them. Versions never add to each other: only a
  *   speaker whom every cited version leads to counts.
  * - First-hand is only an original or data that the speaker published and that the passage itself is in or `heardFrom` points at.
@@ -93,28 +94,29 @@ export function countIndependent(cites: readonly Cite[], sources: readonly Count
     const kinds = text.copies.flatMap(({ features: { publisher, kind } }) => publisher !== null && speaker(publisher) === name && kind !== 'unknown' ? [kind] : []);
     return kinds.length > 0 && kinds.every(kind => kind === 'original_document' || kind === 'data');
   }
-  function hear(text: Text, froms: readonly (HeardFrom | null)[]): Voices {
-    const voices = together([]);
+  /** Whoever one copy says it is, here or in all of it. A copy that points at another copy says nothing; one that points at itself does not know. */
+  function hear(source: CountedSource, froms: readonly (HeardFrom | null)[]): Voices {
+    const voices = together([]), text = textOf(source), { objectId } = source.record.ref;
     for (const from of froms) {
       const place = from && placeOf(from);
       if (!from || !place) voices.open = true;
       else if (text.publishers.has(place)) voices.ends.set(place, original(text, place));
-      // A copy that points at another copy says nothing about who speaks.
-      else if (place !== text.id) {
+      else if (place === text.id) voices.open ||= 'sourceRef' in from && from.sourceRef.objectId === objectId;
+      else {
         voices.next.add(place);
         if ('sourceRef' in from) voices.through.set(`${from.sourceRef.objectId} ${place}`, [from.sourceRef.objectId, place]);
       }
     }
-    voices.open ||= !voices.ends.size && !voices.next.size;
     return voices;
   }
   const parts = once((source: CountedSource) => new Map(source.passages.map(({ id, text, heardFrom }) => [id, { letters: letters(text), heardFrom }])));
-  const anyIn = (source: CountedSource): (HeardFrom | null)[] => source.passages.length ? source.passages.map(item => item.heardFrom) : [null];
-  const said = once((source: CountedSource) => new Map([...parts(source)].map(([id, part]) => [id, hear(textOf(source), textOf(source).copies.flatMap(copy => {
-    const same = parts(copy).get(id);
-    return same?.letters === part.letters ? [same.heardFrom] : anyIn(copy);
-  }))])));
-  const inAll = (some: readonly CountedSource[]) => together(some.flatMap(source => source.passages.length ? [...said(source).values()] : [hear(textOf(source), [null])]));
+  const anywhere = once((source: CountedSource) => hear(source, source.passages.length ? source.passages.map(item => item.heardFrom) : [null]));
+  const said = once((source: CountedSource) => new Map([...parts(source)].map(([id, part]) => {
+    const voices = together(textOf(source).copies.map(copy => { const same = parts(copy).get(id); return same?.letters === part.letters ? hear(copy, [same.heardFrom]) : anywhere(copy); }));
+    voices.open ||= !voices.ends.size && !voices.next.size;
+    return [id, voices];
+  })));
+  const inAll = (some: readonly CountedSource[]) => together(some.flatMap(source => source.passages.length ? [...said(source).values()] : [anywhere(source)]));
   const at = once((place: string): Voices => {
     if (!place.startsWith('name:')) { const text = texts.get(place); return text ? inAll(text.copies) : { ...together([]), open: true }; }
     const published = publishedBy.get(place);
