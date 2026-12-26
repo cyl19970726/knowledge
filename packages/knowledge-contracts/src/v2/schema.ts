@@ -109,7 +109,8 @@ export const isComparable = (number: z.infer<typeof NumberSchema>): boolean => n
 export const ViewSchema = z.strictObject({ saidBy: Text(300), saidIn: CiteSchema });
 /**
  * `was_wrong`: the old one never held. `has_changed`: it held until the world moved on. `more_support`: it says the same with more behind it,
- * so whatever leans on the old one is judged by the new one, see `claimsToReview`.
+ * so whatever leans on the old one is judged by the new one, see `claimsToReview`. There is no word of its own for a version that only gained
+ * opposition: it is not `more_support`, and goes under `has_changed`.
  */
 export const ReplacedWhySchema = z.enum(['was_wrong', 'has_changed', 'more_support']);
 
@@ -157,13 +158,15 @@ export type ClaimDraft = z.infer<typeof ClaimDraftSchema>;
 /**
  * For the gate only. `more_support` spares every claim above it another look, so it is refused unless three things hold: the words and
  * every cell are the same, each passage that supported the old one still does, and neither the opposition nor the claims leaned on moved.
- * What may differ is who proposed it, when it was learned, the newest day of its sources, and which version of a page it points at.
+ * What may differ is when it was learned, the newest day of its sources, which version of a page it points at and, except for a forecast, who
+ * proposed it. A forecast keeps its proposer and their model: otherwise the first proposer could judge their own words, and the record of who
+ * was right would name the wrong one.
  */
 export function saysTheSame(before: ClaimDraft, after: ClaimDraft): boolean {
   const end = ({ name, pageRef }: Endpoint) => [name, pageRef?.objectId];
-  const said = ({ text, kind, drives, forecast, number, view, times, angles, scope, opposes, because }: ClaimDraft) => JSON.stringify([text, kind,
+  const said = ({ text, kind, drives, forecast, number, view, times, angles, scope, opposes, because, proposedBy }: ClaimDraft) => JSON.stringify([text, kind,
     drives && [end(drives.from), end(drives.to), drives.direction, drives.weight, drives.statedIn?.map(citeKey)],
-    forecast && [forecast.lookAt, forecast.where, forecast.countsAsTrue, forecast.countsAsFalse, forecast.saidBy, forecast.saidOdds, forecast.ourOdds?.value, forecast.ourOdds?.model],
+    forecast && [forecast.lookAt, forecast.where, forecast.countsAsTrue, forecast.countsAsFalse, forecast.saidBy, forecast.saidOdds, forecast.ourOdds?.value, forecast.ourOdds?.model, proposedBy.principalId, proposedBy.kind, proposedBy.model],
     number && [number.value, number.unit, number.of, number.period?.from, number.period?.to, number.howCounted], view && [view.saidBy, citeKey(view.saidIn)],
     times.happened?.from, times.happened?.to, times.due, angles.map(item => item.objectId).sort(), scope, opposes.map(citeKey).sort(), because.map(claimKey).sort()]);
   const supports = new Set(after.supports.map(citeKey));
