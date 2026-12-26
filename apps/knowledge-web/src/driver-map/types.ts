@@ -6,7 +6,7 @@ export type Ref = Page['pageRef'];
 /** Everything the home page needs to begin with. Past maps, pages and sources are read when they are opened. Rounds run oldest first. */
 export type HomeData = {
   synthetic: boolean; now: DriverMap;
-  /** Every version of every claim. */ claims: Claim[]; questions: Question[];
+  /** Every version of every claim. */ claims: Claim[]; /** The first asked comes first, as the service lists them. */ questions: Question[];
   rounds: Round[]; limits: Pick<Rules['limits'], 'modelCallsPerDay'>;
 };
 

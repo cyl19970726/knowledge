@@ -30,7 +30,8 @@ test('the review agent may use the writer\'s model only in a space that is named
 
 test('what the principals file says about the review agent must be what it runs',()=>{
   const agent=(model:string|null)=>({kind:'agent' as const,model});
-  for(const [declared,model] of [['claude-sonnet-5-5','claude-sonnet-5-6'],['Synthetic-X','synthetic-x']])assert.equal(wronglyDeclared(agent(declared),model),null);
+  for(const [declared,model] of [['claude-sonnet-5-5','claude-sonnet-5-6'],['Claude-Sonnet-5-6','claude-sonnet-5-6']])assert.equal(wronglyDeclared(agent(declared),model),null);
+  for(const [declared,model] of [['claude-sonet-5-6','claude-sonnet-5-6'],['claude-sonnet-5-6','claude-sonet-5-6'],['claude-sonet-5-6','claude-sonet-5-6']])assert.match(wronglyDeclared(agent(declared),model)!,/sonet/,'a name nobody knows vouches for nothing');
   assert.match(wronglyDeclared(agent('claude-sonnet-5-5'),'claude-haiku-5-5')!,/as an agent running claude-sonnet-5-5, but it runs claude-haiku-5-5/);
   for(const [actor,said] of [[agent(null),'an agent without a model'],[{kind:'human' as const,model:null},'a human'],[{kind:'human' as const,model:'claude-sonnet-5-5'},'a human'],[{kind:'service' as const,model:null},'a service'],[null,'nothing'],[undefined,'nothing']] as const)
     assert.ok(wronglyDeclared(actor,'claude-sonnet-5-6')!.includes(`declares this review agent as ${said}, but it runs claude-sonnet-5-6`),said);
@@ -62,7 +63,7 @@ dbTest('review agent over HTTP: decides supported candidates, escalates sensitiv
   try{
     const seed=await seedKnowledgeSyntheticFixture(pool,`synthetic-${randomUUID()}`),purpose='exploration_reading',scope={projectId:seed.projectId,spaceId:seed.spaceId};
     let writtenBy:string|null=null;
-    const compiler:WikiCompiler={id:'synthetic-compiler',model:'synthetic-no-model',methodVersion:'agent-fixture-v1',execution:'local_deterministic',async compile(input){
+    const compiler:WikiCompiler={id:'synthetic-compiler',model:'claude-haiku-5-5',methodVersion:'agent-fixture-v1',execution:'local_deterministic',async compile(input){
       return {proposal:{outcome:'proposed',drafts:[{targetEvidenceId:null,profile:input.profiles.find(item=>item.id==='synthesis')??input.profiles[0],identityKey:`claim:${randomUUID()}`,
         title:input.question,summary:'合成摘要，仅用于审阅 agent 接线测试。',conditions:['claim_status:attributed'],counterexamples:[],unknowns:[],nextQuestions:[],
         supportEvidenceIds:input.evidence.filter(item=>item.kind==='source_content').map(item=>item.id),rationale:'synthetic'}],reason:'synthetic',gaps:[]},cost:zero,modelReturned:writtenBy,requestId:null};}};

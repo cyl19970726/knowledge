@@ -1,8 +1,16 @@
 import {ReviewRequestSchema,ReviewDecisionSchema,ReviewEscalationRequestSchema,type ReviewEscalationRequest,type ReviewRequest,type ReviewDecision,type ReviewTicket,type FinalizeReceipt,type CandidateView} from '@commerce/knowledge-contracts';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {authorizeCapability,type CapabilityContext} from './sources.ts';
-/** Versions of one Claude family count as one model: they tend to miss the same things. */
-export const modelFamily=(name:string):string=>/haiku|sonnet|opus|fable/.exec(name.toLowerCase())?.[0]??name.toLowerCase();
+const MODEL_FAMILIES=['haiku','sonnet','opus','fable'] as const;
+/** The family a full model name belongs to, or null for a name nobody here knows, a misspelt one included. */
+export function modelFamily(name:string):typeof MODEL_FAMILIES[number]|null{
+  const words=name.toLowerCase().split(/[^a-z]+/);return MODEL_FAMILIES.find(family=>words.includes(family))??null;
+}
+/**
+ * Whether one of these may check what the other wrote. Versions of one family count as one model: they tend to miss the same things.
+ * A name that is not known may be anybody, so it counts as the same.
+ */
+export const areTwoFamilies=(one:string,other:string):boolean=>{const family=modelFamily(one),another=modelFamily(other);return family!==null&&another!==null&&family!==another;};
 export interface ReviewPort {
   request(context:CapabilityContext,input:ReviewRequest,key:string):Promise<ReviewTicket>;
   ticket(context:CapabilityContext,id:string):Promise<ReviewTicket|null>;
