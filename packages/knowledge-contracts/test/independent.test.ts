@@ -31,44 +31,50 @@ test('the demo data counts to the numbers written in it',()=>{
   }
 });
 
-test('copies are one text, and it belongs to whoever any of them names',()=>{
+test('copies are one text, and it belongs to whoever all of them name',()=>{
   const same={fingerprint:'f'.repeat(64)},first=source(1,'合成甲',[own('合成甲')],same);
   const copy=(heard:HeardFrom|null,over:Partial<Source['features']>={})=>source(2,'合成乙',[heard],{...same,kind:'report',publishedAt:'2026-05-02',...over});
-  for(const [heard,why] of [[null,'the copy does not say'],[own('合成甲'),'the copy says the same'],[from(1),'the copy points at the original']] as const){
-    assert.deepEqual(counted([cite(1),cite(2)],[copy(heard),first]),[1,1,1],why);
-    assert.deepEqual(counted([cite(2)],[copy(heard),first]),[1,1,1],`${why}, so it leads to the original`);
-  }
+  for(const [heard,all,why] of [[own('合成甲'),[1,1,1],'the copy says the same'],[from(1),[1,1,1],'the copy points at the original'],[null,[1,0,0],'the copy does not say']] as const)
+    for(const cites of [[cite(1),cite(2)],[cite(1)],[cite(2)]])assert.deepEqual(counted(cites,[copy(heard),first]),all,why);
   for(const heard of [own('合成某人'),own('合成乙')])for(const publishedAt of ['2026-05-02',null])for(const cites of [[cite(1),cite(2)],[cite(1)],[cite(2)]]){
     assert.deepEqual(counted(cites,[first,copy(heard,{publishedAt})]),[1,0,0],'they name two speakers, whichever of them is the older');
     const report=source(3,'合成丙',[own('合成甲')],{kind:'report'}),other=source(4,'合成甲',[own('合成甲')]);
     assert.deepEqual(counted([...cites,cite(3)],[first,copy(heard,{publishedAt}),report]),[1,0,0],'nor does a name help that only leads there');
     assert.deepEqual(counted([...cites,cite(3)],[first,copy(heard,{publishedAt}),report,other]),[1,1,0],'one of them counts already');
   }
-  assert.deepEqual(counted([cite(1),cite(2)],[source(1,'合成甲',[null],same),copy(own('合成甲'))]),[1,1,1],'only the copy names the speaker, who published the text');
-  assert.deepEqual(counted([cite(1)],[first,source(3,'合成甲',[null],{...same,kind:'unknown'})]),[1,1,1],'nobody has said yet what the second one is');
-  assert.deepEqual(counted([cite(1)],[first,source(3,'合成甲',[null],{...same,kind:'commentary'})]),[1,1,0],'the speaker has it out as an original and as a commentary');
+  for(const heard of [own('合成甲'),own('合成乙')])for(const cites of [[cite(1)],[cite(2)],[cite(1),cite(2)]])
+    assert.deepEqual(counted(cites,[source(1,'合成甲',[null],same),copy(heard)]),[1,0,0],'the original does not say; a copy that came later cannot say it for them, least of all for itself');
+  assert.deepEqual(counted([cite(1)],[first,source(3,'合成甲',[own('合成甲')],{...same,kind:'unknown'})]),[1,1,1],'nobody has said yet what the second one is');
+  assert.deepEqual(counted([cite(1)],[first,source(3,'合成甲',[own('合成甲')],{...same,kind:'commentary'})]),[1,1,0],'the speaker has it out as an original and as a commentary');
   assert.deepEqual(counted([cite(2)],[copy(own('合成乙'),{kind:'unknown'})]),[1,1,0]);
   assert.deepEqual(counted([cite(1),cite(2)],[first,copy(own('合成乙'),{fingerprint:'e'.repeat(64)})]),[2,2,1],'two different texts are two');
   const recut=(...words:string[])=>{const cut=copy(null);return {...cut,passages:words.map((text,at)=>({id:`p${at+1}`,text,heardFrom:own(at?'合成某人':'合成甲')}))};};
   assert.deepEqual(counted([cite(1)],[first,recut('合成的一段。','合成的另一段。')]),[1,1,1],'the same passage in both');
   assert.deepEqual(counted([cite(1)],[first,recut('合成的','一段。')]),[1,0,0],'a copy that was cut otherwise may mean anyone it names');
+  const spaced=copy(own('合成甲'));assert.deepEqual(counted([cite(1)],[first,{...spaced,passages:[{...spaced.passages[0]!,text:' 合成的 一段'},{id:'p2',text:'合成的后一段。',heardFrom:own('合成某人')}]}]),[1,1,1],'signs and spaces are no other cut');
+  assert.deepEqual(counted([cite(1)],[first,{...spaced,passages:[]}]),[1,0,0],'nobody has looked at the copy at all');
+  const pair=source(1,'合成甲',[own('合成甲'),own('合成丙')],same),points={...copy(from(1)),passages:pair.passages.map(item=>({...item,heardFrom:from(1)}))};
+  assert.deepEqual([counted([cite(1)],[pair,points]),counted([cite(2,2)],[pair,points])],[[1,1,1],[1,1,0]],'a copy that points at the original means the same passage there');
+  const longer={...copy(own('合成甲')),passages:[...first.passages,{id:'p2',text:'合成的后一段。',heardFrom:own('合成丙')}]};
+  assert.deepEqual([counted([cite(1)],[first,longer]),counted([cite(3)],[first,longer,source(3,'合成丁',[from(1)],{kind:'report'})])],[[1,1,1],[1,0,0]],'whoever points at one copy may mean what only the other one has');
   const loud=recut('合成的','一段。'),silent:Source={...loud,passages:loud.passages.map(item=>({...item,heardFrom:null}))},two=source(1,'合成甲',[own('合成甲'),own('合成某人')],same);
-  assert.deepEqual([counted([cite(1)],[two,silent]),counted([cite(2)],[two,silent])],[[1,1,1],[1,0,0]],'one that names nobody changes nothing, though its own passages may be from either');
+  assert.deepEqual([counted([cite(1)],[two,silent]),counted([cite(2)],[two,silent])],[[1,0,0],[1,0,0]],'one that names nobody leaves all of it open');
+  assert.deepEqual(counted([cite(1)],[two,{...loud,passages:loud.passages.map((item,at)=>({...item,heardFrom:at?null:own('合成甲')}))}]),[1,0,0],'and so does one that leaves out half, cut otherwise');
 });
 
 test('versions of one source never add to each other',()=>{
   assert.deepEqual(counted([cite(1),cite(101)],[source(1,'合成甲',[own('合成甲')]),source(101,'合成甲',[own('合成甲')])]),[1,1,1]);
-  const renamed=[source(1,'合成甲',[own('合成甲')]),source(101,'合成甲新名',[own('合成甲新名')]),source(2,'合成乙',[own('合成甲')],{kind:'report'})];
-  assert.deepEqual(counted([cite(1),cite(101)],renamed),[1,0,0],'they lead to two speakers');
-  assert.deepEqual(counted([cite(1),cite(101),cite(2)],renamed),[1,1,0],'one of whom counts already');
+  const report={kind:'report'} as const,moved=[source(1,'合成周刊',[own('合成甲')],report),source(101,'合成周刊',[own('合成丙')],report),source(2,'合成乙',[own('合成甲')],report)];
+  assert.deepEqual(counted([cite(1),cite(101)],moved),[1,0,0],'they lead to two speakers');
+  assert.deepEqual(counted([cite(1),cite(101),cite(2)],moved),[1,1,0],'one of whom counts already');
   const page=source(1,'合成周刊',[own('合成甲'),own('合成乙')],{kind:'report'}),later=source(101,'合成周刊',[own('合成甲'),own('合成丙')],{kind:'report'});
   assert.deepEqual(counted([cite(1),cite(1,2),cite(101)],[page,later]),[1,1,0],'only the speaker in every version counts');
   assert.deepEqual(counted([cite(1),cite(1,2)],[page,later]),[2,2,0],'within one version two speakers are two');
   const relays=[source(2,'合成早报',[from(1)],{kind:'report'}),source(3,'合成晚报',[from(101)],{kind:'report'})];
-  assert.deepEqual(counted([cite(2),cite(3)],[...relays,...renamed.slice(0,2)]),[1,0,0],'also when reports point at them');
-  assert.deepEqual(counted([cite(4),cite(3)],[...relays,source(4,'合成午报',[from(2)],{kind:'report'}),...renamed.slice(0,2)]),[1,0,0],'and when that takes one more report');
-  assert.deepEqual([counted([cite(2),cite(101)],[...relays,renamed[1]!]),counted([cite(1),cite(101)],[renamed[1]!])],[[1,1,1],[1,1,1]],'or when one version is not here');
-  assert.deepEqual(counted([cite(1),cite(101,2)],[renamed[0]!,source(101,'合成乙',[own('合成乙'),null])]),[1,1,1],'or when nobody knows who speaks in one of them');
+  assert.deepEqual(counted([cite(2),cite(3)],[...relays,...moved.slice(0,2)]),[1,0,0],'also when reports point at them');
+  assert.deepEqual(counted([cite(4),cite(3)],[...relays,source(4,'合成午报',[from(2)],{kind:'report'}),...moved.slice(0,2)]),[1,0,0],'and when that takes one more report');
+  assert.deepEqual([counted([cite(2),cite(101)],[...relays,moved[1]!]),counted([cite(1),cite(101)],[moved[1]!])],[[1,1,0],[1,1,0]],'or when one version is not here');
+  assert.deepEqual(counted([cite(1),cite(101,2)],[source(1,'合成甲',[own('合成甲')]),source(101,'合成甲',[own('合成甲'),null])]),[1,1,1],'or when nobody knows who speaks in one of them');
   assert.deepEqual(counted([cite(1),cite(101,2)],[page,{...later,features:{...later.features,fingerprint:page.features.fingerprint},passages:page.passages}]),[2,2,0],'a new version with the same text is the same text');
 });
 
@@ -90,6 +96,18 @@ test('one speaker counts once, whatever it is called',()=>{
   assert.deepEqual(counted([cite(1),cite(2),cite(3),cite(4)],sources,aliases),[1,1,1]);
   assert.deepEqual(counted([cite(4)],sources),[1,1,0],'someone named by a page is a speaker, not an original');
   assert.deepEqual(counted([cite(1)],[source(1,'合成甲',[pageOf(1)])],aliases),[1,1,1],'its own words, named by its page');
+  const inc=[source(1,'OpenCo Inc',[own('OpenCo Inc')]),source(2,'OpenCo',[own('openco')]),source(3,'合成丁',[pageOf(1)],{kind:'report'})];
+  assert.deepEqual(counted([cite(1),cite(2)],inc,new Map([['OpenCo Inc','OpenCo']])),[1,1,1],'an alias may lead to another name');
+  for(const pairs of [[['OpenCo Inc','OpenCo'],['openco',page]],[['OpenCo',page],['OpenCo Inc','OPENCO']]] as const)assert.deepEqual(counted([cite(1),cite(2),cite(3)],inc,new Map(pairs)),[1,1,1],'and that one to a page');
+});
+
+test('a source that was signed anew has one speaker under both names',()=>{
+  const old=source(1,'合成甲',[own('合成甲')]),anew=source(101,'合成甲新名',[own('合成甲新名')]),report=source(2,'合成乙',[own('合成甲')],{kind:'report'});
+  assert.deepEqual(counted([cite(1),cite(101)],[old,anew]),[1,1,1]);
+  assert.deepEqual(counted([cite(101),cite(2)],[old,anew,report]),[1,1,1],'also when only the new version is cited');
+  assert.deepEqual(counted([cite(101),cite(2)],[anew,report]),[2,2,1],'but the old version has to be among the sources, or nobody can tell');
+  const twice=source(201,'合成甲再改',[own('合成甲再改')]);twice.record.ref.objectId=old.record.ref.objectId;
+  assert.deepEqual(counted([cite(201),cite(2)].map(item=>item.sourceRef.versionId===uuid(22,201)?{...item,sourceRef:twice.record.ref}:item),[twice,anew,old,report]),[1,1,1],'however often');
 });
 
 test('whoever is named counts, and all that leads nowhere adds one at most',()=>{
@@ -102,7 +120,10 @@ test('whoever is named counts, and all that leads nowhere adds one at most',()=>
   assert.deepEqual(counted([cite(1),cite(3,3)],sources),[1,1,1],'a name that is already counted adds nothing');
   assert.deepEqual(counted([cite(9),cite(1,7)],sources),[1,0,0],'a missing source or passage leads nowhere');
   assert.deepEqual(counted([],sources),[0,0,0]);
-  assert.deepEqual(counted([cite(1),cite(4)],[...sources,source(4,'合成甲',[null])]),[1,1,1],'it may well be the one who published it');
+  const silent=source(4,'合成甲',[null]);
+  assert.deepEqual(counted([cite(1),cite(4)],[...sources,silent]),[1,1,1],'it may well be the one who published it');
+  assert.deepEqual(counted([cite(1),cite(5)],[...sources,silent,source(5,'合成戊',[from(4)],{kind:'report'})]),[1,1,1],'also when a report points at it');
+  assert.deepEqual(counted([cite(1),cite(3)],sources),[1,1,1],'or someone who is named elsewhere in it');
 });
 
 test('a report counts through what it passes on, step by step',()=>{
@@ -120,6 +141,7 @@ test('a report counts through what it passes on, step by step',()=>{
   assert.deepEqual(counted([cite(6)],[...all,morning]),[1,0,0],'no telling which of two originals it was');
   assert.deepEqual(counted([cite(6),cite(2)],[...all,morning]),[1,1,1],'one of them counts already');
   assert.deepEqual(counted([cite(6),cite(9)],[...all,morning,source(9,'合成丙',[own('合成丙')])]),[2,1,1],'neither of them does');
+  for(const kinds of [['commentary','data'],['data','commentary']] as const)assert.deepEqual(counted([cite(9)],[source(7,'合成戊',[own('合成戊'),from(8)],{kind:kinds[0]}),source(8,'合成戊',[own('合成戊')],{kind:kinds[1]}),source(9,'合成己',[from(7)],{kind:'report'})]),[1,1,0],'one speaker, but no telling whether it was the original');
   const talk=source(7,'合成评论',[own('合成评论'),from(1)],{kind:'commentary'});
   for(const kind of ['commentary','original_document'] as const){
     const both=[first,{...talk,features:{...talk.features,kind}},source(8,'合成转载',[from(7)],{kind:'report'})];
@@ -145,17 +167,30 @@ test('hearsay is followed from hand to hand to whoever said it first',()=>{
 
 test('a name is followed only as far as there is one way to go',()=>{
   const first=source(1,'合成甲',[own('合成乙')],{kind:'report'});
-  const both=source(2,'合成乙',[own('合成丙'),own('合成乙')],{kind:'report'}),two=source(2,'合成乙',[own('合成丙'),own('合成丁')],{kind:'report'}),unknown=source(2,'合成乙',[null],{kind:'report'});
-  for(const [second,why] of [[both,'has words of its own'],[unknown,'nobody knows from whom']] as const){
-    assert.deepEqual(counted([cite(1)],[first,second]),[1,1,0],why);
-    assert.deepEqual(counted([cite(1),cite(3)],[first,second,source(3,'合成丙',[own('合成丙')])]),[2,2,1],`${why}, so it stays the one named`);
-  }
-  const third=source(3,'合成丙',[own('合成丙')]),fifth=source(5,'合成戊',[own('合成戊')]);
+  const third=source(3,'合成丙',[own('合成丙')]),fifth=source(5,'合成戊',[own('合成戊')]),report={kind:'report'} as const;
+  const both=source(2,'合成乙',[own('合成丙'),own('合成乙')],report),two=source(2,'合成乙',[own('合成丙'),own('合成丁')],report);
+  assert.deepEqual([counted([cite(1)],[first,both]),counted([cite(1),cite(5)],[first,both,fifth])],[[1,1,0],[2,2,1]],'with words of its own it stays the one named');
+  assert.deepEqual([counted([cite(1),cite(3)],[first,both,third]),counted([cite(1),cite(2)],[first,both])],[[1,1,1],[1,1,0]],'but it may have been the third speaking, who counts already');
+  assert.deepEqual(counted([cite(1),cite(4)],[first,both,source(4,'合成丁',[own('合成己')],report),source(6,'合成己',[own('合成己'),own('合成丙')])]),[1,1,0],'two who pass on the same third may both mean that one');
+  for(const [heard,together] of [[[null],2],[[own('合成丙'),null],1],[[own('合成乙'),null],2]] as const){const second=source(2,'合成乙',[...heard],report);
+    assert.deepEqual([counted([cite(1)],[first,second]),counted([cite(1),cite(3)],[first,second,third])],[[1,0,0],[together,1,1]],'as long as one passage of theirs does not say, nobody knows');}
+  for(const [heard,more] of [[[own('合成乙')],[source(4,'合成乙',[],report)]],[[own('合成乙'),from(99)],[]],[[own('合成乙'),from(2)],[]]] as const)
+    assert.deepEqual(counted([cite(1)],[first,source(2,'合成乙',[...heard],report),...more]),[1,0,0],'nor when nobody has looked at one of their sources, or it points at one that is not here, or at itself');
   assert.deepEqual(counted([cite(1),cite(2),cite(2,2)],[first,two]),[2,2,0],'passes on two others, and both count already');
   assert.deepEqual([counted([cite(1)],[first,two]),counted([cite(1),cite(3)],[first,two,third]),counted([cite(1),cite(5)],[first,two,fifth])],[[1,0,0],[1,1,1],[2,1,1]],'one of two others');
-  for(const pair of [[2,4],[4,2]] as const)assert.deepEqual(counted([cite(1),cite(3)],[first,source(pair[0],'合成乙',[own('合成乙')]),source(pair[1],'合成乙',[own('合成丙')],{kind:'report'}),source(3,'合成丙',[own('合成丙')])]),[2,2,1],'words of its own in any of its sources');
+  for(const pair of [[2,4],[4,2]] as const)assert.deepEqual(counted([cite(1),cite(5)],[first,source(pair[0],'合成乙',[own('合成乙')]),source(pair[1],'合成乙',[own('合成丙')],report),fifth]),[2,2,1],'words of its own in any of its sources');
   assert.deepEqual(counted([cite(1),cite(3)],[first,source(2,'合成乙',[own('合成乙')],{fingerprint:'f'.repeat(64),publishedAt:'2026-05-02'}),source(3,'合成丙',[own('合成丙')],{fingerprint:'f'.repeat(64)}),source(4,'合成丁',[own('合成丙')],{kind:'report'})]),[1,0,0],'two who each claim one text');
   assert.deepEqual(counted([cite(1),cite(4)],[first,source(2,'合成乙',[own('合成乙')],{fingerprint:'f'.repeat(64)}),source(3,'合成丙',[own('合成丙')],{fingerprint:'f'.repeat(64)}),source(4,'合成丁',[own('合成丙')],{kind:'report'})]),[1,0,0],'also when it is reached through either name');
+});
+
+test('the surest are counted first, and the order in which anything arrives does not matter',()=>{
+  // Each of these three has words of its own and passes on two others. The one in the middle shares one with each of the other two.
+  const relay=(index:number,name:string,...others:string[])=>[source(index,name,[own(name)]),source(index+10,name,others.map(own),{kind:'report'}),source(index+20,`合成 ${index}`,[own(name)],{kind:'report'})];
+  const wide=[...relay(1,'k','q1','q2'),...relay(2,'a','q2','q3'),...relay(3,'m','q3','q4')],cites=[cite(21),cite(22),cite(23)],known=[...cites,cite(11),cite(13,2)];
+  for(const aliases of [[['a','zz']],[['zz','a']]] as const)for(const order of [cites,[...cites].reverse()])assert.deepEqual(counted(order,wide,new Map(aliases)),[1,1,0],'whichever name comes first');
+  for(const order of [known,[...known].reverse()])assert.deepEqual(counted(order,wide),[3,3,0],'the two who are certain, and the only one who is neither of them');
+  const broad=[...relay(4,'b','q5','q6'),...relay(5,'n','q5'),...relay(6,'o','q6')];
+  assert.deepEqual(counted([cite(24),cite(25),cite(26)],broad),[2,2,0],'whoever may be the most people comes last');
 });
 
 test('sources that point at each other come to an end',()=>{
@@ -163,47 +198,69 @@ test('sources that point at each other come to an end',()=>{
   assert.deepEqual(counted([cite(1),cite(2),cite(3)],ring),[1,0,0]);
   assert.deepEqual(counted([cite(1)],[source(1,'合成甲',[from(1)])]),[1,0,0]);
   assert.deepEqual(counted([cite(1),cite(2)],[source(1,'合成甲',[own('合成乙')]),source(2,'合成乙',[own('合成甲')])]),[1,0,0],'by name as well');
+  assert.deepEqual(counted([cite(1),cite(2)],[source(1,'合成甲',[from(2)]),source(2,'合成乙',[from(1),own('合成乙')])]),[1,1,1],'whoever speaks somewhere in the ring is the only one it can be');
+});
+test('a source that is reached in very many ways is looked at once',()=>{
+  const all=Array.from({length:60},(_,at)=>source(at+1,'合成甲',at?Array.from({length:at},(_,before)=>from(before+1)):[own('合成甲')]));
+  assert.deepEqual(counted(all.map((_,at)=>cite(at+1)),all),[1,1,1]);
 });
 
-/** Small made-up worlds in which it is known who really said each passage. What is written down about them is true, though much of it is missing. */
+/**
+ * Small made-up worlds in which it is known who really said each passage. What is written down is true, though much of it is missing, or claimed by
+ * a copy that came later: passages nobody labelled, copies that were cut otherwise, sources signed with a new name, names known by an alias only,
+ * one source that points at all the others, rings, and people who say something of their own and pass on others as well.
+ */
 function world(seed:number){
   let state=seed;const next=(below:number)=>{state=(state*1103515245+12345)%2147483648;return Math.floor(state/65536)%below;},pick=<T,>(from:readonly T[])=>from[next(from.length)]!;
-  const spelled=(name:string)=>pick([name,name.toLowerCase(),` ${name}`]),sources:Source[]=[],truth=new Map<string,string>(),plain=new Set<string>();
-  const add=(index:number,publisher:string|null,heard:(HeardFrom|null)[],said:string[],over:Partial<Source['features']>)=>{
-    sources.push(source(index,publisher,heard,over));said.forEach((name,at)=>truth.set(`${index}#${at+1}`,name));
-    if(heard.every(Boolean))plain.add(String(index));
-  };
-  const people=['Ann','Ben','Cas','Dee'],said=(index:number)=>sources.find(item=>item.record.ref.versionId===uuid(22,index))!.passages.map((_,at)=>truth.get(`${index}#${at+1}`)!);
-  for(let index=1;index<=4;index+=1){
-    const name=pick(people),count=1+next(2);
-    add(index,next(5)?spelled(name):null,Array.from({length:count},()=>next(4)?own(spelled(name)):null),Array.from({length:count},()=>name),{kind:pick(['original_document','data','report','unknown'])});
+  interface Made {index:number;by:string|null;said:string[];heard:(HeardFrom|null)[];texts:string[];over:Partial<Source['features']>}
+  const people=['Ann','Ben','Cas','Dee'],made:Made[]=[],aliases=new Map<string,string>(),called=new Map<string,HeardFrom[]>();
+  const names=(who:string)=>called.get(who)??called.set(who,[own(who),own(` ${who.toLowerCase()} `)]).get(who)!,name=(who:string)=>pick(names(who));
+  people.forEach((who,at)=>{
+    if(!next(3)){aliases.set(`${who} Inc`,who);names(who).push(own(`${who} Inc`));}
+    if(!next(4)){aliases.set(who,uuid(23,at));names(who).push(pageOf(at));}
+  });
+  const signed=(who:string)=>(pick(names(who).filter(item=>'name' in item)) as {name:string}).name;
+  /** Everything here is true: who said it, where it was read, or who else had it out. */
+  const heardOf=(into:Made,from:Made,at:number)=>pick<HeardFrom|null>([null,name(from.said[at]!),name(from.said[at]!),{sourceRef:refOf(from.index)},from.by===null||from.by===into.by?null:name(from.by)]);
+  const relay=(into:Made,from:Made)=>{const at=next(from.said.length);into.said.push(from.said[at]!);into.heard.push(heardOf(into,from,at));into.texts.push(`Words ${into.index} ${into.texts.length}. More of them.`);};
+  function make(index:number,by:string|null,own_:number,from:readonly Made[],over:Partial<Source['features']>={}):Made{
+    const item:Made={index,by,said:[],heard:[],texts:[],over:{publisher:by===null?null:signed(by),kind:pick(['original_document','data','report','unknown']),...over}};
+    for(let at=0;at<own_;at+=1){item.said.push(by??pick(people));item.heard.push(next(5)?name(item.said[at]!):null);item.texts.push(`Words ${index} ${at}. More of them.`);}
+    for(const one of from)relay(item,one);
+    made.push(item);return item;
   }
-  for(let index=5;index<=9;index+=1){
-    const told=Array.from({length:1+next(2)},()=>{const from=1+next(index-1);return {from,name:pick(said(from))};}),paper=`Paper ${index}`;
-    add(index,next(5)?paper:null,told.map(({from:at,name})=>{
-      const single=new Set(said(at)).size===1,known=plain.has(String(at))&&at>4?sources[at-1]!.features.publisher:null;
-      return pick<HeardFrom|null>([null,own(spelled(name)),from(at),single&&known?own(known):own(name)]);
-    }),told.map(item=>item.name),{kind:pick(['report','unknown','original_document'])});
-  }
+  for(let index=1;index<=4;index+=1)make(index,next(6)?pick(people):null,1+next(2),made.length&&!next(3)?[pick(made)]:[]);
+  for(let index=5;index<=8;index+=1)make(index,next(5)?`Paper ${index}`:null,next(4)?0:1,index===8&&!next(3)?[...made]:Array.from({length:1+next(2)},()=>pick(made)));
+  // Whoever is written about later on may have been passed on earlier: that makes the rings.
+  for(let round=next(3);round>0;round-=1)relay(pick(made),pick(made));
+  const versions=made.filter(item=>item.by!==null&&!next(4)).map((of):Made=>{
+    const by=of.by!,renamed=next(2)?`${by} New`:null,same=!next(3),over={...of.over,publisher:renamed??signed(by),...same?{}:{fingerprint:String(900+of.index).padStart(64,'0')}};
+    if(renamed)names(by).push(own(renamed));
+    return {...of,index:100+of.index,over,heard:of.said.map((who,at)=>pick([of.heard[at]!,null,name(who)])),texts:same?of.texts:of.texts.map(text=>`Anew ${text}`)};
+  });
+  made.push(...versions);
   for(let index=10;index<=12;index+=1){
-    const at=1+next(9),of=sources[at-1]!,again=index===12,publisher=again?of.features.publisher:pick([null,`Copy ${index}`]);
-    // A copy may claim the text for itself, as long as the other copy says otherwise.
-    add(again?100+at:index,publisher,of.passages.map(({id,heardFrom})=>pick([heardFrom,null,own(truth.get(`${at}#${id.slice(1)}`)!),heardFrom&&publisher!==null&&!again?own(publisher):heardFrom])),said(at),{...of.features,publisher,kind:pick(['report','original_document'])});
-    if(!again&&publisher!==null&&new Set(said(at)).size===1&&plain.has(String(at)))add(index+10,`Paper ${index+10}`,[pick([own(publisher),from(index)])],[said(at)[0]!],{kind:'report'});
+    const of=pick(made),by=pick([null,`Copy ${index}`,`Copy ${index}`]),halves=!next(3),item:Made={index,by,said:[],heard:[],texts:[],over:{...of.over,fingerprint:of.over.fingerprint??String(of.index).padStart(64,'0'),publisher:by,kind:pick(['report','original_document','unknown'])}};
+    of.said.forEach((who,at)=>{for(const text of halves?of.texts[at]!.split(/(?<=\.) /):[of.texts[at]!]){item.said.push(who);item.texts.push(text);
+      item.heard.push(pick<HeardFrom|null>([of.heard[at]!,of.heard[at]!,null,name(who),{sourceRef:refOf(of.index)},by===null?null:name(by)]));}});
+    made.push(item);
   }
-  const cites=[...truth.keys()].filter(()=>next(3)===0).map(key=>{const [index,passage]=key.split('#').map(Number) as [number,number];return cite(index,passage);});
-  const speakers=new Set(cites.map(item=>truth.get(`${Number(item.sourceRef.versionId.slice(-12))}#${item.passage.slice(1)}`)));
-  return {sources,cites,speakers:speakers.size,pick};
+  for(let index=13;index<=16;index+=1)make(index,next(5)?`Paper ${index}`:null,0,Array.from({length:1+next(2)},()=>pick(made)));
+  const sources=made.map(({index,heard,texts,over}):Source=>{const {publisher,...rest}=over,whole=source(index,publisher??null,heard,rest);return {...whole,passages:whole.passages.map((item,at)=>({...item,text:texts[at]!}))};});
+  const cites:Cite[]=[],speakers=new Set<string>();
+  for(const {index,said} of made)said.forEach((who,at)=>{if(!next(4)){cites.push(cite(index,at+1));speakers.add(who);}});
+  return {sources,cites,speakers:speakers.size,aliases,pick};
 }
 test('it never counts more speakers than there are, and nothing uncertain makes it count more',()=>{
   let found=0,sure=0;
   for(let seed=1;seed<=3000;seed+=1){
-    const {sources,cites,speakers,pick}=world(seed),[independent,traced,firstHand]=counted(cites,sources) as [number,number,number];
+    const {sources,cites,speakers,aliases,pick}=world(seed),count=(cited:Cite[],held:Source[])=>counted(cited,held,aliases) as [number,number,number],[independent,traced,firstHand]=count(cites,sources);
     assert.ok(traced<=speakers&&firstHand<=traced&&independent-traced<=1&&independent>=traced,`world ${seed}: ${[independent,traced,firstHand,speakers].join(' ')}`);
-    assert.deepEqual(counted([...cites].reverse(),[...sources].reverse()),[independent,traced,firstHand],`world ${seed}, the other way round`);
+    assert.deepEqual(count([...cites].reverse(),[...sources].reverse()),[independent,traced,firstHand],`world ${seed}, the other way round`);
     const vague=[source(40,null,[null]),source(41,pick(['Ann','Paper 5',null]),[null,from(pick([1,5,7,99]))],{kind:'report'}),source(42,'Digest',[own('Ann'),own('Zoe')],{kind:'report'}),source(43,'Weekly',[from(42)],{kind:'report'}),source(44,'Daily',[own('Digest')],{kind:'report'})];
+    const [,before,original]=count(cites,[...sources,...vague]);
     for(const more of [cite(40),cite(41),cite(43),cite(44),cite(77)]){
-      const [all,some,first]=counted([...cites,more],[...sources,...vague]) as [number,number,number],[,before,original]=counted(cites,[...sources,...vague]) as [number,number,number];
+      const [all,some,first]=count([...cites,more],[...sources,...vague]);
       assert.ok(some<=before&&first<=original&&all<=before+1,`world ${seed}: something uncertain counted`);
     }
     found+=traced;sure+=speakers;
