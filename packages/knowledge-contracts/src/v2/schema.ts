@@ -274,7 +274,7 @@ export const QuestionSchema = z.strictObject({
   impact: WeightSchema,
   /** Worked out by a program, see `uncertaintyOf`. */
   uncertainty: WeightSchema,
-  /** Expected model calls. Within a lane the order is impact × uncertainty ÷ costEstimate. */
+  /** Expected model calls. Within a lane the greater impact goes first; among equals, the greater uncertainty ÷ costEstimate. */
   costEstimate: z.int().min(1).max(100_000),
   state: z.enum(['waiting', 'taken', 'digesting', 'answered', 'parked']),
   why: Text(1000), proposedBy: ActorSchema, reviewedBy: ActorSchema.nullable(), lease: LeaseSchema.nullable(), createdAt: TimestampSchema,
