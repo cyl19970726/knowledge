@@ -112,10 +112,11 @@ dbTest('taking serves fix, then person, then self; inside a lane impact first, t
     await put('自己 普通');await put('自己 贵',{impact:3,costEstimate:50});await put('自己 要紧',{impact:3});await put('自己 普通 后来');
     await put('人 普通',{from:'chat'});await put('人 要紧',{from:'person',impact:3});
     await put('修 说不准',{from:'disputed',uncertainty:3,impact:1});await put('修 过期',{from:'expired',uncertainty:1,impact:2});await put('修 到期',{from:'forecast_due',uncertainty:2,impact:2});
-    clock.at-=1;const tied=[(await internal.put(context,seedOf('修 同时甲',{from:'expired',impact:1,uncertainty:1}))).question,(await internal.put(context,seedOf('修 同时乙',{from:'expired',impact:1,uncertainty:1}))).question];
+    // Put at one and the same moment, as a stopped clock does.
+    const tied=['甲','乙','丙','丁','戊'].map(name=>`修 同时${name}`);for(const text of tied)await internal.put(context,seedOf(text,{from:'expired',impact:1,uncertainty:1}));
     const order:string[]=[];
     for(;;){const {assignment}=await internal.take(context,want());if(!assignment)break;order.push(assignment.question.text);}
-    assert.deepEqual(order,['修 到期','修 过期','修 说不准',...tied.sort((a,b)=>a.id<b.id?-1:1).map(item=>item.text),'人 要紧','人 普通','自己 要紧','自己 贵','自己 普通','自己 普通 后来'],'a cheap small question never goes before one that matters more');
+    assert.deepEqual(order,['修 到期','修 过期','修 说不准',...tied,'人 要紧','人 普通','自己 要紧','自己 贵','自己 普通','自己 普通 后来'],'a cheap small question never goes before one that matters more');
   });
 });
 
