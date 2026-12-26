@@ -1,22 +1,25 @@
 import {randomUUID} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
-import {QuestionSchema,type Question} from '@commerce/knowledge-contracts/v2';
-import {LANE_ORDER,afterRound,askAgain,canTake,moveQuestion,newQuestion,questionKey,type CapabilityContext,type QuestionPort,type ReadContext} from '@commerce/knowledge-application';
+import {QuestionSchema,type Lease,type Question} from '@commerce/knowledge-contracts/v2';
+import {LANE_ORDER,afterRound,askAgain,canTake,moveQuestion,newQuestion,questionKey,questionScope,type CapabilityContext,type QuestionPort,type ReadContext} from '@commerce/knowledge-application';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {digest} from '@commerce/knowledge-core/utils';
 import {assertKnowledgeWriterAuthority,type KnowledgeWriterGrant} from '@commerce/knowledge-core/writer-authority';
 import {capabilityTransaction,installCapabilityWriterGuards,migrateCapabilityReceipts} from './transaction.ts';
 
-/** One row per question plus one row per change, each holding the whole question as it stood. Neither touches the epoch or the invalidities. */
+/**
+ * One row per question plus one row per change, each holding the whole question as it stood. Neither touches the epoch or the invalidities.
+ * `asked_again` keeps who asked a merged question once more, and why: the question itself only has room for the first.
+ */
 export async function migrateQuestions(pool:Pool):Promise<void>{
   await migrateCapabilityReceipts(pool);
   await pool.query(`CREATE TABLE IF NOT EXISTS ccl_knowledge_questions(
       project_id text NOT NULL,space_id text NOT NULL,id text NOT NULL,seq bigint GENERATED ALWAYS AS IDENTITY,
-      merge_key text NOT NULL,lease_id text,dry_rounds integer NOT NULL DEFAULT 0,question jsonb NOT NULL,
+      merge_key text NOT NULL,lease_id text,digest_until timestamptz,dry_rounds integer NOT NULL DEFAULT 0,question jsonb NOT NULL,
       PRIMARY KEY(project_id,space_id,id),UNIQUE(project_id,space_id,merge_key),UNIQUE(project_id,space_id,seq));
     CREATE TABLE IF NOT EXISTS ccl_knowledge_question_changes(
       project_id text NOT NULL,space_id text NOT NULL,question_id text NOT NULL,seq bigint GENERATED ALWAYS AS IDENTITY,
-      at timestamptz NOT NULL,round integer,question jsonb NOT NULL,PRIMARY KEY(project_id,space_id,question_id,seq));
+      at timestamptz NOT NULL,round integer,asked_again jsonb,question jsonb NOT NULL,PRIMARY KEY(project_id,space_id,question_id,seq));
     CREATE OR REPLACE FUNCTION ccl_question_changes_reject_mutation() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'Question changes are append only'; END; $$;
     DROP TRIGGER IF EXISTS ccl_question_changes_immutable ON ccl_knowledge_question_changes;
     CREATE TRIGGER ccl_question_changes_immutable BEFORE UPDATE OR DELETE ON ccl_knowledge_question_changes
@@ -30,7 +33,8 @@ function scoped(context:ReadContext):[string,string]{
   return [scope.projectId,scope.spaceId];
 }
 const here='project_id=$1 AND space_id=$2';
-const due=`FROM ccl_knowledge_questions WHERE ${here} AND question->>'state'='taken' AND (question#>>'{lease,expiresAt}')::timestamptz<=$3`;
+const until=`CASE question->>'state' WHEN 'taken' THEN (question#>>'{lease,expiresAt}')::timestamptz WHEN 'digesting' THEN digest_until END`;
+const due=`FROM ccl_knowledge_questions WHERE ${here} AND ${until}<=$3`;
 
 /** Every write holds the project row lock taken by the writer authority check, so two takers are served one after the other. */
 export function createPgQuestions(pool:Pool,options:{writerGrant:KnowledgeWriterGrant;now?:()=>Date}):QuestionPort{
@@ -43,33 +47,41 @@ export function createPgQuestions(pool:Pool,options:{writerGrant:KnowledgeWriter
   }
   const once=<T>(context:CapabilityContext,action:string,key:string|null,input:unknown,apply:(client:PoolClient)=>Promise<T>):Promise<T>=>{scoped(context);
     return key===null?write(context,apply):capabilityTransaction(pool,context,action,key,input,options.writerGrant,apply);};
-  async function record(client:PoolClient,context:ReadContext,question:Question,at:string,round:number|null){
-    await client.query('INSERT INTO ccl_knowledge_question_changes(project_id,space_id,question_id,at,round,question) VALUES($1,$2,$3,$4,$5,$6)',[...scoped(context),question.id,at,round,question]);
+  async function record(client:PoolClient,context:ReadContext,question:Question,at:string,round:number|null,askedAgain:object|null=null){
+    await client.query('INSERT INTO ccl_knowledge_question_changes(project_id,space_id,question_id,at,round,question,asked_again) VALUES($1,$2,$3,$4,$5,$6,$7)',[...scoped(context),question.id,at,round,question,askedAgain]);
   }
-  /** Digesting remembers the lease it was handed back with; every other state but taken forgets it. A settled question starts its dry rounds over. */
-  async function save(client:PoolClient,context:ReadContext,value:Question,at:string,round:number|null=null,dryRounds:number|null=null){
+  /** Only a question that is taken or being digested keeps its lease. A settled question starts its dry rounds over. */
+  async function save(client:PoolClient,context:ReadContext,value:Question,at:string,extra:{round?:number;dryRounds?:number;leaseId?:string;digestUntil?:Date;askedAgain?:object}={}){
     const question=QuestionSchema.parse(value);
-    await client.query(`UPDATE ccl_knowledge_questions SET question=$4,lease_id=CASE WHEN $5='digesting' THEN lease_id ELSE $6 END,dry_rounds=COALESCE($7,dry_rounds) WHERE ${here} AND id=$3`,
-      [...scoped(context),question.id,question,question.state,question.lease?.id??null,question.state==='answered'||question.state==='parked'?0:dryRounds]);
-    await record(client,context,question,at,round);
+    await client.query(`UPDATE ccl_knowledge_questions SET question=$4,lease_id=CASE WHEN $5 IN ('taken','digesting') THEN COALESCE($6,lease_id) END,
+      digest_until=CASE WHEN $5='digesting' THEN COALESCE($7,digest_until) END,dry_rounds=COALESCE($8,dry_rounds) WHERE ${here} AND id=$3`,
+      [...scoped(context),question.id,question,question.state,extra.leaseId??null,extra.digestUntil??null,question.state==='answered'||question.state==='parked'?0:extra.dryRounds??null]);
+    await record(client,context,question,at,extra.round??null,extra.askedAgain??null);
   }
-  /** There is no timer. The change is dated when the lease ran out, so an earlier `asOf` reads the same whenever this runs. */
+  /** There is no timer. The change is dated when the time ran out, so an earlier `asOf` reads the same whenever this runs. */
   async function releaseExpired(client:PoolClient,context:ReadContext,now:Date){
-    for(const {question} of (await client.query<{question:Question}>(`SELECT question ${due} ORDER BY seq`,[...scoped(context),now])).rows)
-      await save(client,context,moveQuestion(question,'waiting'),question.lease!.expiresAt);
+    for(const {question,ended} of (await client.query<{question:Question;ended:Date}>(`SELECT question,${until} AS ended ${due} ORDER BY seq`,[...scoped(context),now])).rows)
+      await save(client,context,moveQuestion(question,'waiting'),ended.toISOString());
   }
   const find=async(db:Pick<PoolClient,'query'>,context:ReadContext,column:'id'|'merge_key',value:string|null)=>
     (await db.query<{question:Question;lease_id:string|null;dry_rounds:number}>(`SELECT question,lease_id,dry_rounds FROM ccl_knowledge_questions WHERE ${here} AND ${column}=$3`,[...scoped(context),value])).rows[0];
   return {
     async put(context,seed,key){
       const done=await once(context,'questions:write',key,seed,async client=>{
-        const now=clock(),at=now.toISOString(),mergeKey=digest(questionKey(seed.text));
+        const now=clock(),at=now.toISOString(),mergeKey=digest({text:questionKey(seed.text),...questionScope(seed)});
         await releaseExpired(client,context,now);
+        const {id:principalId,actor}=context.principal,proposedBy={principalId,kind:actor?.kind??'unspecified' as const,model:actor?.model??null};
         const old=(await find(client,context,'merge_key',mergeKey))?.question;
-        if(old){const next=askAgain(old,seed.from);if(next!==old)await save(client,context,next,at);return {questionId:old.id,merged:true};}
+        if(old){
+          const next=askAgain(old,seed.from),askedAgain={from:seed.from,why:seed.why,proposedBy};
+          // The same asker with the same reason, round after round, is written down once.
+          const known=next===old&&(seed.why===old.why&&principalId===old.proposedBy.principalId||
+            (await client.query(`SELECT 1 FROM ccl_knowledge_question_changes WHERE ${here} AND question_id=$3 AND asked_again=$4 LIMIT 1`,[...scoped(context),old.id,askedAgain])).rowCount);
+          if(!known)await save(client,context,next,at,{askedAgain});
+          return {questionId:old.id,merged:true};
+        }
         if(seed.parent&&!await find(client,context,'id',seed.parent))throw new KnowledgeError('QUESTION_PARENT_UNKNOWN','The parent question is not in this space',422);
-        const {id:principalId,actor}=context.principal;
-        const question=QuestionSchema.parse(newQuestion(seed,{id:randomUUID(),createdAt:at,proposedBy:{principalId,kind:actor?.kind??'unspecified',model:actor?.model??null}}));
+        const question=QuestionSchema.parse(newQuestion(seed,{id:randomUUID(),createdAt:at,proposedBy}));
         await client.query('INSERT INTO ccl_knowledge_questions(project_id,space_id,id,merge_key,question) VALUES($1,$2,$3,$4,$5)',[...scoped(context),question.id,mergeKey,question]);
         await record(client,context,question,at,null);
         return {questionId:question.id,merged:false};
@@ -91,29 +103,29 @@ export function createPgQuestions(pool:Pool,options:{writerGrant:KnowledgeWriter
               (question->>'createdAt')::timestamptz,id COLLATE "C" LIMIT 1 OFFSET $4`,[...args,lanes,skip])).rows[0]?.question;
           if(!question)return {questionId:null,leaseId:null};
           if(!canTake(question,request.can))continue;
-          const lease={id:randomUUID(),takenBy:request.taker,expiresAt:new Date(now.getTime()+request.leaseSeconds*1000).toISOString()};
-          await save(client,context,moveQuestion(question,'taken',lease),now.toISOString(),self?.round??null);
-          return {questionId:question.id,leaseId:lease.id};
+          const leaseId=randomUUID(),held={takenBy:request.taker,expiresAt:new Date(now.getTime()+request.leaseSeconds*1000).toISOString()};
+          await save(client,context,moveQuestion(question,'taken',held),now.toISOString(),{leaseId,...self?{round:self.round}:{}});
+          return {questionId:question.id,leaseId};
         }
       });
       if(!taken.questionId)return null;
       // A replayed key gets its lease back only while it still holds.
-      const {question}=await find(pool,context,'id',taken.questionId);
-      if(question.lease?.id!==taken.leaseId||Date.parse(question.lease.expiresAt)<=clock().getTime())
+      const {question,lease_id:held}=await find(pool,context,'id',taken.questionId);
+      if(!question.lease||held!==taken.leaseId||Date.parse(question.lease.expiresAt)<=clock().getTime())
         throw new KnowledgeError('QUESTION_LEASE_INVALID','This lease has ended; take again with a new key',409);
-      return question;
+      return {question,lease:{id:held,...question.lease} satisfies Lease};
     },
     settle:(context,questionId,leaseId,to,extra)=>write(context,async client=>{
       const now=clock();await releaseExpired(client,context,now);
       const row=await find(client,context,'id',questionId);
       if(!row||row.lease_id!==leaseId)throw new KnowledgeError('QUESTION_LEASE_INVALID','This lease does not hold the question, or has ended',409);
-      const renewal=to==='taken'&&row.question.lease&&extra&&'leaseSeconds' in extra?{...row.question.lease,expiresAt:new Date(now.getTime()+extra.leaseSeconds*1000).toISOString()}:null;
-      let next=moveQuestion(row.question,to,renewal),dryRounds:number|null=null;
+      const ends=extra&&'seconds' in extra?new Date(now.getTime()+extra.seconds*1000):undefined;
+      let next=moveQuestion(row.question,to,to==='taken'&&row.question.lease&&ends?{...row.question.lease,expiresAt:ends.toISOString()}:null),dryRounds:number|undefined;
       if(extra&&'foundNew' in extra){
         if(row.question.state!=='digesting')throw new KnowledgeError('QUESTION_MOVE_FORBIDDEN','Only a digested question has a round behind it',409);
         ({question:next,dryRounds}=afterRound(next,row.dry_rounds,extra.foundNew));
       }
-      await save(client,context,next,now.toISOString(),null,dryRounds);return next;
+      await save(client,context,next,now.toISOString(),{...dryRounds===undefined?{}:{dryRounds},...to==='digesting'&&ends?{digestUntil:ends}:{}});return next;
     }),
     async list(context,{asOf,cursor,limit}){
       const args=scoped(context),now=clock(),binding=digest({args,purpose:context.purpose,asOf:asOf??null});let after='0';
