@@ -10,14 +10,19 @@ The schemas bound text, arrays, cursors, bytes and graph depth. The application 
 
 ## Contract v2 (`@commerce/knowledge-contracts/v2`)
 
-v2 names five things: question, source, claim, page and rules. It adds the five ports (`ask`, `read_page`, `put_back`, `put_question`, `take_question`), five reads (`map`, `rounds`, `claims`, `questions`, `changes`) and two pure functions that both the server and the browser can call: `buildDriverMap` and `confidenceOf`. **These are types and two algorithms. No server route, table or MCP tool implements v2 yet**, and v1 keeps its version, shapes and stored values.
+v2 names five things: question, source, claim, page and rules. It adds the five ports (`ask`, `read_page`, `put_back`, `put_question`, `take_question`), eight reads (`read_source`, `search`, `read_draft`, `map`, `rounds`, `claims`, `questions`, `changes`) and pure functions that both the server and the browser can call, above all `buildDriverMap` and `confidenceOf`. **These are types and algorithms. No server route, table or MCP tool implements v2 yet**, and v1 keeps its version, shapes and stored values.
 
 - A frozen claim or page holds only what its author wrote. `independent`, `confidence`, `state`, source features and passages are computed, appear only in the read shapes, and can be recomputed without publishing a new version.
 - A page leans on an exact claim version, never on a whole page. A sentence without a passage or a claim is refused.
 - `pushes` and `holds_back` need a passage that says so, or two independent sources. Anything less can only be `moves_together`. This is checked at the gate (`driveIsBacked`); a published claim that later loses a source becomes `needs_review` and still reads.
-- An explanation or a forecast may stand on other claims alone. Everything else needs a passage.
+- An explanation or a forecast may stand on other claims alone. Everything else needs a passage. Its independent sources are counted all the way down `because`, and an explanation is never surer than the weakest claim it leans on.
+- A replacement says why: `was_wrong`, `has_changed` or `more_support`. Only the last one leaves the claims above it alone, so the gate must check it with `saysTheSame`.
+- `heardFrom` names the speaker even when a source speaks for itself. Null means that the passage cannot be traced.
+- An unknown day is null and is never compared; `isComparable` says whether a number may be set beside another one.
 - Nothing is `high` until someone has searched for the opposite (`searchedAgainst`).
+- A page published before v2 reads with its text, conditions and counterexamples in `legacy`. A stored `synthesis` reads as `report`.
+- Every field that points at a page is called `pageRef`.
 - `conflicts`, `staleBasis`, `doubtful` and `reviewerModel` default to the strict value. The reviewer is always another principal than the writer; that is not a setting.
-- The driver map is computed from claims and never stored. A line without a supporting passage is not drawn, so an unanswered question appears as a node with `near`, not as a line. Loops are rings of `pushes`; `comes_before` is only order in time.
+- The driver map is computed from claims and never stored. A line without a supporting passage is not drawn, so an unanswered question appears as a node with `near`, not as a line. What is left out is counted: `hidden` did not fit, `underReview` is being looked at again. Loops are rings of `pushes`; `comes_before` is only order in time.
 
 `@commerce/knowledge-contracts/v2/demo` exports `createDemo()`, a fully invented data set for tests and for building the web. Every source in it is marked synthetic; do not load it as knowledge.

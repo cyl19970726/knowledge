@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { IdSchema, Sha256Schema, TimestampSchema } from '@commerce/contract-primitives';
-import { BudgetSchema, CostSchema, KnowledgeCitationSchema, KnowledgeRefSchema, KnowledgeStatusSchema, ReviewerSchema, ScopeSchema, SourceRecordSchema, SourceUpsertSchema } from '../index.js';
+import { BudgetSchema, CostSchema, KnowledgeCitationSchema, KnowledgeDocumentSchema, KnowledgeRefSchema, KnowledgeStatusSchema, ReviewerSchema, ScopeSchema, SourceRecordSchema, SourceUpsertSchema } from '../index.js';
 
 /**
  * Public contract v2: question, source, claim, page and rules, the five ports, the driver map and the rounds.
@@ -19,6 +19,11 @@ const distinct = (values: readonly string[]) => new Set(values).size === values.
 
 /** A calendar day. Use null when the day is unknown; never guess one. */
 export const DaySchema = z.iso.date();
+/** One day is written twice. An empty end is unknown and is never compared with another day. */
+const DaySpanSchema = z.strictObject({ from: DaySchema.nullable(), to: DaySchema.nullable() }).superRefine((span, ctx) => {
+  if (span.from === null && span.to === null) issue(ctx, [], 'Write null when neither day is known');
+  if (span.from && span.to && span.from > span.to) issue(ctx, ['to'], 'The last day cannot come before the first');
+});
 /** Whoever proposed or reviewed something: a person, or an agent with its model. */
 export const ActorSchema = ReviewerSchema;
 export type Actor = z.infer<typeof ActorSchema>;
@@ -29,15 +34,15 @@ export const SourceRefSchema = KnowledgeRefSchema.refine(ref => ref.domain !== '
 export const ClaimRefSchema = z.strictObject({ id: IdSchema, version: IdSchema });
 export type ClaimRef = z.infer<typeof ClaimRefSchema>;
 const claimKey = (ref: ClaimRef) => `${ref.id}/${ref.version}`;
-/** A thing named in a claim. `page` is null while no page exists for it. */
-export const EndpointSchema = z.strictObject({ name: Text(300), page: PageRefSchema.nullable() });
+/** A thing named in a claim. `pageRef` is null while no page exists for it. */
+export const EndpointSchema = z.strictObject({ name: Text(300), pageRef: PageRefSchema.nullable() });
 export type Endpoint = z.infer<typeof EndpointSchema>;
 
 // ---------------------------------------------------------------- source
 
 /** Passage ids are assigned once per exact source version and never move. */
 export const PassageIdSchema = z.string().regex(/^p[1-9]\d{0,4}$/, 'Expected a passage id such as p3');
-/** Who the passage itself heard it from: a source in the library, a thing with a page, or just a name. */
+/** Who the passage has it from: a source in the library, a thing with a page, or just a name. Its own words name the speaker itself, so null always means it cannot be traced. */
 export const HeardFromSchema = z.union([z.strictObject({ sourceRef: SourceRefSchema }), z.strictObject({ pageRef: PageRefSchema }), z.strictObject({ name: Text(300) })]);
 export type HeardFrom = z.infer<typeof HeardFromSchema>;
 /** Cut from the frozen text by a program, the same way every time; `heardFrom` is proposed by a model. Kept outside the source version. */
@@ -63,7 +68,9 @@ export const SourceFeaturesSchema = z.strictObject({
   by: z.partialRecord(FeatureNameSchema, FilledBySchema),
 });
 export type SourceFeatures = z.infer<typeof SourceFeaturesSchema>;
-export const SourceSchema = z.strictObject({ record: SourceRecordSchema, title: Text(500), features: SourceFeaturesSchema, passages: List(PassageSchema, 5000) })
+/** Null for a source that was stored without one. */
+const SourceTitleSchema = Text(500).nullable();
+export const SourceSchema = z.strictObject({ record: SourceRecordSchema, title: SourceTitleSchema, features: SourceFeaturesSchema, passages: List(PassageSchema, 5000) })
   .superRefine((source, ctx) => {
     if (!distinct(source.passages.map(item => item.id))) issue(ctx, ['passages'], 'Passage ids must be distinct');
   });
@@ -82,8 +89,8 @@ export const WeightSchema = z.union([z.literal(1), z.literal(2), z.literal(3)]);
 export type Weight = z.infer<typeof WeightSchema>;
 export const DrivesSchema = z.strictObject({
   from: EndpointSchema, to: EndpointSchema, direction: DriveDirectionSchema, weight: WeightSchema,
-  /** The supporting passage that says outright that one drives the other. Null when no single passage does. */
-  statedIn: CiteSchema.nullable(),
+  /** The supporting passage that says outright that one drives the other, or two neighbouring ones when each names one end. */
+  statedIn: z.array(CiteSchema).min(1).max(2).nullable(),
 });
 /** Written before the outcome is known, so nobody can later argue about what counted. The day it is due is `times.due`. */
 const OddsSchema = z.number().min(0).max(1);
@@ -94,20 +101,25 @@ export const ForecastSchema = z.strictObject({
   /** Our own estimate, and the model that made it. The two are scored apart. */
   ourOdds: z.strictObject({ value: OddsSchema, model: Text(200) }).nullable(),
 });
-/** Without `howCounted` a number may not be compared with another one, and no other claim may lean on it. */
-export const NumberSchema = z.strictObject({ value: z.number().finite(), unit: Text(100), of: Text(500), on: DaySchema, howCounted: Text(1000).nullable() });
+/** Without `howCounted` no other claim may lean on a number. */
+export const NumberSchema = z.strictObject({ value: z.number().finite(), unit: Text(100), of: Text(500), period: DaySpanSchema.nullable(), howCounted: Text(1000).nullable() });
+/** A number may be set beside another one only when both say how they were counted and for which days. */
+export const isComparable = (number: z.infer<typeof NumberSchema>): boolean => number.howCounted !== null && !!number.period?.from && !!number.period.to;
 /** "They think …". `saidIn` is the source where they said it, a chat included. */
 export const ViewSchema = z.strictObject({ saidBy: Text(300), saidIn: CiteSchema });
-/** `was_wrong`: the old one never held. `has_changed`: it held until the world moved on. */
-export const ReplacedWhySchema = z.enum(['was_wrong', 'has_changed']);
+/**
+ * `was_wrong`: the old one never held. `has_changed`: it held until the world moved on. `more_support`: it says the same with more behind it,
+ * so whatever leans on the old one need not be looked at again.
+ */
+export const ReplacedWhySchema = z.enum(['was_wrong', 'has_changed', 'more_support']);
 
 const claimBody = {
   text: Text(),
   kind: ClaimKindSchema,
   drives: DrivesSchema.optional(), forecast: ForecastSchema.optional(), number: NumberSchema.optional(), view: ViewSchema.optional(),
   times: z.strictObject({
-    /** `to` is null while it is still going on. */
-    happened: z.strictObject({ from: DaySchema, to: DaySchema.nullable() }).nullable(),
+    /** `to` is also null while it is still going on. */
+    happened: DaySpanSchema.nullable(),
     published: DaySchema.nullable(), learned: TimestampSchema, due: DaySchema.nullable(),
   }),
   supports: List(CiteSchema, 50), opposes: List(CiteSchema, 50),
@@ -129,18 +141,27 @@ function checkClaimBody(claim: ClaimBody, ctx: z.RefinementCtx): void {
   if (!distinct(claim.supports.map(citeKey))) issue(ctx, ['supports'], 'Supporting passages must be distinct');
   if (!distinct(claim.opposes.map(citeKey))) issue(ctx, ['opposes'], 'Opposing passages must be distinct');
   if (!distinct(claim.because.map(claimKey))) issue(ctx, ['because'], 'Claims leaned on must be distinct');
-  const happened = claim.times.happened;
-  if (happened?.to && happened.from > happened.to) issue(ctx, ['times', 'happened'], 'The first day cannot follow the last');
   const drives = claim.drives;
   if (!drives) return;
-  if (drives.from.page && drives.to.page ? drives.from.page.objectId === drives.to.page.objectId : drives.from.name === drives.to.name)
+  if (drives.from.pageRef && drives.to.pageRef ? drives.from.pageRef.objectId === drives.to.pageRef.objectId : drives.from.name === drives.to.name)
     issue(ctx, ['drives'], 'A thing cannot drive itself');
   const stated = drives.statedIn;
-  if (stated && !claim.supports.some(cite => citeKey(cite) === citeKey(stated))) issue(ctx, ['drives', 'statedIn'], 'The passage that states it must be one of the supports');
+  if (stated?.some(cite => !claim.supports.some(item => citeKey(item) === citeKey(cite)))) issue(ctx, ['drives', 'statedIn'], 'The passage that states it must be one of the supports');
+  const [first, second] = stated ?? [];
+  if (first && second && citeKey(second) !== citeKey({ ...first, passage: `p${Number(first.passage.slice(1)) + 1}` })) issue(ctx, ['drives', 'statedIn'], 'Two passages must follow each other in one source');
 }
 /** What a proposer writes. Frozen once published. */
 export const ClaimDraftSchema = z.strictObject(claimBody).superRefine(checkClaimBody);
 export type ClaimDraft = z.infer<typeof ClaimDraftSchema>;
+
+/** For the gate only: `more_support` is refused when anything a reader would act on differs, because it spares every claim above it another look. */
+export function saysTheSame(before: ClaimDraft, after: ClaimDraft): boolean {
+  const said = ({ text, kind, drives, forecast, number, view, times, scope }: ClaimDraft) => JSON.stringify([text, kind,
+    drives && [drives.from.name, drives.to.name, drives.direction, drives.weight],
+    forecast && [forecast.lookAt, forecast.where, forecast.countsAsTrue, forecast.countsAsFalse, forecast.saidBy, forecast.saidOdds],
+    number && [number.value, number.unit, number.of, number.period?.from, number.period?.to, number.howCounted], view?.saidBy, times.happened?.from, times.happened?.to, times.due, scope]);
+  return said(before) === said(after);
+}
 
 export const ConfidenceSchema = z.enum(['low', 'medium', 'high']);
 export const ClaimStateSchema = z.enum(['standing', 'contested', 'needs_review', 'replaced', 'withdrawn', 'came_true', 'came_false']);
@@ -154,14 +175,16 @@ export const driveIsBacked = (claim: Pick<ClaimDraft, 'drives'>, independent: nu
 export const ClaimSchema = z.strictObject({
   id: IdSchema, version: IdSchema, ...claimBody,
   /**
-   * Independent originals behind `supports`. One fingerprint, or one `heardFrom`, counts once; two names of one thing are one.
-   * A cited report counts through the originals it cites, never as itself. Sources that cannot be traced count as one together.
+   * Independent originals behind `supports`; for an explanation or a forecast, also behind every claim in `because`, all the way down.
+   * One fingerprint, or one `heardFrom`, counts once; two names of one thing are one. A cited report counts through the originals it
+   * cites, never as itself. Sources that cannot be traced count as one together.
    */
   independent: Int(1000),
   /** The search for the opposite: what was asked, which passages were read, and when. Without it nothing is `high`. */
   searchedAgainst: z.strictObject({ queries: z.array(Text(500)).min(1).max(50), passages: List(CiteSchema, 200), on: DaySchema }).nullable(),
   confidence: ConfidenceSchema.nullable(),
   state: ClaimStateSchema,
+  /** A forecast that came false, or a claim that was withdrawn, keeps its state when a new one follows it. */
   replacedBy: ClaimRefSchema.nullable(), replacedWhy: ReplacedWhySchema.nullable(),
   reviewedBy: ActorSchema.nullable(),
   /** Whoever decided that a forecast came true or false. Never the one who proposed it. */
@@ -172,8 +195,8 @@ export const ClaimSchema = z.strictObject({
   const judged = claim.state === 'came_true' || claim.state === 'came_false';
   if (judged && claim.kind !== 'forecast') issue(ctx, ['state'], 'Only a forecast comes true or false');
   if (judged && (!claim.judgedBy || claim.judgedBy.principalId === claim.proposedBy.principalId)) issue(ctx, ['judgedBy'], 'A forecast is judged by someone other than its proposer');
-  if ((claim.state === 'replaced') !== (claim.replacedBy !== null)) issue(ctx, ['replacedBy'], 'A replaced claim, and only that, names its replacement');
-  if ((claim.replacedBy !== null) !== (claim.replacedWhy !== null)) issue(ctx, ['replacedWhy'], 'A replaced claim says whether it was wrong or the world changed');
+  if (claim.state === 'replaced' && claim.replacedBy === null) issue(ctx, ['replacedBy'], 'A replaced claim names its replacement');
+  if ((claim.replacedBy !== null) !== (claim.replacedWhy !== null)) issue(ctx, ['replacedWhy'], 'A replacement comes with its reason, and only then');
 });
 export type Claim = z.infer<typeof ClaimSchema>;
 
@@ -181,7 +204,7 @@ export type Claim = z.infer<typeof ClaimSchema>;
 
 export const PageKindSchema = z.enum(['entity', 'concept', 'question', 'practice', 'report']);
 export type PageKind = z.infer<typeof PageKindSchema>;
-/** Stored v1 profile ids keep their values; this is how a v2 reader names them. */
+/** Stored v1 profile ids keep their values; this is how a v2 reader names them. Nothing new is written as `synthesis`. */
 export const PAGE_KIND_OF_V1_PROFILE: Readonly<Record<string, PageKind>> = Object.freeze({ entity: 'entity', concept: 'concept', question: 'question', method: 'practice', synthesis: 'report' });
 export const SentenceIdSchema = z.string().regex(/^s[1-9]\d{0,4}$/, 'Expected a sentence id such as s3');
 export const SentenceSchema = z.strictObject({ id: SentenceIdSchema, text: Text(), cites: List(CiteSchema, 20), claim: ClaimRefSchema.nullable() });
@@ -215,11 +238,11 @@ export const PageDraftSchema = z.strictObject(pageBody).superRefine((page, ctx) 
 });
 export type PageDraft = z.infer<typeof PageDraftSchema>;
 export const PageSchema = z.strictObject({
-  ref: PageRefSchema, ...pageBody,
+  pageRef: PageRefSchema, ...pageBody,
   /** Sentences whose claim moved on since this version was published. */
   needsReview: List(SentenceIdSchema, 1000),
-  /** A page published before v2: one body with page-level citations and no sentences. */
-  legacy: z.strictObject({ body: z.string().max(100_000), citations: List(KnowledgeCitationSchema, 100) }).nullable(),
+  /** A page published before v2: one body with page-level citations and no sentences. Its open points are in `unknowns`. */
+  legacy: KnowledgeDocumentSchema.pick({ body: true, conditions: true, counterexamples: true }).extend({ citations: List(KnowledgeCitationSchema, 100) }).nullable(),
   status: KnowledgeStatusSchema, publishedAt: TimestampSchema.nullable(), asOf: TimestampSchema.nullable(),
 }).superRefine((page, ctx) => {
   checkPageBody(page, ctx);
@@ -235,7 +258,7 @@ export const LaneSchema = z.enum(['fix', 'person', 'self']);
 export const LeaseSchema = z.strictObject({ id: IdSchema, takenBy: Text(200), expiresAt: TimestampSchema });
 export type Lease = z.infer<typeof LeaseSchema>;
 export const QuestionSchema = z.strictObject({
-  id: IdSchema, text: Text(), parent: IdSchema.nullable(), page: PageRefSchema.nullable(),
+  id: IdSchema, text: Text(), parent: IdSchema.nullable(), pageRef: PageRefSchema.nullable(),
   /** The things this question is about; the driver map hangs an unanswered question next to the first one it shows. */
   about: List(EndpointSchema, 10),
   from: QuestionOriginSchema, lane: LaneSchema,
@@ -249,8 +272,8 @@ export const QuestionSchema = z.strictObject({
   why: Text(1000), proposedBy: ActorSchema, reviewedBy: ActorSchema.nullable(), lease: LeaseSchema.nullable(), createdAt: TimestampSchema,
 }).superRefine((question, ctx) => {
   if ((question.state === 'taken') !== (question.lease !== null)) issue(ctx, ['lease'], 'A taken question, and only that, holds a lease');
-  if ((question.lane === 'person') !== (question.from === 'person' || question.from === 'chat'))
-    issue(ctx, ['lane'], 'The person lane is for questions a person asked, and only those');
+  // Not the other way round: a person who points out a mistake goes into the fix lane.
+  if (question.lane === 'person' && question.from !== 'person' && question.from !== 'chat') issue(ctx, ['lane'], 'The person lane takes only what a person asked');
 });
 export type Question = z.infer<typeof QuestionSchema>;
 /** The less sure the claim a question is about, the sooner it is worth asking. No claim at all counts as least sure. */
@@ -307,6 +330,7 @@ export const MapEdgeSchema = z.strictObject({ claim: ClaimRefSchema, from: NodeI
 export type MapEdge = z.infer<typeof MapEdgeSchema>;
 export const MAP_MAX_NODES = 14;
 export const MAP_MAX_LOOPS = 3;
+export const MAP_MAX_MOMENTS = 1000;
 /** Computed on request and never stored. */
 export const DriverMapSchema = z.strictObject({
   question: z.strictObject({ id: IdSchema, text: Text() }), asOf: TimestampSchema, round: Int(1_000_000),
@@ -314,6 +338,10 @@ export const DriverMapSchema = z.strictObject({
   loops: List(z.array(NodeIdSchema).min(2).max(MAP_MAX_NODES), MAP_MAX_LOOPS),
   /** How many more drivers and open questions did not fit. */
   hidden: Int(100_000),
+  /** How many claims that lead to the topic are left out because they are being looked at again. Not part of `hidden`. */
+  underReview: Int(100_000),
+  /** The latest moments at which the map came to look different, oldest first. Ask for the map `asOf` one of them to go back. */
+  goBackTo: List(z.strictObject({ asOf: TimestampSchema, round: Int(1_000_000) }), MAP_MAX_MOMENTS),
 }).superRefine((map, ctx) => {
   const ids = new Set(map.nodes.map(node => node.id));
   if (ids.size !== map.nodes.length) issue(ctx, ['nodes'], 'Node ids must be distinct');
@@ -325,7 +353,7 @@ export type DriverMap = z.infer<typeof DriverMapSchema>;
 export const RoundStepSchema = z.enum(['split', 'find', 'ingest', 'judge', 'write', 'next']);
 export const RoundChangeSchema = z.strictObject({
   kind: z.enum(['claim_added', 'claim_changed', 'claim_needs_review', 'claim_withdrawn', 'page_published', 'question_added', 'question_answered']),
-  text: Text(), why: Text(1000), claim: ClaimRefSchema.nullable(), page: PageRefSchema.nullable(), questionId: IdSchema.nullable(),
+  text: Text(), why: Text(1000), claim: ClaimRefSchema.nullable(), pageRef: PageRefSchema.nullable(), questionId: IdSchema.nullable(),
 });
 export const RoundSchema = z.strictObject({
   round: z.int().min(1).max(1_000_000), startedAt: TimestampSchema, endedAt: TimestampSchema.nullable(),
@@ -335,7 +363,7 @@ export const RoundSchema = z.strictObject({
 }).superRefine((round, ctx) => { if ((round.endedAt === null) !== (round.step !== null)) issue(ctx, ['step'], 'A running round, and only that, has a step'); });
 export type Round = z.infer<typeof RoundSchema>;
 
-// ---------------------------------------------------------------- the five ports, plus five reads
+// ---------------------------------------------------------------- the five ports, plus eight reads
 
 const Purpose = Text(100);
 export const QuestionDraftSchema = z.strictObject({ text: Text(), parent: IdSchema.nullable(), about: List(EndpointSchema, 10), from: z.enum(['person', 'chat', 'unknown']), why: Text(1000) });
@@ -372,11 +400,17 @@ export const PutBackRequestSchema = z.discriminatedUnion('what', [
   if (request.leaseId !== null && request.questionId === null) issue(ctx, ['questionId'], 'A lease belongs to a question');
 });
 export type PutBackRequest = z.infer<typeof PutBackRequestSchema>;
+/** What the gate said about a report from outside. */
+const gateOutcome = { draftId: IdSchema, gate: z.enum(['waiting', 'published', 'rejected']), pageRef: PageRefSchema.nullable(), reason: Text(5000).nullable() };
+function checkGateOutcome(outcome: z.infer<z.ZodObject<typeof gateOutcome>>, ctx: z.RefinementCtx): void {
+  if ((outcome.gate === 'published') !== (outcome.pageRef !== null)) issue(ctx, ['pageRef'], 'A published report, and only that, has a page');
+  if (outcome.gate === 'rejected' && outcome.reason === null) issue(ctx, ['reason'], 'A refusal says why');
+}
 const queued = { sourceRef: SourceRefSchema, job: z.strictObject({ id: IdSchema, state: z.enum(['queued', 'running', 'done', 'failed']) }).nullable() };
 export const PutBackResultSchema = z.discriminatedUnion('what', [
   z.strictObject({ what: z.literal('source'), ...queued }),
   z.strictObject({ what: z.literal('withdraw'), ...queued }),
-  z.strictObject({ what: z.literal('report'), draftId: IdSchema, gate: z.enum(['waiting', 'published', 'rejected']), page: PageRefSchema.nullable(), reason: Text(5000).nullable() }),
+  z.strictObject({ what: z.literal('report'), ...gateOutcome }).superRefine(checkGateOutcome),
 ]);
 export type PutBackResult = z.infer<typeof PutBackResultSchema>;
 
@@ -385,12 +419,29 @@ export const PutQuestionResultSchema = z.strictObject({ question: QuestionSchema
 export const TakeQuestionRequestSchema = z.strictObject({ taker: Text(200), can: z.array(z.enum(['find_sources', 'write_report', 'try_it'])).min(1).max(3), leaseSeconds: z.int().min(60).max(86_400) });
 export const AssignmentSchema = z.strictObject({
   question: QuestionSchema, lease: LeaseSchema,
-  known: List(z.strictObject({ text: Text(), claim: ClaimRefSchema.nullable(), page: PageRefSchema.nullable() }), 50),
+  known: List(z.strictObject({ text: Text(), claim: ClaimRefSchema.nullable(), pageRef: PageRefSchema.nullable() }), 50),
   missing: List(Text(1000), 50), lookFor: List(Text(1000), 50),
 });
 export type Assignment = z.infer<typeof AssignmentSchema>;
 /** Null when nothing is waiting that this taker can do. */
 export const TakeQuestionResultSchema = z.strictObject({ assignment: AssignmentSchema.nullable() });
+
+/** `passages` leaves the others out of the answer; without it all of them come. */
+export const ReadSourceRequestSchema = z.strictObject({ sourceRef: SourceRefSchema, passages: z.array(PassageIdSchema).min(1).max(200).optional(), purpose: Purpose });
+/** Best first within each list. The two lists are not ranked against each other. */
+export const SearchRequestSchema = z.strictObject({ text: Text(), limit: z.int().min(1).max(100), purpose: Purpose });
+export const SearchResultSchema = z.strictObject({
+  passages: List(z.strictObject({ cite: CiteSchema, title: SourceTitleSchema, text: PassageSchema.shape.text }), 100),
+  sentences: List(z.strictObject({ pageRef: PageRefSchema, title: Text(500), sentence: SentenceSchema }), 100),
+});
+export type SearchResult = z.infer<typeof SearchResultSchema>;
+export const ReadDraftRequestSchema = z.strictObject({ draftId: IdSchema, purpose: Purpose });
+export const ReadDraftResultSchema = z.strictObject({
+  ...gateOutcome,
+  /** The sentences the library could not check against its own passages, each with what was wrong. */
+  refused: List(z.strictObject({ sentence: SentenceIdSchema, why: Text(1000) }), 1000),
+}).superRefine(checkGateOutcome);
+export type ReadDraftResult = z.infer<typeof ReadDraftResultSchema>;
 
 export const MapRequestSchema = z.strictObject({ questionId: IdSchema, asOf: TimestampSchema.optional() });
 export const RoundsRequestSchema = z.strictObject({ questionId: IdSchema, limit: z.int().min(1).max(100) });
@@ -418,6 +469,9 @@ export const V2_PORTS = Object.freeze({
   putBack: { tool: 'put_back', path: '/put-back', request: PutBackRequestSchema, result: PutBackResultSchema },
   putQuestion: { tool: 'put_question', path: '/put-question', request: QuestionDraftSchema, result: PutQuestionResultSchema },
   takeQuestion: { tool: 'take_question', path: '/take-question', request: TakeQuestionRequestSchema, result: TakeQuestionResultSchema },
+  readSource: { tool: 'read_source', path: '/read-source', request: ReadSourceRequestSchema, result: SourceSchema },
+  search: { tool: 'search', path: '/search', request: SearchRequestSchema, result: SearchResultSchema },
+  readDraft: { tool: 'read_draft', path: '/read-draft', request: ReadDraftRequestSchema, result: ReadDraftResultSchema },
   map: { tool: 'map', path: '/map', request: MapRequestSchema, result: DriverMapSchema },
   rounds: { tool: 'rounds', path: '/rounds', request: RoundsRequestSchema, result: RoundsResultSchema },
   claims: { tool: 'claims', path: '/claims', request: ListRequestSchema, result: ClaimsResultSchema },

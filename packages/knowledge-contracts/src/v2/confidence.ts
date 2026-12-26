@@ -14,14 +14,20 @@ export interface Backing {
   rivalsAgree: boolean;
   expired: boolean;
   searchedAgainst: boolean;
+  /** For an explanation: the confidence of each claim in `because`, null for a forecast or a view. Empty for every other kind. */
+  leansOn: readonly (Confidence | null)[];
 }
 const LEVELS: readonly Confidence[] = ['low', 'medium', 'high'];
 
-/** The table first, then at most one step down for weighty opposition and one step up from low when rivals agree. */
+/**
+ * The table first, then at most one step down for weighty opposition and one step up from low when rivals agree.
+ * An explanation is never surer than the weakest claim it leans on, and a claim that carries no confidence counts as low.
+ */
 export function confidenceOf(backing: Backing, rules: Rules['confidence']): Confidence {
   const { medium, high } = rules;
   const base = backing.traced >= high.minIndependent && backing.firstHand >= high.minFirstHand && !backing.expired && backing.searchedAgainst ? 2
     : backing.traced >= medium.minIndependent || backing.firstHand >= medium.orFirstHand ? 1 : 0;
   const step = (backing.opposition === 'weighty' ? -1 : 0) + (backing.rivalsAgree && base === 0 ? 1 : 0);
-  return LEVELS[Math.max(0, base + step)]!;
+  const weakest = Math.min(...backing.leansOn.map(level => LEVELS.indexOf(level ?? 'low')), LEVELS.length - 1);
+  return LEVELS[Math.min(weakest, Math.max(0, base + step))]!;
 }

@@ -1,20 +1,20 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ClaimSchema, DriverMapSchema, MAP_MAX_NODES, PageSchema, buildDriverMap, driveIsBacked, type Claim, type DriverMapInput, type Endpoint, type Question } from '../src/v2/index.js';
+import { ClaimSchema, DriverMapSchema, MAP_MAX_NODES, PageSchema, buildDriverMap, driveIsBacked, momentsOfChange, type Claim, type DriverMapInput, type Endpoint, type Question } from '../src/v2/index.js';
 import { DEMO_SCOPE, createDemo } from '../src/v2/demo.js';
 
 const demo = createDemo();
 const uuid = (group: number, index: number) => `${String(group).padStart(8, '0')}-0000-4000-9000-${String(index).padStart(12, '0')}`;
 const template = demo.claims.find(claim => claim.kind === 'drives')!;
-const named = (name: string): Endpoint => ({ name, page: null });
-const paged = (name: string, page: number): Endpoint => ({ name, page: { ...DEMO_SCOPE, domain: 'knowledge', objectId: uuid(1, page), versionId: uuid(2, page), contentDigest: null } });
+const named = (name: string): Endpoint => ({ name, pageRef: null });
+const paged = (name: string, page: number): Endpoint => ({ name, pageRef: { ...DEMO_SCOPE, domain: 'knowledge', objectId: uuid(1, page), versionId: uuid(2, page), contentDigest: null } });
 let serial = 0;
 function drive(from: Endpoint, to: Endpoint, change: Partial<Claim> = {}, direction: 'pushes' | 'holds_back' | 'moves_together' | 'comes_before' = 'pushes', weight: 1 | 2 | 3 = 2): Claim {
   serial++;
-  return { ...template, id: uuid(3, serial), version: uuid(4, serial), replaces: null, drives: { from, to, direction, weight, statedIn: template.supports[0]! }, ...change };
+  return { ...template, id: uuid(3, serial), version: uuid(4, serial), replaces: null, drives: { from, to, direction, weight, statedIn: [template.supports[0]!] }, ...change };
 }
-const topic: Question = { ...demo.question, page: null, about: [named('topic')] };
-const build = (claims: Claim[], change: Partial<DriverMapInput> = {}) => buildDriverMap({ question: topic, claims, questions: [], asOf: demo.now, round: 1, staleBasis: 'hide', ...change });
+const topic: Question = { ...demo.question, pageRef: null, about: [named('topic')] };
+const build = (claims: Claim[], change: Partial<DriverMapInput> = {}) => buildDriverMap({ question: topic, claims, questions: [], asOf: demo.now, round: 1, goBackTo: [], staleBasis: 'hide', ...change });
 const names = (map: ReturnType<typeof build>) => new Map(map.nodes.map(node => [node.id, node.name]));
 /** Small seeded shuffle, so a failure can be repeated. */
 function shuffled<T>(items: readonly T[], seed: number): T[] {
@@ -26,21 +26,21 @@ function shuffled<T>(items: readonly T[], seed: number): T[] {
 test('the synthetic home map has the layers, lines, loop and changes it was designed with', () => {
   const { map } = demo, name = names(map);
   const layer = (at: number) => map.nodes.filter(node => node.layer === at).map(node => node.name).sort();
-  assert.deepEqual(layer(0), ['AI 产业往哪走']);
-  assert.deepEqual(layer(1), ['两国竞争', '模型技术', '用的人', '算力'].sort());
-  assert.deepEqual(layer(2), ['HBM', '中国对美国的经营', '出口管制', '开源', '投的钱', '电'].sort());
-  assert.deepEqual(layer(3), ['一位芯片公司老板最近的动向', '是什么在决定明年投多少钱？'].sort());
-  assert.equal(map.edges.length, 14); assert.equal(map.hidden, 0);
-  assert.deepEqual(map.loops.map(loop => loop.map(id => name.get(id))), [['算力', '模型技术', '用的人', '投的钱']]);
-  assert.deepEqual(map.edges.filter(edge => edge.changed).map(edge => name.get(edge.from)).sort(), ['HBM', '电'].sort());
-  assert.deepEqual(map.edges.filter(edge => !edge.solid).map(edge => name.get(edge.from)), ['一位芯片公司老板最近的动向']);
+  assert.deepEqual(layer(0), ['城市屋顶菜园往哪走']);
+  assert.deepEqual(layer(1), ['漏水的抱怨', '种法', '种菜的人', '能种的楼顶'].sort());
+  assert.deepEqual(layer(2), ['轻土', '老楼顶开园', '承重规定', '免费的种植课', '开园的钱', '浇水'].sort());
+  assert.deepEqual(layer(3), ['一位水管队队长最近的行程', '明年开园的钱，由什么定？'].sort());
+  assert.deepEqual([map.nodes.length, map.edges.length, map.hidden, map.underReview], [13, 14, 0, 0]);
+  assert.deepEqual(map.loops.map(loop => loop.map(id => name.get(id))), [['能种的楼顶', '种法', '种菜的人', '开园的钱']]);
+  assert.deepEqual(map.edges.filter(edge => edge.changed).map(edge => name.get(edge.from)).sort(), ['轻土', '浇水'].sort());
+  assert.deepEqual(map.edges.filter(edge => !edge.solid).map(edge => name.get(edge.from)), ['一位水管队队长最近的行程']);
   const gap = map.nodes.find(node => node.kind === 'unknown')!;
-  assert.equal(name.get(gap.near!), '投的钱');
+  assert.equal(name.get(gap.near!), '开园的钱');
   assert.equal(map.edges.some(edge => edge.from === gap.id || edge.to === gap.id), false, 'no line without a passage behind it');
 });
 
 test('the same claims give the same map, byte for byte, in any order', () => {
-  const input = { question: demo.question, asOf: demo.now, round: 2, staleBasis: 'hide' as const };
+  const input = { question: demo.question, asOf: demo.now, round: 2, goBackTo: [], staleBasis: 'hide' as const };
   const before = { claims: demo.claimsBefore, questions: demo.questions };
   const expected = JSON.stringify(buildDriverMap({ ...input, claims: demo.claims, questions: demo.questions, previous: before }));
   for (let seed = 1; seed <= 50; seed++) assert.equal(JSON.stringify(buildDriverMap({ ...input, claims: shuffled(demo.claims, seed), questions: shuffled(demo.questions, seed),
@@ -86,6 +86,38 @@ test('a claim that needs another look is hidden by default and only dashed when 
   assert.equal(marked.edges.length, 1); assert.equal(marked.edges[0]!.solid, false);
 });
 
+test('claims under review are counted apart, and only those that would lead to the topic', () => {
+  const again = { state: 'needs_review' } as const, a = drive(named('a'), named('topic'));
+  const claims = [a, drive(named('b'), named('a'), again), drive(named('c'), named('b'), again), drive(named('a'), named('d'), again, 'moves_together'), drive(named('x'), named('y'), again), drive(named('topic'), named('effect'), again)];
+  const map = build(claims);
+  assert.deepEqual([map.nodes.length, map.hidden, map.underReview], [2, 0, 3]);
+  assert.equal(build(claims, { staleBasis: 'mark' }).underReview, 0, 'they are drawn');
+  assert.equal(build([a]).underReview, 0);
+  const paired = build([drive(named('power'), named('topic')), drive(paged('Power', 1), named('topic')), drive(paged('power', 2), named('a'), again)]);
+  assert.equal(paired.nodes.length, 2, 'a page only they mention does not split a thing in two');
+});
+
+test('the round before marks what is new and never changes what is drawn', () => {
+  const claims = [drive(paged('Power', 1), named('topic')), drive(named('power'), named('topic')), drive(named('soil'), named('topic'))];
+  const now = build(claims), withPast = (past: Claim[]) => build(claims, { previous: { claims: past, questions: [] } });
+  const past = withPast([drive(paged('power', 2), named('topic')), drive(paged('Soil', 3), named('topic'))]);
+  const plain = (map: typeof now) => ({ ...map, nodes: map.nodes.map(node => ({ ...node, changed: false })), edges: map.edges.map(edge => ({ ...edge, changed: false })) });
+  assert.equal(now.nodes.length, 3); assert.deepEqual(plain(past), plain(now));
+  const isNew = (map: typeof now) => map.nodes.filter(node => node.changed).map(node => node.name);
+  assert.deepEqual(isNew(past), ['Power'], 'another page of that name is another thing; losing its page makes nothing new');
+  assert.deepEqual(isNew(withPast([drive(named('power'), named('topic')), drive(named('soil'), named('topic'))])), [], 'nor does gaining one');
+});
+
+test('one can go back to the moments at which the map looked different, and to no other', () => {
+  assert.deepEqual(demo.map.goBackTo.map(moment => moment.round), [1, 2]); assert.deepEqual(demo.mapBefore.goBackTo.map(moment => moment.round), [1]);
+  const a = drive(named('a'), named('topic')), b = drive(named('b'), named('topic'));
+  const at = (round: number, claims: Claim[], past: Claim[]) => build(claims, { round, asOf: `2026-11-0${round}T00:00:00Z`, previous: { claims: past, questions: [] } });
+  const maps = [at(1, [a], []), at(2, [a], [a]), at(3, [a, b], [a]), at(4, [b, a], [a, b]), at(5, [{ ...a, confidence: 'low' }, b], [a, b]), at(6, [{ ...a, state: 'needs_review' }, b], [a, b])];
+  assert.deepEqual(momentsOfChange(maps), [1, 3, 5, 6].map(round => ({ asOf: `2026-11-0${round}T00:00:00Z`, round })));
+  const many = momentsOfChange(Array.from({ length: 1001 }, (_, round) => ({ ...maps[round % 2 ? 0 : 2]!, round })));
+  assert.deepEqual([many.length, many[0]!.round, build([a], { goBackTo: many }).goBackTo.length], [1000, 1, 1000], 'the latest thousand'); assert.deepEqual(momentsOfChange([]), []);
+});
+
 test('loops are pushes only, shortest first, at most three, and a long ring ends', () => {
   const ring = (ids: string[], direction: 'pushes' | 'holds_back' | 'comes_before' = 'pushes') => ids.map((id, index) => drive(named(id), named(ids[(index + 1) % ids.length]!), {}, direction));
   const into = drive(named('a'), named('topic'));
@@ -129,6 +161,6 @@ test('a claim that drops from two sources to one after publishing still reads, a
   ClaimSchema.parse(dropped);
   PageSchema.parse({ ...page, needsReview: [sentence.id] });
   const claims = demo.claims.map(claim => claim.id === dropped.id ? dropped : claim);
-  const lines = (staleBasis: 'hide' | 'mark') => DriverMapSchema.parse(buildDriverMap({ question: demo.question, claims, questions: demo.questions, asOf: demo.now, round: 2, staleBasis })).edges.filter(edge => edge.claim.id === dropped.id).map(edge => edge.solid);
+  const lines = (staleBasis: 'hide' | 'mark') => DriverMapSchema.parse(buildDriverMap({ question: demo.question, claims, questions: demo.questions, asOf: demo.now, round: 2, goBackTo: [], staleBasis })).edges.filter(edge => edge.claim.id === dropped.id).map(edge => edge.solid);
   assert.deepEqual([lines('hide'), lines('mark')], [[], [false]]);
 });

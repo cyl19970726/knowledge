@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CONTRACT_VERSION } from '../src/index.js';
-import { AnswerSchema, CONTRACT_VERSION_V2, ClaimDraftSchema, ClaimSchema, DEFAULT_RULES, DriverMapSchema, EnvelopeV2Schema, PageDraftSchema, PageSchema, PutBackRequestSchema, QuestionSchema, RoundSchema, RulesSchema, SourceSchema, StateChangeSchema, V2_PORTS, confidenceOf, driveIsBacked, uncertaintyOf, type Backing, type Claim, type PageDraft } from '../src/v2/index.js';
+import { AnswerSchema, CONTRACT_VERSION_V2, ClaimDraftSchema, ClaimSchema, DEFAULT_RULES, DriverMapSchema, EnvelopeV2Schema, PageDraftSchema, PageSchema, PutBackRequestSchema, QuestionSchema, RoundSchema, PutBackResultSchema, ReadDraftResultSchema, ReadSourceRequestSchema, RulesSchema, SearchResultSchema, SourceSchema, StateChangeSchema, V2_PORTS, confidenceOf, driveIsBacked, isComparable, saysTheSame, uncertaintyOf, type Backing, type Claim, type PageDraft } from '../src/v2/index.js';
 import { SYNTHETIC_NOTICE, createDemo } from '../src/v2/demo.js';
 
 const demo = createDemo();
@@ -41,20 +41,24 @@ test('the demo counts independent sources and confidence the way its own rules s
   const byVersion = new Map(demo.sources.map(source => [source.record.ref.versionId, source]));
   const claims = new Map([...demo.claims, ...demo.claimsBefore].map(item => [item.version, item]));
   const behind = (item: Claim): Claim['supports'] => item.supports.concat(item.because.flatMap(ref => behind(claims.get(ref.version)!)));
-  for (const item of [...demo.claims, ...demo.claimsBefore].filter(entry => entry.confidence !== null)) {
-    const traced = new Set<string>(), firstHand = new Set<string>(), named = new Set<string>();
-    for (const cite of behind(item)) {
+  const isReasoned = (item: Claim) => item.kind === 'explanation' || item.kind === 'forecast';
+  for (const item of [...demo.claims, ...demo.claimsBefore].filter(entry => entry.kind !== 'view')) {
+    const traced = new Set<string>(), firstHand = new Set<string>(); let untraced = 0;
+    for (const cite of isReasoned(item) ? behind(item) : item.supports) {
       const source = byVersion.get(cite.sourceRef.versionId)!, heardFrom = source.passages.find(passage => passage.id === cite.passage)!.heardFrom;
-      if (heardFrom) named.add(JSON.stringify(heardFrom)); else traced.add(source.features.fingerprint);
-      if (!heardFrom && source.features.kind === 'original_document') firstHand.add(source.features.fingerprint);
+      if (!heardFrom) { untraced = 1; continue; }
+      const speaker = JSON.stringify(heardFrom);
+      traced.add(speaker);
+      if (source.features.kind === 'original_document' && speaker === JSON.stringify({ name: source.features.publisher })) firstHand.add(speaker);
     }
-    assert.equal(item.independent, traced.size + Math.min(1, named.size), item.text);
-    assert.equal(item.confidence, confidenceOf({ traced: traced.size, firstHand: firstHand.size, opposition: item.opposes.length ? 'noted' : 'none', rivalsAgree: false, expired: false, searchedAgainst: item.searchedAgainst !== null }, demo.rules.confidence), item.text);
+    assert.equal(item.independent, traced.size + untraced, item.text);
+    const leansOn = item.kind === 'explanation' ? item.because.map(ref => claims.get(ref.version)!.confidence) : [];
+    if (item.confidence !== null) assert.equal(item.confidence, confidenceOf({ leansOn, traced: traced.size, firstHand: firstHand.size, opposition: item.opposes.length ? 'noted' : 'none', rivalsAgree: false, expired: false, searchedAgainst: item.searchedAgainst !== null }, demo.rules.confidence), item.text);
   }
 });
 
 test('confidence follows the table, one step at a time', () => {
-  const best: Backing = { traced: 2, firstHand: 1, opposition: 'none', rivalsAgree: false, expired: false, searchedAgainst: true };
+  const best: Backing = { traced: 2, firstHand: 1, opposition: 'none', rivalsAgree: false, expired: false, searchedAgainst: true, leansOn: [] };
   const of = (change: Partial<Backing>) => confidenceOf({ ...best, ...change }, DEFAULT_RULES.confidence);
   assert.equal(of({}), 'high');
   assert.equal(of({ searchedAgainst: false }), 'medium', 'nothing is high before someone looked for the opposite');
@@ -67,6 +71,10 @@ test('confidence follows the table, one step at a time', () => {
   assert.equal(of({ traced: 0, firstHand: 0, opposition: 'weighty' }), 'low');
   assert.equal(of({ traced: 1, firstHand: 0, rivalsAgree: true }), 'medium');
   assert.equal(of({ searchedAgainst: false, rivalsAgree: true }), 'medium', 'rivals agreeing lifts low only');
+  assert.equal(of({ leansOn: ['high', 'medium'] }), 'medium', 'an explanation is no surer than the weakest claim under it');
+  assert.equal(of({ leansOn: ['high', 'low'] }), 'low'); assert.equal(of({ leansOn: ['high', null] }), 'low', 'a forecast or a view under it counts as low');
+  assert.equal(of({ traced: 1, firstHand: 0, rivalsAgree: true, leansOn: ['low'] }), 'low', 'rivals agreeing does not lift it past that');
+  assert.equal(of({ traced: 0, firstHand: 0, leansOn: ['high'] }), 'low', 'and strong claims under it do not lift it');
   assert.deepEqual([uncertaintyOf('high'), uncertaintyOf('medium'), uncertaintyOf('low'), uncertaintyOf(null)], [1, 2, 3, 3]);
 });
 
@@ -90,16 +98,46 @@ test('the gate needs a passage that says so or two sources for a direction; a pu
   for (const direction of ['moves_together', 'comes_before'] as const) assert.equal(driveIsBacked(plain(direction), 1), true);
   assert.equal(driveIsBacked(base, 1), true);
   assert.equal(ok(ClaimSchema, { ...base, drives: unstated, independent: 0, confidence: 'low', state: 'needs_review' }), true);
-  assert.equal(ok(ClaimSchema, { ...base, drives: { ...base.drives!, statedIn: { ...base.supports[0]!, passage: 'p99' } } }), false);
+  const [from] = base.supports, at = (...passages: string[]) => passages.map(passage => ({ ...from!, passage })), other = demo.claims.find(item => item.supports[0]!.sourceRef.objectId !== from!.sourceRef.objectId)!.supports[0]!;
+  const stated = (statedIn: Claim['supports']) => ok(ClaimSchema, { ...base, supports: [...at('p1', 'p2', 'p3'), other], drives: { ...base.drives!, statedIn } });
+  assert.deepEqual([stated(at('p2')), stated(at('p2', 'p3'))], [true, true], 'one passage, or two that follow each other');
+  assert.deepEqual([stated(at('p9')), stated(at('p1', 'p3')), stated(at('p2', 'p2')), stated([...at('p1'), { ...other, passage: 'p2' }]), stated(at('p1', 'p2', 'p3')), stated([])], [false, false, false, false, false, false]);
   assert.equal(ok(ClaimSchema, { ...base, drives: { ...base.drives!, to: base.drives!.from } }), false);
 });
 
-test('a replaced claim says why, and something still going on has no last day', () => {
+test('a replaced claim names what replaced it; any other claim may have a successor and keep its state', () => {
   const base = claim('drives'), other = { id: base.id, version: demo.question.id };
   assert.equal(ok(ClaimSchema, { ...base, state: 'replaced', replacedBy: other, replacedWhy: 'was_wrong' }), true);
   assert.equal(ok(ClaimSchema, { ...base, state: 'replaced', replacedBy: other }), false);
-  assert.equal(ok(ClaimSchema, { ...base, times: { ...base.times, happened: { from: '2026-11-02', to: null } } }), true);
-  assert.equal(ok(ClaimSchema, { ...base, times: { ...base.times, happened: { from: '2026-11-02', to: '2026-11-01' } } }), false);
+  assert.equal(ok(ClaimSchema, { ...base, state: 'replaced' }), false);
+  assert.equal(ok(ClaimSchema, { ...base, replacedWhy: 'was_wrong' }), false);
+  const next = { replacedBy: other, replacedWhy: 'has_changed' }, forecast = claim('forecast');
+  assert.equal(ok(ClaimSchema, { ...base, ...next, state: 'withdrawn' }), true);
+  assert.equal(ok(ClaimSchema, { ...forecast, ...next, state: 'came_false', judgedBy: forecast.reviewedBy }), true);
+  assert.equal(ok(V2_PORTS.claims.result, { claims: [base, { ...forecast, ...next, state: 'came_false', judgedBy: forecast.reviewedBy }], nextCursor: null }), true, 'and the whole list still opens');
+});
+
+test('more support means the same words: nothing a reader would act on may differ', () => {
+  const pairs = demo.claims.filter(item => item.replaces).map(item => [demo.claimsBefore.find(old => old.version === item.replaces!.claim.version)!, item] as const);
+  assert.equal(pairs.length, 2);
+  for (const [before, after] of pairs) assert.deepEqual([after.replaces!.why, saysTheSame(before, after), after.supports.length > before.supports.length], ['more_support', true, true]);
+  const [before, after] = pairs[0]!;
+  for (const change of [{ text: 'x' }, { scope: 'x' }, { times: { ...after.times, due: '2027-01-01' } }, ...[{ weight: 1 as const }, { direction: 'pushes' as const }, { to: before.drives!.from }].map(drives => ({ drives: { ...after.drives!, ...drives } }))])
+    assert.equal(saysTheSame(before, { ...after, ...change }), false, JSON.stringify(change));
+  const number = claim('number'), forecast = claim('forecast'), view = claim('view');
+  for (const change of [{ value: 11 }, { period: { from: '2026-07-01', to: '2026-09-29' } }]) assert.equal(saysTheSame(number, { ...number, number: { ...number.number!, ...change } }), false);
+  assert.equal(saysTheSame(forecast, { ...forecast, forecast: { ...forecast.forecast!, countsAsTrue: 'x' } }), false);
+  assert.equal(saysTheSame(view, { ...view, view: { ...view.view!, saidBy: 'x' } }), false);
+});
+
+test('a day nobody knows is left empty, and is never compared', () => {
+  const base = claim('drives'), happened = (from: string | null, to: string | null) => ok(ClaimSchema, { ...base, times: { ...base.times, happened: { from, to } } });
+  assert.deepEqual([happened('2026-11-02', null), happened(null, '2026-11-02'), happened('2026-11-01', '2026-11-02')], [true, true, true]);
+  assert.deepEqual([happened('2026-11-02', '2026-11-01'), happened(null, null)], [false, false]);
+  const number = claim('number'), counted = { ...number.number!, howCounted: 'by weight' };
+  for (const period of [null, { from: null, to: '2026-09-30' }, { from: '2026-07-01', to: null }]) assert.deepEqual([ok(ClaimSchema, { ...number, number: { ...counted, period } }), isComparable({ ...counted, period })], [true, false]);
+  assert.equal(ok(ClaimSchema, { ...number, number: { ...counted, period: { from: null, to: null } } }), false);
+  assert.deepEqual([isComparable(counted), isComparable(number.number!)], [true, false]);
 });
 
 test('a forecast says up front how it will be judged, when, and what it leans on', () => {
@@ -130,16 +168,17 @@ test('a page sentence with neither a passage nor a claim does not pass', () => {
 });
 
 test('a page published before v2 still reads', () => {
-  const page = demo.pages[0]!;
-  assert.equal(ok(PageSchema, { ...page, now: [], sentences: [], legacy: { body: 'old body', citations: [] } }), true);
+  const page = demo.pages[0]!, legacy = { body: 'old body', citations: [], conditions: ['only in summer'], counterexamples: ['one roof'] };
+  assert.equal(ok(PageSchema, { ...page, now: [], sentences: [], legacy }), true);
+  assert.equal(ok(PageSchema, { ...page, now: [], sentences: [], legacy: { body: 'old body', citations: [] } }), false, 'what the old page said about its limits comes along');
   assert.equal(ok(PageSchema, { ...page, now: [], sentences: [] }), false);
-  assert.equal(ok(PageSchema, { ...page, legacy: { body: 'old body', citations: [] } }), false);
+  assert.equal(ok(PageSchema, { ...page, legacy }), false);
 });
 
-test('a question a person asked keeps its lane, and nothing else can take it', () => {
+test('the person lane takes only what a person asked, and a person may also point out a mistake', () => {
   const [asked, grown] = demo.questions;
   assert.equal(ok(QuestionSchema, { ...grown, lane: 'person' }), false);
-  assert.equal(ok(QuestionSchema, { ...asked, lane: 'self' }), false);
+  assert.equal(ok(QuestionSchema, { ...asked, lane: 'fix' }), true);
   assert.equal(ok(QuestionSchema, { ...grown, state: 'taken' }), false, 'taken needs a lease');
 });
 
@@ -155,8 +194,33 @@ test('only a report comes back as a page, a source can be taken back out, and a 
   assert.equal(ok(AnswerSchema, { ...answer, state: 'partial' }), false);
 });
 
+test('a source, a search and a draft can be read back', () => {
+  const source = demo.sources[0]!, cite = demo.claims[0]!.supports[0]!, page = demo.pages[0]!;
+  assert.equal(ok(ReadSourceRequestSchema, { sourceRef: source.record.ref, passages: ['p3'], purpose: 'p' }), true);
+  assert.equal(ok(ReadSourceRequestSchema, { sourceRef: page.pageRef, purpose: 'p' }), false, 'a page is not a source');
+  assert.equal(ok(SourceSchema, { ...source, title: null, passages: source.passages.slice(2, 3) }), true);
+  assert.equal(ok(SearchResultSchema, { passages: [{ cite, title: null, text: 't' }], sentences: [{ pageRef: page.pageRef, title: page.title, sentence: page.sentences[0] }] }), true);
+  const waiting = { draftId: demo.question.id, gate: 'waiting', pageRef: null, reason: null }, refused = [{ sentence: 's1', why: 'not in the passage' }];
+  for (const [change, expected] of [[{}, true], [{ gate: 'rejected', reason: 'r' }, true], [{ gate: 'rejected' }, false], [{ gate: 'published' }, false], [{ gate: 'published', pageRef: page.pageRef }, true], [{ pageRef: page.pageRef }, false]] as const) {
+    assert.equal(ok(ReadDraftResultSchema, { ...waiting, ...change, refused }), expected, JSON.stringify(change));
+    assert.equal(ok(PutBackResultSchema, { what: 'report', ...waiting, ...change }), expected, JSON.stringify(change));
+  }
+});
+
+test('whatever points at a page is called pageRef', () => {
+  const others = new Set(['angles', 'currentRef']), seen = new Set<string>();
+  const walk = (value: unknown, key: string): void => {
+    if (Array.isArray(value)) return value.forEach(item => walk(item, key));
+    if (!value || typeof value !== 'object') return;
+    if ((value as { domain?: unknown }).domain === 'knowledge') seen.add(key);
+    for (const [name, item] of Object.entries(value)) walk(item, name);
+  };
+  walk(demo, '');
+  assert.deepEqual([...seen].filter(key => !others.has(key)), ['pageRef']);
+});
+
 test('every port has its own path and tool name', () => {
   const ports = Object.values(V2_PORTS);
-  assert.deepEqual(ports.map(port => port.tool), ['ask', 'read_page', 'put_back', 'put_question', 'take_question', 'map', 'rounds', 'claims', 'questions', 'changes']);
+  assert.deepEqual(ports.map(port => port.tool), ['ask', 'read_page', 'put_back', 'put_question', 'take_question', 'read_source', 'search', 'read_draft', 'map', 'rounds', 'claims', 'questions', 'changes']);
   assert.equal(new Set(ports.map(port => port.path)).size, ports.length);
 });
