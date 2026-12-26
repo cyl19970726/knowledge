@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, fsyncSync, openSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
+import { dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { z } from 'zod';
 import { CommitStatusSchema, ScopeSchema, type ApiError, type Scope } from '@commerce/knowledge-contracts';
-import { CONTRACT_VERSION_V2, EnvelopeV2Schema, V2_BASE_PATH, V2_PORTS } from '@commerce/knowledge-contracts/v2';
+import { EnvelopeV2Schema, V2_BASE_PATH, V2_PORTS } from '@commerce/knowledge-contracts/v2';
 
 /**
  * The hand with which an agent outside reaches the library: one subcommand per port, a JSON file in, a JSON file out.
@@ -21,7 +22,7 @@ const WAIT_MS = 10 * 60_000;
 const LOCAL_HOSTS: ReadonlySet<string> = new Set(['127.0.0.1', '[::1]', 'localhost']);
 
 export const USAGE = `Usage: <command> --in request.json --out result.json
-One result file for each request. When an answer was lost, run the same command again.
+One result file for each request. When in doubt, run the same command again: what is done already is not done twice.
 Commands: ${[...COMMANDS.keys()].join(', ')}
 Settings, all from the environment: KNOWLEDGE_API_URL (this machine only), KNOWLEDGE_API_PROJECT_ID, KNOWLEDGE_API_SPACE_ID,
 and the token in KNOWLEDGE_API_TOKEN_FILE or KNOWLEDGE_API_TOKEN, never on the command line.`;
@@ -34,7 +35,7 @@ export interface Refusal {
   commitStatus: ApiError['commitStatus'];
   /** What to do now, in words. */
   next: string;
-  httpStatus?: number; requestId?: string; operationId?: string;
+  httpStatus?: number; requestId?: string;
   /** What came back, when it does not keep to the contract, so that nothing in it is lost. */
   reply?: unknown;
 }
@@ -114,6 +115,8 @@ const post = (url: URL, headers: Record<string, string>, body: string, waitMs: n
 
 /** The library marks every clash as worth another try, but a lease that has ended or a version that has moved on stays that way. */
 const CLASH = 'Nothing was stored. This clashes with what the library holds now, such as a lease that has ended or a newer version: get that first, then send a corrected request.';
+/** Asked again with its old key, the library no longer hands out a lease that has ended. The question is back in line. */
+const EXPIRED = 'The question was taken, but the lease has ended since and the question is back in line. Run the same command again to take the next one.';
 /** The library's own right to write is gone. It says so before it looks at the key or at the request. */
 const SHUT_OUT = 'KNOWLEDGE_WRITER_REVOKED';
 const AGAIN = 'Run the same command again: it is never done twice.';
@@ -123,28 +126,28 @@ function whatNext(commitStatus: ApiError['commitStatus'], retryable: boolean): s
   return retryable ? `Nothing was stored. Wait a little. ${AGAIN}` : 'Nothing was stored. The same request would be refused again: change what is named here first.';
 }
 /** Looser than the contract, because a refusal that is slightly out of shape still has to be heard. */
-const RefusalSchema = z.looseObject({ code: z.string(), message: z.string(), retryable: z.boolean().catch(false), commitStatus: CommitStatusSchema.optional(), requestId: z.string().optional(), operationId: z.string().optional() });
+const RefusalSchema = z.looseObject({ code: z.string(), message: z.string(), retryable: z.boolean().catch(false), commitStatus: CommitStatusSchema.optional(), requestId: z.string().optional() });
 const IssuesSchema = z.array(z.looseObject({ path: z.array(z.union([z.string(), z.number()])), message: z.string() })).min(1);
-function refusalOf(status: number, text: string, keyed: boolean): Refusal {
-  const said = RefusalSchema.safeParse(parseJson(text)), unclear = keyed && (status < 400 || status >= 500) ? 'unknown' : 'not_committed';
+function refusalOf(name: PortName, status: number, text: string): Refusal {
+  const keyed = KEYED.has(name), said = RefusalSchema.safeParse(parseJson(text)), unclear = keyed && (status < 400 || status >= 500) ? 'unknown' : 'not_committed';
   if (!said.success && status === 404) return { code: 'PORT_NOT_OPEN', message: 'This library does not open this port', cells: [], commitStatus: 'not_committed', next: 'Nothing was done. Go on without it, and tell whoever runs the library.', httpStatus: status };
   if (!said.success) return { code: `HTTP_${status}`, message: text.trim().slice(0, 1000) || 'The library answered without a word', cells: [], commitStatus: unclear, next: whatNext(unclear, false), httpStatus: status };
-  const { code, message, retryable, requestId, operationId } = said.data;
+  const { code, message, retryable, requestId } = said.data;
   // The library says `not_committed` for every fault that names nothing else, also for one that came after a question was already taken.
   const claimed = said.data.commitStatus ?? unclear, commitStatus = keyed && status >= 500 && status !== 501 && claimed === 'not_committed' ? 'unknown' : claimed, issues = IssuesSchema.safeParse(parseJson(message));
-  return { code, message, cells: issues.success ? cellsOf(issues.data as Issue[]) : [], commitStatus, next: code === SHUT_OUT ? 'Nothing was stored. Nothing is wrong with the request: the library itself may not write now. Tell whoever runs it.' : status === 409 && commitStatus === 'not_committed' ? CLASH : whatNext(commitStatus, retryable), httpStatus: status, requestId, operationId };
+  return { code, message, cells: issues.success ? cellsOf(issues.data as Issue[]) : [], commitStatus, next: code === SHUT_OUT ? 'Nothing was stored. Nothing is wrong with the request: the library itself may not write now. Tell whoever runs it.' : name === 'takeQuestion' && code === 'QUESTION_LEASE_INVALID' ? EXPIRED : status === 409 && commitStatus === 'not_committed' ? CLASH : whatNext(commitStatus, retryable), httpStatus: status, requestId };
 }
 
 async function send(name: PortName, settings: { url: URL; scope: Scope; token: string; waitMs: number }, input: unknown, key: string | null): Promise<{ ok: true; observedAt: string; warnings: string[]; data: unknown }> {
   const { url, scope, token, waitMs } = settings, command = V2_PORTS[name].path.slice(1);
   const path = V2_BASE_PATH.replace(':projectId', () => encodeURIComponent(scope.projectId)).replace(':spaceId', () => encodeURIComponent(scope.spaceId));
-  const reply = await post(new URL(`${path}/${command}`, url), { accept: 'application/json', 'content-type': 'application/json', 'x-knowledge-contract-version': CONTRACT_VERSION_V2,
+  const reply = await post(new URL(`${path}/${command}`, url), { accept: 'application/json', 'content-type': 'application/json',
     authorization: `Bearer ${token}`, ...key === null ? {} : { 'idempotency-key': key } }, JSON.stringify(input), waitMs).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ECONNREFUSED') throw new Refused({ code: 'LIBRARY_NOT_RUNNING', message: 'Nothing answers at KNOWLEDGE_API_URL', cells: [], commitStatus: 'not_committed', next: `Nothing was sent. Start the library first. ${AGAIN}` });
     const commitStatus = key === null ? 'not_committed' as const : 'unknown' as const;
     throw new Refused({ code: 'REPLY_LOST', message: error.code === 'ABORT_ERR' ? `No reply within ${waitMs / 1000} seconds` : `The connection broke before the reply was in (${error.code ?? error.name})`, cells: [], commitStatus, next: whatNext(commitStatus, true) });
   });
-  if (reply.status !== 200) throw new Refused(refusalOf(reply.status, reply.text, key !== null));
+  if (reply.status !== 200) throw new Refused(refusalOf(name, reply.status, reply.text));
   const heard = parseJson(reply.text), read = EnvelopeV2Schema<z.ZodTypeAny>(V2_PORTS[name].result).safeParse(heard), theirs = read.data?.effectiveScope;
   if (!read.success || theirs?.projectId !== scope.projectId || theirs.spaceId !== scope.spaceId)
     throw new Refused({ code: 'REPLY_NOT_UNDERSTOOD', message: read.success ? 'The reply is about another project or space' : 'The reply does not keep to the contract this command was built with',
@@ -163,13 +166,14 @@ function readArguments(argv: readonly string[]) {
 const HeldSchema = z.looseObject({ ok: z.boolean(), command: z.string().nullable(), key: z.string().regex(/^[\x21-\x7e]{1,200}$/).nullable(), request: z.string().nullable(), error: z.looseObject({ commitStatus: CommitStatusSchema }).optional() });
 /**
  * What the file named by `--out` holds already. `free`: nothing, or a result of this command; anything else, such as the request or the token, is never written over.
- * `open`: a request that went out and was never settled. The same request goes on with its key, and no other one may wipe it out.
+ * `kept`: a request with a key that was done, or that went out and was never settled. It is not sent anew, and no other one may wipe it out:
+ * with it would go the key, or the only lease on a question.
  */
-function readHeld(out: string | null): { free: boolean; open: { key: string; request: string } | null } {
+function readHeld(out: string | null): { free: boolean; kept: { key: string; request: string; done: boolean } | null } {
   let text = '';
-  try { text = out ? readFileSync(out, 'utf8') : ''; } catch (error) { return { free: (error as NodeJS.ErrnoException).code === 'ENOENT', open: null }; }
-  const held = HeldSchema.safeParse(parseJson(text)).data, { key, request, error } = held ?? {};
-  return { free: !text.trim() || held !== undefined, open: key && request && error && error.commitStatus !== 'not_committed' ? { key, request } : null };
+  try { text = out ? readFileSync(out, 'utf8') : ''; } catch (error) { return { free: (error as NodeJS.ErrnoException).code === 'ENOENT', kept: null }; }
+  const held = HeldSchema.safeParse(parseJson(text)).data, { key, request, ok: done = false, error } = held ?? {};
+  return { free: !text.trim() || held !== undefined, kept: key && request && (done || error && error.commitStatus !== 'not_committed') ? { key, request, done } : null };
 }
 /**
  * What is put back is known by what it says, so the same file is the same sending even when the result file is gone; the contract has already put
@@ -179,22 +183,25 @@ const newKey = (name: PortName, request: string) => !KEYED.has(name) ? null : na
 
 /** 0: done. 1: not done, and nothing was stored. 2: it may have been done, or only half. After 1 and 2 the result says what to do next. */
 export async function run(argv: readonly string[], env: NodeJS.ProcessEnv, say: (line: string) => void, waitMs = WAIT_MS): Promise<0 | 1 | 2> {
-  const { name, from, out, clear } = readArguments(argv), command = name && V2_PORTS[name].path.slice(1), { free, open } = readHeld(out);
+  const { name, from, out, clear } = readArguments(argv), command = name && V2_PORTS[name].path.slice(1), { free, kept } = readHeld(out), open = kept && !kept.done;
   let token: string | null = null, key: string | null = null, request: string | null = null;
   const hide = (text: string) => token === null ? text : text.replaceAll(token, '[token]');
   const write = (outcome: { ok: true; observedAt: string; warnings: string[]; data: unknown } | { ok: false; error: Refusal }) => {
     if (!out || !free) return;
     const part = `${out}.${process.pid}.part`;
-    writeFileSync(part, hide(`${JSON.stringify({ command, key, request, ...outcome } satisfies Outcome, null, 2)}\n`)); renameSync(part, out);
+    writeFileSync(part, hide(`${JSON.stringify({ command, key, request, ...outcome } satisfies Outcome, null, 2)}\n`), { flush: true }); renameSync(part, out);
+    // The key has to outlive a power cut as well, and so does the name of the file that holds it.
+    const folder = openSync(dirname(out), 'r'); try { fsyncSync(folder); } finally { closeSync(folder); }
   };
   const refuse = ({ ...error }: Refusal): 1 | 2 => {
     // Only a library that looked the key up settles an earlier try. It does so before it finds a clash or a cell it cannot follow, but not before it finds its own writer shut out.
     if (open && error.commitStatus === 'not_committed' && !([409, 422].includes(error.httpStatus ?? 0) && error.code !== SHUT_OUT)) Object.assign(error, { commitStatus: 'unknown', next: key === null
       ? 'Nothing was sent. The file named by --out holds a request that went out before and is not settled: put right what is named here and run that one again, or name another file.'
       : 'This request went out before, and this answer does not settle whether it was done. Leave the request as it is, put right what is named here, and run the same command again. If it goes on failing, tell whoever runs the library.' });
+    if (kept?.done) error.next = 'Nothing was sent. The file named by --out keeps the answer it already holds: put right what is named here, or name another file.';
     say(hide([`${command ?? 'library'}: ${error.code}`, ...error.cells.length ? error.cells.map(({ at, why }) => `  ${at}: ${why}`) : [`  ${error.message}`], error.next].join('\n')));
-    // An open request stays as it is until the same request has gone out again.
-    if (!open || key !== null) try { write({ ok: false, error }); } catch { say('The file named by --out cannot be written.'); }
+    // What is kept stays as it is until the same request has gone out again.
+    if (!kept || key !== null) try { write({ ok: false, error }); } catch { say('The file named by --out cannot be written.'); }
     return error.commitStatus === 'not_committed' ? 1 : 2;
   };
   if (!name || !from || !out || !clear) return refuse(notSent('ARGUMENTS_WRONG', USAGE).refusal);
@@ -204,8 +211,9 @@ export async function run(argv: readonly string[], env: NodeJS.ProcessEnv, say: 
     const url = readAddress(env), scope = readScope(env), input = V2_PORTS[name].request.safeParse(withDigest(readRequest(from)));
     if (!input.success) throw notSent('REQUEST_WRONG', 'The request does not keep to the contract', cellsOf(input.error.issues as Issue[]));
     const wanted = sha256(JSON.stringify({ command, scope, input: input.data }));
-    if (open && open.request !== wanted) throw notSent('EARLIER_STILL_OPEN', 'The file named by --out holds another request');
-    request = wanted; key = open?.key ?? newKey(name, wanted);
+    if (kept && kept.request !== wanted) throw notSent(kept.done ? 'EARLIER_ANSWER_KEPT' : 'EARLIER_STILL_OPEN', 'The file named by --out holds another request');
+    if (kept?.done) { say(`${command}: already done, and nothing was sent. The answer is in the file named by --out. To do it once more, name another result file.`); return 0; }
+    request = wanted; key = kept?.key ?? newKey(name, wanted);
     const commitStatus = key === null ? 'not_committed' as const : 'unknown' as const;
     try { write({ ok: false, error: { code: 'NO_REPLY_YET', message: 'The request went out and no reply has come in yet', cells: [], commitStatus, next: whatNext(commitStatus, true) } });
     } catch { throw notSent('RESULT_UNWRITABLE', 'Nothing was sent, because the result could not be kept'); }

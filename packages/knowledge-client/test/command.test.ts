@@ -60,7 +60,7 @@ async function atBench(work: (bench: Bench) => Promise<void>): Promise<void> {
 test('each of the seven commands goes to its own port with what the contract asks for, and its answer lands in the file', () => atBench(async bench => {
   assert.deepEqual([...COMMANDS.keys()].sort(), Object.keys(GOOD).sort());
   for (const [command, name] of COMMANDS) {
-    const { code, result } = await bench.go(command), { path, headers, body } = bench.heard.at(-1)!;
+    const { code, result } = await bench.go(command, undefined, { out: `${command}.json` }), { path, headers, body } = bench.heard.at(-1)!;
     assert.equal(code, 0, bench.said.join('\n'));
     assert.deepEqual([result.ok, result.command, result.data, result.warnings], [true, command, JSON.parse(JSON.stringify(GOOD[command]!.data)), ['synthetic']]);
     assert.equal(path, `/api/v2/projects/${DEMO_SCOPE.projectId}/spaces/${DEMO_SCOPE.spaceId}/knowledge${V2_PORTS[name].path}`);
@@ -69,7 +69,7 @@ test('each of the seven commands goes to its own port with what the contract ask
     assert.equal(headers['idempotency-key'], result.key ?? undefined);
     assert.equal(result.key === null, ['read-page', 'read-source', 'search'].includes(command), 'only what changes something has a key');
   }
-  assert.deepEqual(readdirSync(bench.folder).sort(), ['in.json', 'out.json'], 'nothing half written is left behind');
+  assert.deepEqual(readdirSync(bench.folder).sort(), [...COMMANDS.keys(), 'in'].sort().map(name => `${name}.json`), 'nothing half written is left behind');
 }));
 
 test('a wrong request is not sent, and every wrong cell is named with its reason', () => atBench(async bench => {
@@ -119,11 +119,45 @@ test('what the library refuses comes back in its own words, cell by cell where i
 }));
 
 test('the same file put back again carries the same key; asking and taking get a new one each time', () => atBench(async bench => {
-  const keyOf = async (command: string, request?: unknown) => { const { result } = await bench.go(command, request); assert.ok(result.key); assert.equal(bench.heard.at(-1)!.headers['idempotency-key'], result.key); return result.key; };
+  let files = 0;
+  const keyOf = async (command: string, request?: unknown) => { const { result } = await bench.go(command, request, { out: `${files++}.json` }); assert.ok(result.key); assert.equal(bench.heard.at(-1)!.headers['idempotency-key'], result.key); return result.key; };
   const { source: sent, ...rest } = putSource, first = await keyOf('put-back');
   assert.equal(await keyOf('put-back', { source: sent, ...rest }), first, 'the order of the cells does not matter');
   assert.notEqual(await keyOf('put-back', { ...putSource, title: '另一张告示' }), first);
   for (const command of ['ask', 'take-question', 'put-question']) assert.notEqual(await keyOf(command), await keyOf(command));
+}));
+
+test('what is done already is not sent anew, and its answer is not wiped out; what only reads is read anew', () => atBench(async bench => {
+  for (const command of ['take-question', 'ask', 'put-question', 'put-back']) {
+    const out = `${command}.json`, first = await bench.go(command, undefined, { out }), sent = bench.heard.length;
+    const again = await bench.go(command, undefined, { out });
+    assert.deepEqual([again.code, again.result, bench.heard.length], [0, first.result, sent], command);
+    assert.match(bench.said.at(-1)!, /already done.* name another result file/);
+    for (const [name, wrong] of [['KNOWLEDGE_API_TOKEN', ''], ['KNOWLEDGE_API_URL', 'http://example.com']] as const) {
+      const { code, result } = await bench.go(command, undefined, { out, env: { [name]: wrong } });
+      assert.deepEqual([code, result], [1, first.result], 'whoever has no token does not lose the answer');
+    }
+    for (const other of ['search', 'put-back']) {
+      const { code, result } = await bench.go(other, other === 'search' ? undefined : { ...putSource, title: '另一张告示' }, { out });
+      assert.deepEqual([code, result, bench.heard.length], [1, first.result, sent], 'nor does another request wipe it out');
+      assert.match(bench.said.at(-1)!, /EARLIER_ANSWER_KEPT[^]*name another file/);
+    }
+  }
+  for (const command of ['search', 'read-page', 'read-source']) { const sent = bench.heard.length; await bench.go(command); await bench.go(command); assert.equal(bench.heard.length, sent + 2); }
+}));
+
+test('an answer that cannot be written is not lost: the same command gets it again', { skip: process.getuid?.() === 0 }, () => atBench(async bench => {
+  const answer = bench.answer;
+  bench.answer = (heard, reply) => { chmodSync(bench.folder, 0o500); answer(heard, reply); };
+  const from = join(bench.folder, 'in.json'), args = ['take-question', '--in', from, '--out', bench.out], say = (line: string) => void bench.said.push(line);
+  writeFileSync(from, JSON.stringify(GOOD['take-question']!.request));
+  assert.equal(await run(args, bench.env, say), 2);
+  chmodSync(bench.folder, 0o700);
+  assert.match(bench.said.at(-1)!, /it was done, but the answer could not be written.* Run the same command again/);
+  bench.answer = answer;
+  assert.equal(await run(args, bench.env, say), 0);
+  assert.equal(new Set(bench.heard.map(({ headers }) => headers['idempotency-key'])).size, 1);
+  assert.equal(JSON.parse(readFileSync(bench.out, 'utf8')).data.assignment.lease.id, lease.id);
 }));
 
 test('after a lost answer the same command goes on with the same key, however often it takes', () => atBench(async bench => {
@@ -158,7 +192,15 @@ test('after a lost answer the same command goes on with the same key, however of
   const done = await bench.go('take-question');
   assert.deepEqual([done.code, done.result.ok, done.result.key], [0, true, key]);
   assert.ok(bench.heard.every(({ headers }) => headers['idempotency-key'] === key));
-  assert.notEqual((await bench.go('take-question')).result.key, key, 'settled: the next one is another question');
+
+  bench.answer = (_heard, reply) => void reply.destroy();
+  const slept = await bench.go('take-question', undefined, { out: 'slept.json' });
+  bench.answer = refuse(409, 'QUESTION_LEASE_INVALID', 'This lease has ended; take again with a new key', { retryable: true });
+  const ended = await bench.go('take-question', undefined, { out: 'slept.json' });
+  assert.deepEqual([ended.code, ended.result.key], [1, slept.result.key]);
+  assert.match(ended.result.error.next, /^The question was taken, but the lease has ended .* Run the same command again to take the next one/);
+  bench.answer = good;
+  assert.notEqual((await bench.go('take-question', undefined, { out: 'slept.json' })).result.key, slept.result.key);
 
   bench.answer = (_heard, reply) => void reply.destroy();
   await bench.go('put-back', undefined, { out: 'late.json' });
@@ -169,11 +211,12 @@ test('after a lost answer the same command goes on with the same key, however of
 
 test('a fault inside the library is not taken for its word that nothing was done', () => atBench(async bench => {
   for (const [status, code] of [[500, 'INTERNAL_ERROR'], [503, 'SOURCE_OWNER_UNCONNECTED']] as const) {
+    const out = `${status}.json`;
     bench.answer = refuse(status, code, 'The page beside the question could not be read');
-    const taken = await bench.go('take-question');
+    const taken = await bench.go('take-question', undefined, { out });
     assert.deepEqual([taken.code, taken.result.error.commitStatus], [2, 'unknown'], 'a question may have been taken before it broke');
     bench.answer = good;
-    assert.equal((await bench.go('take-question')).result.key, taken.result.key);
+    assert.equal((await bench.go('take-question', undefined, { out })).result.key, taken.result.key);
   }
   bench.answer = refuse(501, 'PUT_BACK_KIND_UNSUPPORTED', 'This library does not take a report yet');
   assert.equal((await bench.go('put-back')).code, 1);
@@ -205,7 +248,7 @@ test('an answer out of shape, or about another space, is not taken for one', () 
 test('the digest of the text is filled in when it is left out, and never put right when it is wrong', () => atBench(async bench => {
   await bench.go('put-back');
   assert.equal(bench.heard.at(-1)!.body.source.contentDigest, createHash('sha256').update(text).digest('hex'));
-  await bench.go('put-back', { ...putSource, source: { ...putSource.source, contentDigest: 'a'.repeat(64) } });
+  await bench.go('put-back', { ...putSource, source: { ...putSource.source, contentDigest: 'a'.repeat(64) } }, { out: 'given.json' });
   assert.equal(bench.heard.at(-1)!.body.source.contentDigest, 'a'.repeat(64));
 }));
 
