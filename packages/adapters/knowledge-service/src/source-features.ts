@@ -1,14 +1,14 @@
 import type {Pool,PoolClient} from 'pg';
 import type {KnowledgeRef} from '@commerce/knowledge-contracts';
 import {SourceSchema,type HeardFrom,type SourceFeatures} from '@commerce/knowledge-contracts/v2';
-import {FeatureProposalSchema,applyFeatures,authorizeCapability,programFeatures,type FeatureProposal,type SourceFeaturePort,type SourceOwnerPort,type SourcePassagePort} from '@commerce/knowledge-application';
+import {FeatureProposalSchema,UNDECLARED,applyFeatures,authorizeCapability,firstFeatures,type FeatureProposal,type SourceFeaturePort,type SourceOwnerPort,type SourcePassagePort} from '@commerce/knowledge-application';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {cutPassages,sourceTitle} from '@commerce/knowledge-core/passages';
 import type {KnowledgeWriterGrant} from '@commerce/knowledge-core/writer-authority';
 import {assertSourceContext,readableSource,type VersionKey} from './passages.ts';
 import {capabilityTransaction,installCapabilityWriterGuards} from './transaction.ts';
 
-/** Beside the source, never in its version. A deleted features row is worked out again up to what models and people had added. */
+/** Beside the source, never in its version. A deleted features row is worked out again up to what models and people had added, and without the name of whoever sent the source. */
 export async function migrateSourceFeatures(pool:Pool):Promise<void>{await pool.query(`
  CREATE TABLE IF NOT EXISTS ccl_knowledge_source_features(project_id text NOT NULL,space_id text NOT NULL,object_id text NOT NULL,version_id text NOT NULL,
  features jsonb NOT NULL,proposed_by jsonb NOT NULL,PRIMARY KEY(project_id,space_id,object_id,version_id));
@@ -41,7 +41,7 @@ export function createPgSourceFeatures(pool:Pool,options:{sources:SourceOwnerPor
       throw new KnowledgeError('FEATURE_MODEL_REQUIRED','Only a person may settle a feature without naming a model',403);
     return capabilityTransaction(pool,context,'sources:features',key,{ref,proposal:input},options.writerGrant,async client=>{
       const source=await readableSource(client,context,ref);
-      const {features,kept}=applyFeatures(await storedFeatures(client,ref)??programFeatures(source.payload,source.text),input.features,model);
+      const {features,kept}=applyFeatures(await storedFeatures(client,ref)??firstFeatures(source.payload,source.text,UNDECLARED),input.features,model===null?null:{model});
       const changed=Object.keys(input.features).filter(name=>!kept.includes(name));
       await storeSourceFeatures(client,ref,features,Object.fromEntries(changed.map(name=>[name,context.principal.id])));
       if(!input.heardFrom.length)return {features,kept};
@@ -65,7 +65,7 @@ export function createPgSourceFeatures(pool:Pool,options:{sources:SourceOwnerPor
     const record=await options.sources.readRecord(context.scope,ref,context),passages=record&&await options.passages.passages(context,ref);
     if(!record||!passages)return null;
     let features=saved;
-    if(!features){const source=await readableSource(pool,context,ref);features=programFeatures(source.payload,source.text);}
+    if(!features){const source=await readableSource(pool,context,ref);features=firstFeatures(source.payload,source.text,UNDECLARED);}
     const from=new Map(heard.map(row=>[`p${row.passage}`,row.heard_from]));
     return SourceSchema.parse({record,title:sourceTitle(passages[0]?.text??''),features,
       passages:passages.filter(item=>!only||only.includes(item.id)).map(({id,text})=>({id,text,heardFrom:from.get(id)??null}))});
