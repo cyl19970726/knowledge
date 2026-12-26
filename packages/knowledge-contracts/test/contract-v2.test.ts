@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CONTRACT_VERSION } from '../src/index.js';
-import { AnswerSchema, CONTRACT_VERSION_V2, ClaimDraftSchema, ClaimSchema, DEFAULT_RULES, DriverMapSchema, EnvelopeV2Schema, PageDraftSchema, PageSchema, PutBackRequestSchema, QuestionSchema, RoundSchema, PutBackResultSchema, ReadDraftResultSchema, ReadSourceRequestSchema, RulesSchema, SearchResultSchema, SourceSchema, StateChangeSchema, V2_PORTS, confidenceOf, driveIsBacked, isComparable, saysTheSame, uncertaintyOf, type Backing, type Claim, type PageDraft } from '../src/v2/index.js';
+import { AnswerSchema, CONTRACT_VERSION_V2, ClaimDraftSchema, ClaimSchema, DEFAULT_RULES, DriverMapSchema, EnvelopeV2Schema, PageDraftSchema, PageSchema, PutBackRequestSchema, QuestionSchema, RoundSchema, PutBackResultSchema, ReadDraftResultSchema, ReadSourceRequestSchema, RulesSchema, SearchResultSchema, SourceSchema, StateChangeSchema, V2_PORTS, claimsToReview, confidenceOf, driveIsBacked, isComparable, latestSame, saysTheSame, uncertaintyOf, type Backing, type Claim, type PageDraft } from '../src/v2/index.js';
 import { SYNTHETIC_NOTICE, createDemo } from '../src/v2/demo.js';
 
 const demo = createDemo();
@@ -119,13 +119,14 @@ test('the gate needs a passage that says so or two sources for a direction; a pu
   assert.equal(ok(ClaimSchema, { ...base, drives: { ...base.drives!, to: base.drives!.from } }), false);
 });
 
-test('a replaced claim names what replaced it; any other claim may have a successor and keep its state', () => {
+test('a replaced claim names what replaced it; one that is settled may have a successor and keep its state; one in force has none', () => {
   const base = claim('drives'), other = { id: base.id, version: demo.question.id };
   assert.equal(ok(ClaimSchema, { ...base, state: 'replaced', replacedBy: other, replacedWhy: 'was_wrong' }), true);
   assert.equal(ok(ClaimSchema, { ...base, state: 'replaced', replacedBy: other }), false);
   assert.equal(ok(ClaimSchema, { ...base, state: 'replaced' }), false);
   assert.equal(ok(ClaimSchema, { ...base, replacedWhy: 'was_wrong' }), false);
   const next = { replacedBy: other, replacedWhy: 'has_changed' }, forecast = claim('forecast');
+  for (const state of ['standing', 'contested', 'needs_review']) assert.deepEqual([ok(ClaimSchema, { ...base, state }), ok(ClaimSchema, { ...base, ...next, state })], [true, false], state);
   assert.equal(ok(ClaimSchema, { ...base, ...next, state: 'withdrawn' }), true);
   assert.equal(ok(ClaimSchema, { ...forecast, ...next, state: 'came_false', judgedBy: forecast.reviewedBy }), true);
   assert.equal(ok(V2_PORTS.claims.result, { claims: [base, { ...forecast, ...next, state: 'came_false', judgedBy: forecast.reviewedBy }], nextCursor: null }), true, 'and the whole list still opens');
@@ -143,6 +144,58 @@ test('more support means the same words: nothing a reader would act on may diffe
   for (const change of [{ value: 11 }, { period: { from: '2026-07-01', to: '2026-09-29' } }]) assert.equal(saysTheSame(number, { ...number, number: { ...number.number!, ...change } }), false);
   assert.equal(saysTheSame(forecast, { ...forecast, forecast: { ...forecast.forecast!, countsAsTrue: 'x' } }), false);
   assert.equal(saysTheSame(view, { ...view, view: { ...view.view!, saidBy: 'x' } }), false);
+  const page = (objectId: string) => ({ drives: { ...after.drives!, from: { ...after.drives!.from, pageRef: { ...after.drives!.from.pageRef!, objectId } } } });
+  assert.equal(saysTheSame(before, { ...after, ...page(demo.question.id) }), false, 'the same name on another page is another thing');
+  assert.equal(saysTheSame(forecast, { ...forecast, forecast: { ...forecast.forecast!, ourOdds: null } }), false);
+});
+
+test('more support means more: no support is lost, and neither the opposition nor what it leans on moves', () => {
+  const before = { ...claim('explanation'), supports: demo.claims[0]!.supports.slice(0, 2), opposes: demo.claims[0]!.supports.slice(0, 1) }, [one, two] = before.supports, other = demo.claims.at(-1)!.supports[0]!;
+  assert.equal(before.supports.length, 2); assert.ok(before.because.length > 1);
+  const same = (change: Partial<Claim>) => saysTheSame(before, { ...before, ...change });
+  assert.deepEqual([same({}), same({ supports: [other, two!, one!] }), same({ because: [...before.because].reverse() })], [true, true, true], 'one more, in any order');
+  assert.deepEqual([same({ supports: [one!] }), same({ supports: [one!, other] }), same({ supports: [one!, { ...two!, passage: 'p999' }] })], [false, false, false], 'one fewer, or another one instead');
+  assert.deepEqual([same({ opposes: [] }), same({ opposes: [other] }), same({ opposes: [...before.opposes, other] })], [false, false, false], 'opposition that went, changed or grew');
+  assert.deepEqual([same({ because: before.because.slice(1) }), same({ because: [...before.because, demo.claims[0]!] }), same({ because: [{ ...before.because[0]!, version: demo.question.id }, ...before.because.slice(1)] })], [false, false, false], 'other claims underneath');
+});
+
+test('what leans on a claim is judged by its latest version, however often it only gained support', () => {
+  const plain = claim('drives'), reasoned = claim('explanation');
+  const make = (base: Claim, name: string, version: number, change: Partial<Claim> = {}): Claim => ({ ...base, id: name, version: String(version), replaces: null, ...change });
+  const ref = (name: string, version = 1) => ({ id: name, version: String(version) });
+  const gives = (name: string, version: number, why: NonNullable<Claim['replacedWhy']>): Partial<Claim> => ({ state: 'replaced', replacedBy: ref(name, version), replacedWhy: why });
+  const names = (claims: Claim[]) => claimsToReview(claims).map(item => `${item.id}/${item.version}`);
+  const answer = make(reasoned, 'answer', 1, { because: [ref('roof')] }), above = make(reasoned, 'above', 1, { because: [ref('answer')] }), aside = make(reasoned, 'aside', 1, { because: [ref('water')] }), water = make(plain, 'water', 1);
+  const first = make(plain, 'roof', 1, gives('roof', 2, 'more_support')), rest = [answer, above, aside, water];
+
+  const grown = [first, make(plain, 'roof', 2), ...rest];
+  assert.deepEqual([names(grown), latestSame(ref('roof'), grown)!.version], [[], '2'], 'more support alone asks nobody to look again');
+  const wrong = [first, make(plain, 'roof', 2, gives('roof', 3, 'was_wrong')), make(plain, 'roof', 3), ...rest];
+  assert.equal(latestSame(ref('roof'), wrong)!.version, '2', 'version 3 says something else');
+  assert.deepEqual(names(wrong), ['answer/1', 'above/1'], 'version 3 overturns version 2, so what leans on version 1 is looked at, and so is what leans on that');
+  assert.deepEqual(names([...wrong].reverse()), ['above/1', 'answer/1'], 'in any order');
+  const longer = [first, make(plain, 'roof', 2, gives('roof', 3, 'more_support')), make(plain, 'roof', 3, gives('roof', 4, 'more_support'))];
+  assert.deepEqual(names([...longer, make(plain, 'roof', 4), ...rest]), []);
+  assert.deepEqual(names([...longer, make(plain, 'roof', 4, gives('roof', 5, 'has_changed')), make(plain, 'roof', 5), ...rest]), ['answer/1', 'above/1'], 'any number of versions in between');
+
+  for (const [state, hit] of [['withdrawn', true], ['came_false', true], ['came_true', false], ['contested', false], ['needs_review', false]] as const)
+    assert.deepEqual(names([first, make(plain, 'roof', 2, { state }), ...rest]), hit ? ['answer/1', 'above/1'] : [], state);
+  assert.deepEqual(names([first, make(plain, 'roof', 2, { ...gives('roof', 3, 'more_support'), state: 'withdrawn' }), make(plain, 'roof', 3), ...rest]), ['answer/1', 'above/1'], 'a withdrawn version is not passed over');
+  assert.deepEqual(names([first, ...rest]), ['answer/1', 'above/1'], 'a version that is not there holds nothing up');
+  assert.equal(latestSame(ref('roof'), [first]), null);
+});
+
+test('claims that lean on each other in a ring do not go on for ever, and only claims in force are looked at', () => {
+  const reasoned = claim('explanation'), ref = (id: string) => ({ id, version: '1' });
+  const make = (id: string, because: string[], change: Partial<Claim> = {}): Claim => ({ ...reasoned, ...ref(id), because: because.map(ref), ...change });
+  const ring = [make('a', ['b']), make('b', ['a', 'c'])];
+  assert.deepEqual(claimsToReview([...ring, make('c', ['c'])]), []);
+  assert.deepEqual(claimsToReview([...ring, make('c', [], { state: 'withdrawn' })]), [ref('a'), ref('b')]);
+  const settled = [make('d', ['c'], { state: 'came_true' }), make('e', ['d']), make('f', ['c'], { state: 'withdrawn' })];
+  assert.deepEqual(claimsToReview([make('c', [], { state: 'withdrawn' }), ...settled]), [], 'a forecast that came true stays so, whatever it once leaned on');
+  const swallowed = (id: string, by: string) => make(id, [], { state: 'replaced', replacedBy: ref(by), replacedWhy: 'more_support' });
+  assert.deepEqual(claimsToReview([make('a', ['x']), swallowed('x', 'y'), swallowed('y', 'x')]), [ref('a')], 'versions that replace each other hold nothing up');
+  assert.deepEqual(claimsToReview(demo.claims), [], 'the demo has nothing left to pass on');
 });
 
 test('a day nobody knows is left empty, and is never compared', () => {
@@ -190,10 +243,11 @@ test('a page published before v2 still reads', () => {
   assert.equal(ok(PageSchema, { ...page, legacy }), false);
 });
 
-test('the person lane takes only what a person asked, and a person may also point out a mistake', () => {
+test('what a person asked goes into the person or the fix lane, and nothing else goes into the person lane', () => {
   const [asked, grown] = demo.questions;
   assert.equal(ok(QuestionSchema, { ...grown, lane: 'person' }), false);
-  assert.equal(ok(QuestionSchema, { ...asked, lane: 'fix' }), true);
+  for (const from of ['person', 'chat']) assert.deepEqual(['person', 'fix', 'self'].map(lane => ok(QuestionSchema, { ...asked, from, lane })), [true, true, false], from);
+  for (const from of ['unknown', 'disputed', 'expired', 'forecast_due', 'empty_cell']) assert.deepEqual(['person', 'fix', 'self'].map(lane => ok(QuestionSchema, { ...grown, from, lane })), [false, true, true], from);
   assert.equal(ok(QuestionSchema, { ...grown, state: 'taken' }), false, 'taken needs a lease');
 });
 

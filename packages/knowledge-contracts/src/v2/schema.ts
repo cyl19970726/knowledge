@@ -109,7 +109,7 @@ export const isComparable = (number: z.infer<typeof NumberSchema>): boolean => n
 export const ViewSchema = z.strictObject({ saidBy: Text(300), saidIn: CiteSchema });
 /**
  * `was_wrong`: the old one never held. `has_changed`: it held until the world moved on. `more_support`: it says the same with more behind it,
- * so whatever leans on the old one need not be looked at again.
+ * so whatever leans on the old one is judged by the new one, see `claimsToReview`.
  */
 export const ReplacedWhySchema = z.enum(['was_wrong', 'has_changed', 'more_support']);
 
@@ -154,13 +154,20 @@ function checkClaimBody(claim: ClaimBody, ctx: z.RefinementCtx): void {
 export const ClaimDraftSchema = z.strictObject(claimBody).superRefine(checkClaimBody);
 export type ClaimDraft = z.infer<typeof ClaimDraftSchema>;
 
-/** For the gate only: `more_support` is refused when anything a reader would act on differs, because it spares every claim above it another look. */
+/**
+ * For the gate only. `more_support` spares every claim above it another look, so it is refused unless three things hold: the words and
+ * every cell are the same, each passage that supported the old one still does, and neither the opposition nor the claims leaned on moved.
+ * What may differ is who proposed it, when it was learned, the newest day of its sources, and which version of a page it points at.
+ */
 export function saysTheSame(before: ClaimDraft, after: ClaimDraft): boolean {
-  const said = ({ text, kind, drives, forecast, number, view, times, scope }: ClaimDraft) => JSON.stringify([text, kind,
-    drives && [drives.from.name, drives.to.name, drives.direction, drives.weight],
-    forecast && [forecast.lookAt, forecast.where, forecast.countsAsTrue, forecast.countsAsFalse, forecast.saidBy, forecast.saidOdds],
-    number && [number.value, number.unit, number.of, number.period?.from, number.period?.to, number.howCounted], view?.saidBy, times.happened?.from, times.happened?.to, times.due, scope]);
-  return said(before) === said(after);
+  const end = ({ name, pageRef }: Endpoint) => [name, pageRef?.objectId];
+  const said = ({ text, kind, drives, forecast, number, view, times, angles, scope, opposes, because }: ClaimDraft) => JSON.stringify([text, kind,
+    drives && [end(drives.from), end(drives.to), drives.direction, drives.weight, drives.statedIn?.map(citeKey)],
+    forecast && [forecast.lookAt, forecast.where, forecast.countsAsTrue, forecast.countsAsFalse, forecast.saidBy, forecast.saidOdds, forecast.ourOdds?.value, forecast.ourOdds?.model],
+    number && [number.value, number.unit, number.of, number.period?.from, number.period?.to, number.howCounted], view && [view.saidBy, citeKey(view.saidIn)],
+    times.happened?.from, times.happened?.to, times.due, angles.map(item => item.objectId).sort(), scope, opposes.map(citeKey).sort(), because.map(claimKey).sort()]);
+  const supports = new Set(after.supports.map(citeKey));
+  return said(before) === said(after) && before.supports.every(item => supports.has(citeKey(item)));
 }
 
 export const ConfidenceSchema = z.enum(['low', 'medium', 'high']);
@@ -196,6 +203,7 @@ export const ClaimSchema = z.strictObject({
   if (judged && claim.kind !== 'forecast') issue(ctx, ['state'], 'Only a forecast comes true or false');
   if (judged && (!claim.judgedBy || claim.judgedBy.principalId === claim.proposedBy.principalId)) issue(ctx, ['judgedBy'], 'A forecast is judged by someone other than its proposer');
   if (claim.state === 'replaced' && claim.replacedBy === null) issue(ctx, ['replacedBy'], 'A replaced claim names its replacement');
+  if ((claim.state === 'standing' || claim.state === 'contested' || claim.state === 'needs_review') && claim.replacedBy !== null) issue(ctx, ['replacedBy'], 'A claim in force has no replacement, or both would be shown');
   if ((claim.replacedBy !== null) !== (claim.replacedWhy !== null)) issue(ctx, ['replacedWhy'], 'A replacement comes with its reason, and only then');
 });
 export type Claim = z.infer<typeof ClaimSchema>;
@@ -272,8 +280,10 @@ export const QuestionSchema = z.strictObject({
   why: Text(1000), proposedBy: ActorSchema, reviewedBy: ActorSchema.nullable(), lease: LeaseSchema.nullable(), createdAt: TimestampSchema,
 }).superRefine((question, ctx) => {
   if ((question.state === 'taken') !== (question.lease !== null)) issue(ctx, ['lease'], 'A taken question, and only that, holds a lease');
-  // Not the other way round: a person who points out a mistake goes into the fix lane.
-  if (question.lane === 'person' && question.from !== 'person' && question.from !== 'chat') issue(ctx, ['lane'], 'The person lane takes only what a person asked');
+  // A person who points out a mistake goes into the fix lane. The self lane is capped, so nothing a person asked may end up there.
+  const asked = question.from === 'person' || question.from === 'chat';
+  if (question.lane === 'person' && !asked) issue(ctx, ['lane'], 'The person lane takes only what a person asked');
+  if (question.lane === 'self' && asked) issue(ctx, ['lane'], 'What a person asked goes into the person or the fix lane');
 });
 export type Question = z.infer<typeof QuestionSchema>;
 /** The less sure the claim a question is about, the sooner it is worth asking. No claim at all counts as least sure. */
@@ -338,7 +348,10 @@ export const DriverMapSchema = z.strictObject({
   loops: List(z.array(NodeIdSchema).min(2).max(MAP_MAX_NODES), MAP_MAX_LOOPS),
   /** How many more drivers and open questions did not fit. */
   hidden: Int(100_000),
-  /** How many claims that lead to the topic are left out because they are being looked at again. Not part of `hidden`. */
+  /**
+   * How many claims that lead to the topic are left out because they are being looked at again. Not part of `hidden`.
+   * What reaches the topic only through one of them is not shown either, and is counted in neither number.
+   */
   underReview: Int(100_000),
   /** The latest moments at which the map came to look different, oldest first. Ask for the map `asOf` one of them to go back. */
   goBackTo: List(z.strictObject({ asOf: TimestampSchema, round: Int(1_000_000) }), MAP_MAX_MOMENTS),
