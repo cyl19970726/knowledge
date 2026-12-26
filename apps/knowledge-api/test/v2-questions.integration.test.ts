@@ -191,8 +191,8 @@ dbTest('a lease holds until it runs out, moves only with its own id, and an ende
     assert.equal((await internal.answered(context,question.id,hold)).state,'answered');
     await assert.rejects(internal.park(context,question.id,hold),code('QUESTION_LEASE_INVALID'));
 
-    assert.deepEqual([(await internal.put(context,seedOf('合成 租约'))).question.state,await take()],['answered',null],'the library asking again does not reopen it');
-    const reopened=await questions.putQuestion({...context,principal:{...context.principal,actor:{kind:'human',model:null}}},{...seedOf('合成 租约'),from:'person'},randomUUID());
+    assert.deepEqual([(await internal.put(context,seedOf('合成： 租约？'))).question.state,await take()],['answered',null],'the library asking again does not reopen it');
+    const reopened=await questions.putQuestion({...context,principal:{...context.principal,actor:{kind:'human',model:null}}},{...seedOf('合成： 租约？'),from:'person'},randomUUID());
     assert.deepEqual(reopened,{merged:true,question:{...question,from:'person',lane:'person'}});
     const fifth=(await take())!;assert.equal((await internal.park(context,question.id,fifth.lease.id)).state,'parked');
     assert.equal(await take(),null);
@@ -294,7 +294,7 @@ dbTest('the ledger leaves the epoch and every page alone, keeps its history, and
       invalidities:(await pool.query('SELECT count(*)::int AS n FROM ccl_knowledge_invalidities')).rows[0].n,valid:(await store.get(seed.projectId,seed.root))!.validity.valid});
     const before=await standing();assert.equal(before.valid,true);
     const {question}=await internal.put(context,seedOf('合成：不碰计数'));
-    await internal.put(context,seedOf('合成 不碰计数',{from:'person'}));
+    await internal.put(context,seedOf(' 合成: 不碰计数！',{from:'person'}));
     await internal.take(context,want());clock.at+=MINUTE;await questions.questions(context,{purpose:context.purpose,limit:10});
     const {assignment}=await internal.take(context,want());await internal.handBack(context,question.id,assignment!.lease.id);await internal.answered(context,question.id,assignment!.lease.id);
     assert.equal((await historyOf(pool,question.id)).length,7);

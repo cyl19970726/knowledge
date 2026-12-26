@@ -52,6 +52,7 @@ test('the same words about another thing, or under another question, are another
   const named=(...names:string[])=>names.map(name=>({name,pageRef:null}));
   assert.notEqual(scope(named('甲厂')),scope(named('乙厂')));assert.notEqual(scope(named('甲厂')),scope([]));
   assert.equal(scope(named('甲厂','乙厂')),scope(named('乙厂','甲厂 ','甲厂')),'in any order');
+  assert.equal(scope(named('OpenCo')),scope(named(' ＯｐｅｎＣＯ')),'a name goes by the key that names have everywhere, not by that of a question');assert.notEqual(scope(named('OpenCo')),scope(named('OpenCo Inc')));
   assert.equal(scope([{name:'甲厂',pageRef:ref(page)}]),scope([{name:'甲工厂',pageRef:ref(page)}]),'two names of one page');
   assert.notEqual(scope([{name:'甲厂',pageRef:ref(page)}]),scope([{name:'甲厂',pageRef:ref(other)}]));
   assert.notEqual(scope([],{parent:page}),scope([],{parent:other}));

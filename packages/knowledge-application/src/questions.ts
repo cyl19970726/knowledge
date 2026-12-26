@@ -1,5 +1,5 @@
 import type {z} from 'zod';
-import {DEFAULT_RULES,type Assignment,type Endpoint,type Lease,type Question,type QuestionDraft,type Rules,type V2_PORTS} from '@commerce/knowledge-contracts/v2';
+import {DEFAULT_RULES,nameKey,type Assignment,type Endpoint,type Lease,type Question,type QuestionDraft,type Rules,type V2_PORTS} from '@commerce/knowledge-contracts/v2';
 import type {KnowledgeRef} from '@commerce/knowledge-contracts';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import type {ReadContext} from './index.ts';
@@ -85,9 +85,9 @@ export function questionKey(text:string):string{
   // A text of nothing but marks keeps them.
   return plain.replace(/[?!.。 ]+$/u,'')||plain;
 }
-/** What a question hangs on. When starts work, asked about one plant and asked about another, are two questions. */
+/** What a question hangs on. When starts work, asked about one plant and asked about another, are two questions. A name is a name here as everywhere else, whatever its case. */
 export function questionScope(seed:Pick<QuestionSeed,'parent'|'about'|'pageRef'>):{parent:string|null;about:string[]}{
-  const thing=({name,pageRef}:Endpoint)=>pageRef?`page:${pageRef.objectId}`:`name:${questionKey(name)}`;
+  const thing=({name,pageRef}:Endpoint)=>pageRef?`page:${pageRef.objectId}`:`name:${nameKey(name)}`;
   // Without a thing it is about, the page it was raised on is the only thing that tells it from the same words elsewhere.
   const about=seed.about.length?seed.about.map(thing):seed.pageRef?[`page:${seed.pageRef.objectId}`]:[];
   return {parent:seed.parent,about:[...new Set(about)].sort()};
