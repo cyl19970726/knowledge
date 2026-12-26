@@ -30,12 +30,11 @@ export function neighbours(placed: Placed, a: Box, b: Box): boolean {
 }
 
 function endsOf(placed: Placed): Map<string, [End, End]> {
-  const crowd = (box: Box, side: 'left' | 'right') => placed.lines.filter(line => {
-    const other = line.from === box.id ? line.to : line.to === box.id ? line.from : null;
-    if (other === null) return false;
-    const there = placed.boxes.get(other)!;
-    return there.layer !== box.layer && (there.layer > box.layer ? 'left' : 'right') === side;
-  }).length;
+  const crowds = { left: new Map<string, number>(), right: new Map<string, number>() };
+  for (const line of placed.lines) {
+    const from = placed.boxes.get(line.from)!, to = placed.boxes.get(line.to)!;
+    for (const [box, there] of from.layer === to.layer ? [] : [[from, to], [to, from]]) { const side = crowds[there.layer > box.layer ? 'left' : 'right']; side.set(box.id, (side.get(box.id) ?? 0) + 1); }
+  }
   return new Map(placed.lines.map((line): [string, [End, End]] => {
     const from = placed.boxes.get(line.from)!, to = placed.boxes.get(line.to)!;
     if (from.layer !== to.layer) {
@@ -54,7 +53,7 @@ function endsOf(placed: Placed): Map<string, [End, End]> {
     // To go round the boxes in between, use the side where fewer lines end.
     const passed = [...placed.boxes.values()].filter(box => box.layer === from.layer
       && middle(box) > Math.min(middle(from), middle(to)) && middle(box) < Math.max(middle(from), middle(to)));
-    const count = (side: 'left' | 'right') => passed.reduce((sum, box) => sum + crowd(box, side), 0);
+    const count = (side: 'left' | 'right') => passed.reduce((sum, box) => sum + (crowds[side].get(box.id) ?? 0), 0);
     const side: Side = count('right') <= count('left') ? 'right' : 'left';
     return [line.id, [
       { line, box: from, side, toward: middle(to), turn: down ? 1 : -1, reach },
@@ -68,7 +67,8 @@ function portsOf(ends: Map<string, [End, End]>): Map<End, Point> {
   const groups = new Map<string, End[]>();
   for (const pair of ends.values()) for (const end of pair) {
     const key = `${end.box.id} ${end.side}`;
-    groups.set(key, [...groups.get(key) ?? [], end]);
+    const group = groups.get(key);
+    if (group) group.push(end); else groups.set(key, [end]);
   }
   const ports = new Map<End, Point>();
   for (const group of groups.values()) {
@@ -151,9 +151,9 @@ export type Measured = { crossings: number; throughBoxes: number; length: number
 /** Counts on the lines as drawn, not on the layout's own estimate. Undrawn lines are skipped. */
 export function measure(placed: Placed, all = routeLines(placed)): Measured {
   let crossings = 0, throughBoxes = 0, length = 0;
-  const lines = new Map(placed.lines.map(line => [line.id, line])), routes = all.filter(route => lines.get(route.id)!.drawn);
+  const lines = new Map(placed.lines.map(line => [line.id, line])), routes = all.filter(route => lines.get(route.id)!.drawn), extents = routes.map(route => around(route.points));
   routes.forEach((route, index) => {
-    for (const other of routes.slice(index + 1)) crossings += crossingsBetween(route.points, other.points);
+    for (let i = index + 1; i < routes.length; i += 1) crossings += crossingsBetween(route.points, routes[i].points, extents[index], extents[i]);
     const line = lines.get(route.id)!;
     for (const box of placed.boxes.values()) {
       if (box.id !== line.from && box.id !== line.to && route.points.some(p => p.x > box.x + 1 && p.x < box.x + box.w - 1 && p.y > box.y + 1 && p.y < box.y + box.h - 1)) throughBoxes += 1;
@@ -162,13 +162,27 @@ export function measure(placed: Placed, all = routeLines(placed)): Measured {
   });
   return { crossings, throughBoxes, length: Math.round(length) };
 }
-function crossingsBetween(a: Point[], other: Point[]): number {
-  // Shift one line slightly first: two lines that meet exactly at a sampled point would otherwise be missed.
-  const b = other.map(p => ({ x: p.x + 0.0131, y: p.y + 0.0177 }));
-  const side = (p: Point, q: Point, r: Point) => Math.sign((q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x));
+type Around = { left: number; right: number; top: number; bottom: number };
+const around = (points: Point[]): Around => {
+  let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
+  for (const { x, y } of points) { if (x < left) left = x; if (x > right) right = x; if (y < top) top = y; if (y > bottom) bottom = y; }
+  return { left, right, top, bottom };
+};
+// Shift one line slightly first: two lines that meet exactly at a sampled point would otherwise be missed.
+const DX = 0.0131, DY = 0.0177;
+const side = (px: number, py: number, qx: number, qy: number, rx: number, ry: number) => (qx - px) * (ry - py) - (qy - py) * (rx - px);
+/** Lines and pieces of lines that are nowhere near each other cannot cross, so only the rest are worked out. */
+function crossingsBetween(a: Point[], b: Point[], near: Around, other: Around): number {
+  if (near.right < other.left + DX || other.right + DX < near.left || near.bottom < other.top + DY || other.bottom + DY < near.top) return 0;
   let count = 0;
-  for (let i = 1; i < a.length; i += 1) for (let j = 1; j < b.length; j += 1) {
-    if (side(a[i - 1], a[i], b[j - 1]) * side(a[i - 1], a[i], b[j]) < 0 && side(b[j - 1], b[j], a[i - 1]) * side(b[j - 1], b[j], a[i]) < 0) count += 1;
+  for (let i = 1; i < a.length; i += 1) {
+    const { x: px, y: py } = a[i - 1], { x: qx, y: qy } = a[i], left = Math.min(px, qx), right = Math.max(px, qx), top = Math.min(py, qy), bottom = Math.max(py, qy);
+    if (right < other.left + DX || left > other.right + DX || bottom < other.top + DY || top > other.bottom + DY) continue;
+    for (let j = 1; j < b.length; j += 1) {
+      const rx = b[j - 1].x + DX, sx = b[j].x + DX, ry = b[j - 1].y + DY, sy = b[j].y + DY;
+      if ((rx < left && sx < left) || (rx > right && sx > right) || (ry < top && sy < top) || (ry > bottom && sy > bottom)) continue;
+      if (side(px, py, qx, qy, rx, ry) * side(px, py, qx, qy, sx, sy) < 0 && side(rx, ry, sx, sy, px, py) * side(rx, ry, sx, sy, qx, qy) < 0) count += 1;
+    }
   }
   return count;
 }
