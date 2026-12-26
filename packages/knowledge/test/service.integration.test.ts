@@ -6,6 +6,7 @@ import pg from 'pg';
 import { migrateKnowledge } from '../src/migrations.ts';
 import { createKnowledgeStore } from '../src/store.ts';
 import { createKnowledgeService, type KnowledgeReviewPolicy } from '../src/service.ts';
+import { ProposeChangeSchema } from '../src/schemas.ts';
 import { navigationWikiScope, renderNavigationWiki } from '../src/navigation-wiki.ts';
 import type { KnowledgeRevision, KnowledgeStore } from '../src/types.ts';
 import { caseRevision, claimRevision, mediaCitation, proposal, ref, scope, sha, sourceCitation, SyntheticAnalysis, SyntheticSources, timestamp } from './service-fixtures.ts';
@@ -77,6 +78,24 @@ dbTest('published case can be withdrawn after its analysis source becomes invali
   assert.deepEqual(await e.store.head(e.projectId,nextRef.objectId),nextRef);
   assert.equal((await e.knowledge.get(e.projectId,nextRef))?.validity.valid,false);
   assert.equal((await e.knowledge.history(e.projectId,nextRef.objectId)).length,2);
+}));
+
+dbTest('a hand-made reference pack is refused and nothing is staged', {timeout:60_000}, async()=>withKnowledge(async e=>{
+  const packRef=ref();
+  const pack:KnowledgeRevision={kind:'reference_pack',ref:packRef,projectId:e.projectId,title:'hand-made pack',body:'hand-made pack',scope:scope(e.product),
+    dependencies:[],sourceGroups:[],artifactRef:null,createdAt:timestamp,analysisQuality:null,
+    content:{pack:{schemaVersion:'1.0',ref:packRef,projectId:e.projectId,purpose:'creative_reference',productVersionRef:e.product,
+      selectedCases:[],selectedPatterns:[],counterexamples:[],productFacts:[],restrictions:[],unknowns:[],omissions:[],
+      tokenBudget:100,tokenUsed:1,createdAt:timestamp},
+      task:{productVersionRef:e.product,purpose:'creative_reference',goal:'awareness',audience:'adults',market:'US',language:'en',
+        production:['phone'],query:'hook',tokenBudget:100,maxItems:1},
+      decisions:[],contextText:'synthetic context',tokenCounter:'synthetic',knowledgeEpoch:0}};
+  const input=proposal(e.projectId,[pack]);
+  // The shape itself is valid, so the refusal below comes from the service rule and not from the schema.
+  assert.equal(ProposeChangeSchema.safeParse(input).success,true);
+  await assert.rejects(e.knowledge.propose(input),{name:'KnowledgeError',code:'PACK_BUILDER_REQUIRED',status:422});
+  assert.equal(await e.store.getByRequestKey(e.projectId,input.requestKey),null);
+  assert.equal(await e.store.head(e.projectId,packRef.objectId),null);
 }));
 
 dbTest('wiki navigation rejects missing and cross-project exact revisions', {timeout:60_000}, async()=>withKnowledge(async e=>{
