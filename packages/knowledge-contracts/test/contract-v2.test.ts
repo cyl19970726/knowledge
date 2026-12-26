@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CONTRACT_VERSION } from '../src/index.js';
-import { AnswerSchema, CONTRACT_VERSION_V2, ClaimDraftSchema, ClaimSchema, DEFAULT_RULES, DriverMapSchema, EnvelopeV2Schema, PageDraftSchema, PageSchema, PutBackRequestSchema, QuestionDraftSchema, QuestionSchema, RoundSchema, PutBackResultSchema, ReadDraftResultSchema, ReadSourceRequestSchema, RulesSchema, SearchResultSchema, SourceSchema, StateChangeSchema, V2_PORTS, claimsToReview, confidenceOf, driveIsBacked, isComparable, latestSame, saysTheSame, saysTheSameAgainstMore, uncertaintyOf, type Backing, type Claim, type PageDraft } from '../src/v2/index.js';
+import { AnswerSchema, CONTRACT_VERSION_V2, ClaimDraftSchema, ClaimSchema, DEFAULT_RULES, DriverMapSchema, EnvelopeV2Schema, PageDraftSchema, PageSchema, PutBackRequestSchema, QuestionDraftSchema, QuestionSchema, RoundSchema, PutBackResultSchema, ReadDraftResultSchema, ReadSourceRequestSchema, RulesSchema, SearchResultSchema, SourceSchema, StateChangeSchema, V2_PORTS, claimsToReview, confidenceOf, driveIsBacked, isComparable, latestSame, saysTheSame, saysTheSameAgainstMore, saysTheSameWithLess, uncertaintyOf, type Backing, type Claim, type PageDraft } from '../src/v2/index.js';
 import { SYNTHETIC_NOTICE, createDemo } from '../src/v2/demo.js';
 
 const demo = createDemo();
@@ -121,7 +121,7 @@ test('the gate needs a passage that says so or two sources for a direction; a pu
 
 test('a replaced claim names what replaced it; one that is settled may have a successor and keep its state; one in force has none', () => {
   const base = claim('drives'), other = { id: base.id, version: demo.question.id };
-  for (const replacedWhy of ['was_wrong', 'has_changed', 'more_support', 'more_opposition']) assert.equal(ok(ClaimSchema, { ...base, state: 'replaced', replacedBy: other, replacedWhy }), true, replacedWhy);
+  for (const replacedWhy of ['was_wrong', 'has_changed', 'more_support', 'more_opposition', 'less_support']) assert.equal(ok(ClaimSchema, { ...base, state: 'replaced', replacedBy: other, replacedWhy }), true, replacedWhy);
   assert.equal(ok(ClaimSchema, { ...base, state: 'replaced', replacedBy: other }), false);
   assert.equal(ok(ClaimSchema, { ...base, state: 'replaced' }), false);
   assert.equal(ok(ClaimSchema, { ...base, replacedWhy: 'was_wrong' }), false);
@@ -169,6 +169,11 @@ test('more support means more: no support is lost, and neither the opposition no
   const against = (change: Partial<Claim>, from = before) => saysTheSameAgainstMore(from, { ...from, ...change }), more = { opposes: [...before.opposes, other] };
   assert.deepEqual([against(more), against({ ...more, supports: [...before.supports, other] }), against({ opposes: [other] }, { ...before, opposes: [] })], [true, true, true], 'the same words with more against them');
   assert.deepEqual([against({}), against({ opposes: [] }), against({ opposes: [other] }), against({ ...more, supports: [one!] }), against({ ...more, text: 'x' }), against({ ...more, because: before.because.slice(1) })], [false, false, false, false, false, false], 'and nothing else moved');
+  const less = (change: Partial<Claim>, from = before) => saysTheSameWithLess(from, { ...from, ...change }), fewer = { supports: [one!] };
+  assert.deepEqual([less(fewer), less({ supports: [two!] })], [true, true], 'the same words with less behind them');
+  assert.deepEqual([less({}), less({ supports: [] }), less({ supports: [other] }), less({ supports: [one!, other] }), less({ supports: [...before.supports, other] })], [false, false, false, false, false], 'something went, something is left, and nothing is new');
+  assert.deepEqual([less({ ...fewer, opposes: [] }), less({ ...fewer, ...more }), less({ ...fewer, text: 'x' }), less({ ...fewer, because: before.because.slice(1) })], [false, false, false, false], 'and nothing else moved');
+  assert.deepEqual([same(fewer), against(fewer)], [false, false]);
   assert.deepEqual([same({ because: before.because.slice(1) }), same({ because: [...before.because, demo.claims[0]!] }), same({ because: [{ ...before.because[0]!, version: demo.question.id }, ...before.because.slice(1)] })], [false, false, false], 'other claims underneath');
 });
 
@@ -196,6 +201,7 @@ test('what leans on a claim is judged by its latest version, however often it on
     assert.deepEqual(names([first, make(plain, 'roof', 2, { state }), ...rest]), hit ? ['answer/1', 'above/1'] : [], state);
   assert.deepEqual(names([first, make(plain, 'roof', 2, { ...gives('roof', 3, 'more_support'), state: 'withdrawn' }), make(plain, 'roof', 3), ...rest]), ['answer/1', 'above/1'], 'a withdrawn version is not passed over');
   assert.deepEqual(names([make(plain, 'roof', 1, gives('roof', 2, 'more_opposition')), make(plain, 'roof', 2, { state: 'contested' }), ...rest]), ['answer/1', 'above/1'], 'more against it is a reason to look again');
+  assert.deepEqual(names([make(plain, 'roof', 1, gives('roof', 2, 'less_support')), make(plain, 'roof', 2), ...rest]), ['answer/1', 'above/1'], 'so is less behind it');
   assert.deepEqual(names([first, ...rest]), ['answer/1', 'above/1'], 'a version that is not there holds nothing up');
   assert.equal(latestSame(ref('roof'), [first]), null);
 });

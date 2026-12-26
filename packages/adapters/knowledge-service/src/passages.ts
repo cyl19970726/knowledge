@@ -13,8 +13,9 @@ const cuttable=`v.payload #>> '{custody,mode}'='managed_copy' AND v.payload->>'s
 /** A null `passage_cut` marks a source stored before cuts were recorded: it belongs to cut 1 whatever the current version is. */
 const cutOf='COALESCE(v.passage_cut,1)';
 /** The one gate in front of a source's own words. $1..$4 name the exact version, $5 the reader. */
-const readableVersion=`FROM ccl_knowledge_source_versions v JOIN ccl_knowledge_source_heads h USING(project_id,space_id,object_id)
-      WHERE v.project_id=$1 AND v.space_id=$2 AND v.object_id=$3 AND v.version_id=$4 AND NOT h.revoked AND h.readers ? $5 AND ${cuttable}`;
+const readable=(which:string)=>`FROM ccl_knowledge_source_versions v JOIN ccl_knowledge_source_heads h USING(project_id,space_id,object_id)
+      WHERE v.project_id=$1 AND v.space_id=$2 AND ${which} AND NOT h.revoked AND h.readers ? $5 AND ${cuttable}`;
+const readableVersion=readable('v.object_id=$3 AND v.version_id=$4');
 
 /** Derived rows: they can be deleted and cut again. What makes that repeatable, `passage_cut`, lives with the source version. */
 export async function migrateSourcePassages(pool:Pool):Promise<void>{await pool.query(`
@@ -63,6 +64,13 @@ export async function readableSource(db:Pick<PoolClient,'query'>,context:ReadCon
     [ref.projectId,ref.spaceId,ref.objectId,ref.versionId,context.principal.id])).rows[0];
   if(!row)throw new KnowledgeError('SOURCE_UNREADABLE','Source content is unavailable or revoked',403);
   assertDigest(ref,row.payload.contentDigest);return row;
+}
+
+/** The same gate for many at once, without their words. */
+export async function unreadableSources(db:Pick<PoolClient,'query'>,{scope,principal}:ReadContext,refs:readonly KnowledgeRef[]):Promise<KnowledgeRef[]>{
+  const open=new Set((await db.query<{version:string}>(`SELECT v.object_id||'/'||v.version_id AS version ${readable('(v.object_id::text,v.version_id::text) IN (SELECT * FROM unnest($3::text[],$4::text[]))')}`,
+    [scope.projectId,scope.spaceId,refs.map(ref=>ref.objectId),refs.map(ref=>ref.versionId),principal.id])).rows.map(row=>row.version));
+  return refs.filter(ref=>ref.projectId!==scope.projectId||ref.spaceId!==scope.spaceId||!open.has(`${ref.objectId}/${ref.versionId}`));
 }
 
 export interface SkippedSource {spaceId:string;objectId:string;versionId:string;reason:string}

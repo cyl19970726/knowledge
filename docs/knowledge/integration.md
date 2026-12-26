@@ -227,11 +227,13 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 | `/put-back` | 放一份原件进来，可以写明是为哪道题找的 | `sources:write`，另要那个来源接口和使用规则的权限 | 要 |
 | `/read-source` | 读一份原件：标题、特征、每一段的原话、每一段是听谁说的 | 能读这份原件就行 | 不要 |
 
-- **现在只收原件**。`what` 填 `report` 或 `withdraw`，退 `PUT_BACK_KIND_UNSUPPORTED`。只存地址的原件和调用者反馈切不成段，退 `PUT_BACK_TEXT_REQUIRED`。
+- **现在只收原件**。`what` 填 `report` 或 `withdraw`，退 `PUT_BACK_KIND_UNSUPPORTED`。只存地址的原件和调用者反馈切不成段，正文全是空白的没东西可读，都退 `PUT_BACK_TEXT_REQUIRED`。
+- **存不下的字先拒**：空字符、半个表情（落单的代理项）数据库存不下，退 `TEXT_NOT_STORABLE`，写明是哪一格、第几个字。老的登记接口也一样。
 - **一起成一起败**：核题、存原件、标题、特征在一个事务里。存好以后才起后面的活；后面的活没起来，回 `PUT_BACK_UNFINISHED`，`commitStatus` 是 `committed`，拿原来的键再送一次就补上。
-- **同一份再送一次**：同一个人、同一版、内容没变，`expectedSourceHead` 填现在这一版，只改标题和特征，不出新版本。同一版的内容变了，退 `SOURCE_VERSION_CONFLICT`。
-- **特征记在谁名下**：人填的，后来的模型和程序都改不动。模型只能改自己填的。没登记型号的智能体不能带特征，退 `FEATURE_MODEL_REQUIRED`。没采用的不会单说，读一次就看得到。
-- **读不到的**：没有这份、撤回了、不在读者名单里，回的都是同一句 `NOT_FOUND`。
+- **同一份再送一次**：同一个人、同一版、内容没变，`expectedSourceHead` 填现在这一版，只改标题和特征，不出新版本，不让任何页失效。发布者和日期也算特征，改了照收；没填的不算改。同一版的内容变了，退 `SOURCE_VERSION_CONFLICT`。
+- **送新的一版**：靠着上一版的页要重新看，和老的登记接口一样。
+- **特征记在谁名下**：人填的，后来的模型和程序都改不动，别人再送一次也改不动。模型只能改自己填的，人可以改模型填的。没登记型号的智能体不能带特征，退 `FEATURE_MODEL_REQUIRED`。没采用的不会单说，读一次就看得到。
+- **读不到的**：没有这份、撤回了、不在读者名单里，回的都是同一句 `NOT_FOUND`。这一段是听另一份原件说的、而那一份读不到，`heardFrom` 就空着，`limitations` 里写“另有出处，你看不到”，不给它的号。
 - `putBack` 的请求里没有 `purpose` 这一格，要写在网址参数里，不写按 `exploration_reading` 算。
 - 哪些判断靠着这一段（`leanedOnBy`），现在一直是空的，等判断的账接上。
 
