@@ -1,9 +1,9 @@
 import type {Pool} from 'pg';
-import {modelFamily,type CapabilityContext} from '@commerce/knowledge-application';
+import {areTwoFamilies,type CapabilityContext} from '@commerce/knowledge-application';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 
 /**
- * A reviewing agent may not approve pages its own model wrote, unless the space is named in `sameModelSpaces`.
+ * A reviewing agent may not approve pages its own model wrote, or a model nobody here knows, unless the space is named in `sameModelSpaces`.
  * That the reviewer is another principal is checked with the decision itself and has no setting.
  */
 export async function assertReviewerModel(pool:Pool,context:CapabilityContext,ticketId:string,sameModelSpaces:ReadonlySet<string>):Promise<void>{
@@ -13,6 +13,6 @@ export async function assertReviewerModel(pool:Pool,context:CapabilityContext,ti
   const row=(await pool.query<{writer:string|null}>(`SELECT COALESCE(c.result#>>'{provider,modelReturned}',c.result#>>'{provider,modelRequested}') AS writer
     FROM ccl_knowledge_review_tickets t JOIN ccl_knowledge_compilations c ON c.id::text=t.target_id::text AND c.project_id=t.project_id AND c.space_id=t.space_id
     WHERE t.id=$1 AND t.project_id=$2 AND t.space_id=$3 AND t.state='pending'`,[ticketId,context.scope.projectId,context.scope.spaceId])).rows[0];
-  if(row?.writer&&(!reviewer.model||modelFamily(reviewer.model)===modelFamily(row.writer)))
+  if(row?.writer&&(!reviewer.model||!areTwoFamilies(reviewer.model,row.writer)))
     throw new KnowledgeError('REVIEW_SAME_MODEL','The model that wrote these pages cannot approve them',403);
 }

@@ -2102,7 +2102,7 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 <tbody>
 <tr>
 <td><code>/put-question</code></td>
-<td>放一道题。问的是同一样东西、上一级也相同、只差空格、标点、大小写、全半角的，并成一道</td>
+<td>放一道题。问的是同一样东西、上一级也相同、只差空格、标点、大小写、全半角的，并成一道；会变意思的不并，像 GB 和 Gb、1.5 和 15、-5 和 5</td>
 <td><code>questions:write</code></td>
 <td>要</td>
 </tr>
@@ -3429,7 +3429,7 @@ make docs-knowledge-check
 </tr>
 <tr>
 <td><code>KNOWLEDGE_CLAUDE_LOCAL_MODELS</code></td>
-<td>按角色换模型，只收 <code>haiku</code> 和 <code>sonnet</code>，例如 <code>ask=sonnet</code>。默认审稿 <code>review_agent</code> 用 <code>sonnet</code>，其余用 <code>haiku</code>。写页和审稿设成同一个，启动就报错，除非这个进程管的每个分库都写在下面的 <code>KNOWLEDGE_REVIEW_SAME_MODEL_SPACES</code> 里。</td>
+<td>按角色换模型，只收全名 <code>claude-haiku-5-5</code> 和 <code>claude-sonnet-5-6</code>，例如 <code>ask=claude-sonnet-5-6</code>；写简称启动就报错，错误里有该填的全名。默认审稿 <code>review_agent</code> 用 <code>claude-sonnet-5-6</code>，其余用 <code>claude-haiku-5-5</code>。写页和审稿设成同一个，启动就报错，除非这个进程管的每个分库都写在下面的 <code>KNOWLEDGE_REVIEW_SAME_MODEL_SPACES</code> 里。</td>
 </tr>
 <tr>
 <td><code>KNOWLEDGE_CLAUDE_LOCAL_COMMAND</code></td>
@@ -3441,6 +3441,11 @@ make docs-knowledge-check
 </tr>
 </tbody>
 </table></div>
+<p><strong>从写简称的旧版升上来：</strong></p>
+<ul>
+<li>两处的模型名都要改成全名：API 的 <code>KNOWLEDGE_CLAUDE_LOCAL_MODELS</code>，和审阅进程的 <code>KNOWLEDGE_REVIEW_AGENT_CLAUDE_LOCAL_MODELS</code>。</li>
+<li>先让没做完的活做完，再升。模型名算在幂等键里，名字一换，拿旧键重试会报冲突，或者重做一遍。</li>
+</ul>
 <p>外发规则和遮名字的规则与 API 接法相同。审阅 agent 的同名设置加前缀 <code>KNOWLEDGE_REVIEW_AGENT_CLAUDE_LOCAL_</code>，这时不用填 <code>KNOWLEDGE_REVIEW_AGENT_SPEND_FILE</code>。</p>
 <p>命令在一个空的临时文件夹里跑，用完就删；进程被杀时，命令和它起的东西跟着停；没来得及删的文件夹，下次启动时清掉。资料只从标准输入进；系统提示词放在私有文件里，不写在命令行上。不给它任何工具，不读任何设置，也不把 <code>ANTHROPIC_API_KEY</code> 传给它。</p>
 <ul>
@@ -3448,11 +3453,12 @@ make docs-knowledge-check
 <li>这个命令会把登录账号的邮箱放在资料前面，这里用它的扩展点去掉了。去不去得掉要看命令的版本，所以只用验过的版本。另外，回答里出现资料里没有的邮箱地址，整份退回，报 <code>MODEL_ADDED_ADDRESS</code>；这一道只管回答，拦不住地址发给模型。账和报错里都不写那个地址。</li>
 </ul>
 <p><strong>只用验过的版本。</strong> 每次调用前先问命令的版本，没验过就不把资料交给它，报 <code>MODEL_COMMAND_UNCHECKED</code>，不算次数；回答里报的版本对不上，回答也不要，算一次。两种都停十分钟。</p>
+<p><strong>只收点了名的模型。</strong> 每次回答都看是哪个模型答的（字写得最多的那个），和要的全名差一个字也不收，报 <code>MODEL_COMMAND_FAILED</code>，算一次。</p>
 <p><strong>升级 <code>claude</code> 以后先跑下面这条</strong>，两个测试都过了，再把版本号加进 <code>packages/adapters/knowledge-claude/src/command-versions.ts</code>，重新打包、重启。它用真的命令接一个本机假服务器，不调模型，也不用登录，看本机文件的内容、账号的邮箱有没有跟着发出去，再看几种失败认不认得出。装好依赖、跑过 <code>npm run build:knowledge-server</code> 以后，在仓库根目录：</p>
 <pre><code class="language-sh">KNOWLEDGE_TEST_CLAUDE_COMMAND=&quot;$(command -v claude)&quot; node --import tsx --test packages/adapters/knowledge-claude/test/local-command.real.test.ts
 </code></pre>
 <p>要重新登录时报 <code>MODEL_LOGIN_REQUIRED</code>，额度用完报 <code>MODEL_RATE_LIMITED</code>，服务出故障、断网报 <code>MODEL_UNAVAILABLE</code>。这三种不算次数，之后十分钟内不再启动命令，审稿单留在队里等下一轮。到了次数上限报 <code>MODEL_CALL_LIMIT_REACHED</code>。启动以后先问版本，15 秒还没答，也报 <code>MODEL_UNAVAILABLE</code>，资料还没给它。正式那次超时报 <code>MODEL_CALL_STOPPED</code>，算一次；一次最长多久，取设置的秒数和作业剩下的时间里短的那个，所以作业自己先知道结果。账的最后一行只写了一半，跳过并记一笔；坏在中间的报 <code>MODEL_LEDGER_DAMAGED</code>，停下来等人修，因为上限数不准了。这些结果都是确定的，作业记为 <code>failed</code>，不会停在 <code>outcome_unknown</code>。</p>
-<p>不论用哪种接法，审阅 agent 都不能放行同一个模型写的页（<code>REVIEW_SAME_MODEL</code>，同一系列的不同版本也算同一个），这种单子转给人。主体文件里 agent 的 <code>model</code> 要照实填，没填也不能放行。审阅进程每一轮开头都问一次接口，看主体文件里把自己写成了什么：不是 <code>agent</code>、没写模型，或者写的和真在用的不是同一系列，就停下退出，一张也不审。改对主体文件、重启 API 再开。某个分库确实要用同一个模型审，把它的空间 id 写进 <code>KNOWLEDGE_REVIEW_SAME_MODEL_SPACES</code>（逗号分隔，默认空），API 和审阅 agent 都要设；没写进去的分库照旧不许。这会放松检查，要使用者同意。写的和审的必须是两个主体，这条没有开关。</p>
+<p>不论用哪种接法，审阅 agent 都不能放行同一个模型写的页（<code>REVIEW_SAME_MODEL</code>，同一系列的不同版本也算同一个，名字认不出的也当同一个），这种单子转给人。主体文件里 agent 的 <code>model</code> 要照实填，没填也不能放行。审阅进程每一轮开头都问一次接口，看主体文件里把自己写成了什么：不是 <code>agent</code>、没写模型，或者写的和真在用的不是同一系列，就停下退出，一张也不审。改对主体文件、重启 API 再开。某个分库确实要用同一个模型审，把它的空间 id 写进 <code>KNOWLEDGE_REVIEW_SAME_MODEL_SPACES</code>（逗号分隔，默认空），API 和审阅 agent 都要设；没写进去的分库照旧不许。这会放松检查，要使用者同意。写的和审的必须是两个主体，这条没有开关。</p>
 <p>其余的仓库测试只用一个假的 <code>claude</code> 命令，不调模型。</p>
 <h3 id="knowledge-operations--一天的额度按道分开发工作树候选">一天的额度按道分（开发工作树候选）</h3>
 <p>额度可以给“人问的”留一份。设了 <code>personShare</code>（0 到 1）以后，“改错的”和“自己想问的”两条道合起来，只能用到一天额度的 <code>1 − personShare</code>；人问的能一直用到一天的上限。API 按美元算，本机的 <code>claude</code> 命令按次数算，规矩是同一条。</p>
@@ -3480,6 +3486,7 @@ make docs-knowledge-check
 <ul>
 <li>是两个主体。这条没有开关。</li>
 <li>都登记成 <code>agent</code>，都写了 <code>model</code>。</li>
+<li>型号的名字认得出。认得的只有 Haiku、Sonnet、Opus、Fable 四个系列，拼错的、别家的都不启动，报错里写明是哪个名字。</li>
 <li>不是同一系列的模型。写的人能用的每个分库都列在 <code>KNOWLEDGE_REVIEW_SAME_MODEL_SPACES</code> 里，才准相同。</li>
 <li>写的人够得着的分库和用途，审的人都够得着。</li>
 </ul>

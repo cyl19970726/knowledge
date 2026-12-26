@@ -19,7 +19,8 @@ if(plan.hang){require('node:child_process').spawn('sleep',['30'],{stdio:'inherit
 else{process.stdout.write(plan.raw??[{type:'system',subtype:'init',slash_commands:['login'],claude_code_version:plan.answeredBy??version},{type:'assistant'},plan.reply].map(event=>JSON.stringify(event)).join('\\n')+'\\n');process.stderr.write(plan.stderr??'');process.exitCode=plan.exit??0;}
 `;
 const usage={inputTokens:900,outputTokens:100,cacheReadInputTokens:20,cacheCreationInputTokens:30,costUSD:0.01};
-const good=(output:unknown,model='claude-haiku-5-5')=>({reply:{type:'result',subtype:'success',is_error:false,num_turns:2,result:'not this',structured_output:output,
+const HAIKU='claude-haiku-5-5',SONNET='claude-sonnet-5-6';
+const good=(output:unknown,model=HAIKU)=>({reply:{type:'result',subtype:'success',is_error:false,num_turns:2,result:'not this',structured_output:output,
   stop_reason:'end_turn',total_cost_usd:0.0123,modelUsage:{[model]:usage}}});
 const folders:string[]=[];
 after(()=>{for(const folder of folders)rmSync(folder,{recursive:true,force:true});});
@@ -28,7 +29,7 @@ function setup(plan:object,change:Partial<LocalClaudeConfig>={},more:Partial<Par
   writeFileSync(command,FAKE);chmodSync(command,0o755);
   const say=(next:object)=>writeFileSync(join(folder,'plan.json'),JSON.stringify(next));say(plan);
   const config:LocalClaudeConfig={command,ledgerFile:join(folder,'calls.jsonl'),callsPerRound:40,callsPerDay:200,secondsPerCall:20,
-    models:{ask:'haiku',source_plan:'haiku',wiki_compile:'haiku',relation_judgment:'haiku',review_agent:'sonnet'},...change};
+    models:{ask:HAIKU,source_plan:HAIKU,wiki_compile:HAIKU,relation_judgment:HAIKU,review_agent:SONNET},...change};
   const seen=()=>existsSync(join(folder,'seen.jsonl'))?readFileSync(join(folder,'seen.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line)):[];
   return {config,ports:createLocalClaudePorts({config,...more}),seen,say};
 }
@@ -43,9 +44,9 @@ test('the command gets no tools, no file reading, no settings and no keys; mater
   try{
     const {ports,seen}=setup(good({ok:true}));
     const result=await ports.forRole('ask').call(input);
-    assert.deepEqual([result.outcome,result.text,result.modelRequested,result.modelReturned,result.costUsd],['completed','{"ok":true}','haiku','claude-haiku-5-5',0]);
+    assert.deepEqual([result.outcome,result.text,result.modelRequested,result.modelReturned,result.costUsd],['completed','{"ok":true}',HAIKU,HAIKU,0]);
     const [call]=seen(),value=(flag:string)=>call.args[call.args.indexOf(flag)+1];
-    assert.equal(value('--tools'),'');assert.equal(value('--setting-sources'),'');assert.equal(value('--model'),'haiku');
+    assert.equal(value('--tools'),'');assert.equal(value('--setting-sources'),'');assert.equal(value('--model'),HAIKU);
     for(const flag of ['-p','--strict-mcp-config','--restricted','--disable-slash-commands','--no-session-persistence'])assert.ok(call.args.includes(flag),flag);
     assert.deepEqual(JSON.parse(value('--settings')),{permissions:{deny:['Read','Read(//**)']}});
     assert.deepEqual(JSON.parse(value('--json-schema')),outputFormat.schema);
@@ -62,7 +63,7 @@ test('each call is written down with role, model, time and size; the list price 
   const {ports}=setup(good({ok:true},'claude-sonnet-5-6'));
   await ports.forRole('review_agent','round-1').call({...input,maxMoneyUsd:0.000001});
   const [call]=ports.ledger.calls();
-  assert.deepEqual([call.role,call.round,call.model,call.modelReturned,call.state,call.listPriceUsd],['review_agent','round-1','sonnet','claude-sonnet-5-6','done',0.0123]);
+  assert.deepEqual([call.role,call.round,call.model,call.modelReturned,call.state,call.listPriceUsd],['review_agent','round-1',SONNET,SONNET,'done',0.0123]);
   assert.deepEqual(call.usage,{inputTokens:900,outputTokens:100,cacheReadInputTokens:20,cacheCreationInputTokens:30});
   assert.ok(call.seconds!==null&&call.seconds>=0);
   assert.ok(!JSON.stringify(call).includes('evidence'),'the ledger holds no material');
@@ -129,6 +130,14 @@ test('a call that takes too long is stopped together with everything it started,
 test('an answer from another model, without the requested shape, or in no known form is refused',async()=>{
   const {ports,say}=setup(good({ok:true},'claude-sonnet-5-6'));
   await assert.rejects(ports.forRole('ask').call(input),failure('MODEL_COMMAND_FAILED',1));
+  for(const near of ['claude-haiku-5-6','claude-haiku-5-5-20261001','claude-haiku-4-5','haiku']){
+    say(good({ok:true},near));await assert.rejects(ports.forRole('ask').call(input),failure('MODEL_COMMAND_FAILED',1),near);
+    assert.equal(ports.ledger.calls().at(-1)!.reason,`MODEL_COMMAND_FAILED: answered by ${near}`);
+  }
+  const unnamed=good({ok:true});unnamed.reply.modelUsage={};say(unnamed);await assert.rejects(ports.forRole('ask').call(input),/an unnamed model answered/);
+  const shared=(asked:number,other:number)=>{const answer=good({ok:true});answer.reply.modelUsage={[SONNET]:{...usage,outputTokens:other},[HAIKU]:{...usage,outputTokens:asked}};return answer;};
+  say(shared(100,99));assert.equal((await ports.forRole('ask').call(input)).modelReturned,HAIKU,'another model did a small thing beside it');
+  say(shared(99,100));await assert.rejects(ports.forRole('ask').call(input),failure('MODEL_COMMAND_FAILED',1),'another model wrote the answer');
   say(good(undefined));await assert.rejects(ports.forRole('ask').call(input),failure('PROVIDER_OUTPUT_INVALID',1));
   say({raw:'half a reply that quotes the material',stderr:'error: unknown option',exit:1});await assert.rejects(ports.forRole('ask').call(input),failure('MODEL_COMMAND_FAILED',1));
   assert.equal(ports.ledger.calls().at(-1)!.reason,'MODEL_COMMAND_FAILED: error: unknown option');
@@ -251,7 +260,7 @@ test('a call ends before the job that waits for it does',async()=>{
 });
 
 test('every kind of job passes its deadline on',async()=>{
-  const deadline='2026-12-28T01:00:00.000Z',seen:(string|undefined)[]=[],port:ClaudeModelPort={config:{model:'haiku',effort:'medium'},async call(call){seen.push(call.deadline);throw new Error('stop here');}};
+  const deadline='2026-12-28T01:00:00.000Z',seen:(string|undefined)[]=[],port:ClaudeModelPort={config:{model:HAIKU,effort:'medium'},async call(call){seen.push(call.deadline);throw new Error('stop here');}};
   const item={id:'s1',kind:'source_content',ref:{domain:'source',objectId:'o',versionId:'v'},title:'t',locator:null,conditions:[],counterexamples:[],unknowns:[],actualReadCoverage:[],body:'synthetic'};
   const job={operationId:'o',question:'q',purpose:'p',evidence:[],gaps:[],profiles:[],questions:[],methodVersion:'1',rubricVersion:'1',signal,budget:{maxModelCalls:1,maxReadBytes:1,deadline,maxMoney:{amount:0,currency:'USD'}},
     source:item,state:{left:item,right:item}} as never;
@@ -290,15 +299,17 @@ test('it is off by default, has the agreed limits, and refuses one model for bot
   assert.equal(readLocalClaudeConfig({},['main']),undefined);
   const base={KNOWLEDGE_CLAUDE_LOCAL_ENABLED:'1',KNOWLEDGE_CLAUDE_LOCAL_LEDGER_FILE:'/private/calls.jsonl'},value=readLocalClaudeConfig(base,['main'])!;
   assert.deepEqual([value.local.callsPerRound,value.local.callsPerDay,value.local.secondsPerCall],[40,200,180]);
-  assert.deepEqual(value.local.models,{source_plan:'haiku',relation_judgment:'haiku',wiki_compile:'haiku',ask:'haiku',review_agent:'sonnet'});
-  assert.equal(readLocalClaudeConfig({...base,KNOWLEDGE_CLAUDE_LOCAL_MODELS:'ask=sonnet'},['main'])!.local.models.ask,'sonnet');
+  assert.deepEqual(value.local.models,{source_plan:HAIKU,relation_judgment:HAIKU,wiki_compile:HAIKU,ask:HAIKU,review_agent:SONNET});
+  assert.equal(readLocalClaudeConfig({...base,KNOWLEDGE_CLAUDE_LOCAL_MODELS:`ask=${SONNET}`},['main'])!.local.models.ask,SONNET);
   const bad=(change:object,pattern:RegExp)=>assert.throws(()=>readLocalClaudeConfig({...base,...change},['main']),pattern);
-  bad({KNOWLEDGE_CLAUDE_LOCAL_MODELS:'review_agent=haiku'},/different models/);
-  const oneModel={...base,KNOWLEDGE_CLAUDE_LOCAL_MODELS:'review_agent=haiku',KNOWLEDGE_REVIEW_SAME_MODEL_SPACES:'trial,exam'};
-  for(const spaces of [['trial'],['trial','exam']])assert.equal(readLocalClaudeConfig(oneModel,spaces)!.local.models.review_agent,'haiku');
+  bad({KNOWLEDGE_CLAUDE_LOCAL_MODELS:`review_agent=${HAIKU}`},/different models/);
+  const oneModel={...base,KNOWLEDGE_CLAUDE_LOCAL_MODELS:`review_agent=${HAIKU}`,KNOWLEDGE_REVIEW_SAME_MODEL_SPACES:'trial,exam'};
+  for(const spaces of [['trial'],['trial','exam']])assert.equal(readLocalClaudeConfig(oneModel,spaces)!.local.models.review_agent,HAIKU);
   assert.throws(()=>readLocalClaudeConfig(oneModel,['trial','main']),/does not name main$/,'a list that names one space opens no other');
   assert.throws(()=>readLocalClaudeConfig(oneModel,[]),/different models/);
-  bad({KNOWLEDGE_CLAUDE_LOCAL_MODELS:'ask=opus'},/not one of haiku, sonnet/);
+  bad({KNOWLEDGE_CLAUDE_LOCAL_MODELS:'ask=sonnet'},/write ask=claude-sonnet-5-6; the short name sonnet is not accepted/);
+  bad({KNOWLEDGE_CLAUDE_LOCAL_MODELS:'wiki_compile=Haiku'},/write wiki_compile=claude-haiku-5-5;/);
+  for(const model of ['opus','claude-sonnet-5-5',''])bad({KNOWLEDGE_CLAUDE_LOCAL_MODELS:`ask=${model}`},/is not one of claude-haiku-5-5, claude-sonnet-5-6/);
   bad({KNOWLEDGE_CLAUDE_ROLES:'model_call'},/not one of/);
   bad({KNOWLEDGE_CLAUDE_ENABLED:'1'},/not both/);
   bad({KNOWLEDGE_CLAUDE_LOCAL_LEDGER_FILE:'calls.jsonl'},/absolute/);
