@@ -42,7 +42,9 @@ export const KnowledgeDocumentSchema = z.strictObject({ ref: KnowledgeRefSchema,
 export type KnowledgeDocument = z.infer<typeof KnowledgeDocumentSchema>;
 export const PageRequestSchema = z.strictObject({ limit: z.int().min(1).max(100), cursor: Cursor.optional() });
 export const CapabilityRequestSchema = z.strictObject({ clientContractVersion: Text(100).optional() });
-export const CapabilitiesSchema = z.strictObject({ permittedActions: List(Text(100), 100), purposes: List(Purpose, 100), profiles: List(ProfileRefSchema, 100), mode: z.enum(['ready','read_only']), contractVersion: z.literal(CONTRACT_VERSION), policyVersion: Text(100), limits: z.record(Text(100), Int(Number.MAX_SAFE_INTEGER)), recoveryScope: Sha256Schema.optional() });
+export const CapabilitiesSchema = z.strictObject({ permittedActions: List(Text(100), 100), purposes: List(Purpose, 100), profiles: List(ProfileRefSchema, 100), mode: z.enum(['ready','read_only']), contractVersion: z.literal(CONTRACT_VERSION), policyVersion: Text(100), limits: z.record(Text(100), Int(Number.MAX_SAFE_INTEGER)), recoveryScope: Sha256Schema.optional(),
+  /** What the operator declared this caller to be. Only sent when asked for, because older clients refuse unknown cells. */
+  actor: z.strictObject({ kind: z.enum(['human','agent','service']), model: Text(200).nullable() }).nullable().optional() });
 export const QueryRequestSchema = PageRequestSchema.extend({ question: Text(2000), purpose: Purpose, profileIds: List(Text(100), 20).optional(), kinds: List(Text(100), 20).optional(), topics: List(Text(100), 20).optional(), retrievalMethod: z.enum(['wiki-lexical-v1','wiki-lexical-v2']).optional() });
 export type QueryRequest = z.infer<typeof QueryRequestSchema>;
 export const QueryResultSchema = z.strictObject({ items: List(KnowledgeDocumentSchema, 100), originalQuestion: Text(2000), retrieval: z.strictObject({ methodVersion: Text(100), terms: List(Text(100), 100), truncated: z.boolean() }), readReceiptId: IdSchema, readsetFingerprint: Sha256Schema, pageFingerprint: Sha256Schema, emptyState: EmptyStateSchema.nullable() });

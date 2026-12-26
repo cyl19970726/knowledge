@@ -1,6 +1,8 @@
 import {ReviewRequestSchema,ReviewDecisionSchema,ReviewEscalationRequestSchema,type ReviewEscalationRequest,type ReviewRequest,type ReviewDecision,type ReviewTicket,type FinalizeReceipt,type CandidateView} from '@commerce/knowledge-contracts';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {authorizeCapability,type CapabilityContext} from './sources.ts';
+/** Versions of one Claude family count as one model: they tend to miss the same things. */
+export const modelFamily=(name:string):string=>/haiku|sonnet|opus|fable/.exec(name.toLowerCase())?.[0]??name.toLowerCase();
 export interface ReviewPort {
   request(context:CapabilityContext,input:ReviewRequest,key:string):Promise<ReviewTicket>;
   ticket(context:CapabilityContext,id:string):Promise<ReviewTicket|null>;
