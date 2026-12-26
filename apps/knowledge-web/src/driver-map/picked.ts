@@ -48,13 +48,13 @@ export function readView(hash: string): View {
   return {
     at: query.get('at'), list: isList(list) ? list : null, by: query.get('by'), only: query.get('only'), open: open.slice(-DEEPEST),
     picked: of('line') ?? of('node') ?? of('loop') ?? PLAIN.filter(kind => query.has(kind)).map(kind => ({ kind }))[0] ?? null,
-    trail: query.get('trail')?.split('~').filter(Boolean) ?? [],
+    trail: query.getAll('trail').filter(Boolean),
   };
 }
 export function writeView(view: View): string {
   const query = new URLSearchParams();
   for (const key of ['at', 'list', 'by', 'only'] as const) if (view[key]) query.set(key, view[key]);
-  if (view.trail.length) query.set('trail', view.trail.join('~'));
+  for (const id of view.trail) query.append('trail', id);
   if (view.picked) query.set(view.picked.kind, 'id' in view.picked ? view.picked.id : '1');
   for (const { kind, id, said } of view.open) { query.append(kind, id); if (said) query.append('said', said); }
   return query.size ? `#${query}` : '';
@@ -74,12 +74,16 @@ export function useHeld(): [held: boolean, hold: () => void] {
   }, []);
   return [held, useCallback(() => setHeld(true), [])];
 }
-/** The address to add to the browser history, so back returns to what was there. The days passed while dragging add none; the day it is let go on does. */
-export function nextStep(view: View, held: boolean, here: string): string | null {
-  const next = writeView(view);
-  return held || next === here ? null : next;
+/**
+ * What to do with the browser history. A new view is one step more, so back returns to what was there; the days passed while dragging add
+ * none, the day it is let go on does. An address that says the same in another spelling is put right in place: one step more would send
+ * back to that spelling, which would add the step again, and there would be no way out.
+ */
+export function nextStep(view: View, held: boolean, here: string): { how: 'push' | 'replace'; hash: string } | null {
+  const hash = writeView(view);
+  return held || hash === here ? null : { how: writeView(readView(here)) === hash ? 'replace' : 'push', hash };
 }
 export function useAddress(view: View, held: boolean, onBack: (view: View) => void): void {
   useEffect(() => { const back = () => onBack(readView(location.hash)); addEventListener('popstate', back); return () => removeEventListener('popstate', back); }, [onBack]);
-  useEffect(() => { const next = nextStep(view, held, location.hash); if (next !== null) history.pushState(null, '', next || location.pathname + location.search); }, [view, held]);
+  useEffect(() => { const next = nextStep(view, held, location.hash); if (next) history[`${next.how}State`](null, '', next.hash || location.pathname + location.search); }, [view, held]);
 }

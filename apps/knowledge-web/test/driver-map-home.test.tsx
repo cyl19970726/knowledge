@@ -9,7 +9,7 @@ import { layoutMap, lineId } from '../src/driver-map/layout.ts';
 import { changeWord, sinceThen, stopsOf } from '../src/driver-map/past.ts';
 import { followed, HOME, nextStep, opened, readView, writeView, type View } from '../src/driver-map/picked.ts';
 import { wantedDays } from '../src/driver-map/days.ts';
-import { landing, pickedKey } from '../src/driver-map/focus.ts';
+import { find, landing, pickedKey, type Place } from '../src/driver-map/focus.ts';
 import { Guard } from '../src/driver-map/Guard.tsx';
 import { demoHome } from '../src/driver-map/demo.ts';
 import { letterOf } from '../src/driver-map/letters.ts';
@@ -430,7 +430,7 @@ test('a part that breaks says so in its own place and can be tried again', () =>
 
 test('days passed while dragging add nothing to the history, and the one let go on adds one step', () => {
   let here = '';
-  const steps: string[] = [], show = (at: string | null, held: boolean) => { const next = nextStep({ ...HOME, at }, held, here); if (next !== null) { steps.push(next); here = next; } };
+  const steps: string[] = [], show = (at: string | null, held: boolean) => { const next = nextStep({ ...HOME, at }, held, here); if (next) { assert.equal(next.how, 'push'); steps.push(next.hash); here = next.hash; } };
   for (const map of maps.slice(0, -1).reverse()) show(map.asOf, true);
   assert.deepEqual(steps, []);
   show(maps[0].asOf, false);
@@ -486,15 +486,55 @@ test('one source still opens when the list of sources is slow, fails, or never h
 test('the focus goes where the reader now is', () => {
   const line = { kind: 'line', id: 'seal-roof-2/v1' } as const, page = { kind: 'page', id: '防水层', said: null } as const, picked = { ...HOME, picked: line }, reading = { ...picked, open: [page] };
   assert.equal(pickedKey({ kind: 'changes' }), 'changes');
-  assert.equal(landing(picked, HOME)[0], '[data-spot="line:seal-roof-2/v1"]', 'closing the panel returns to the line it was opened from');
-  assert.deepEqual(landing(HOME, picked), ['.dm-detail > h2']);
-  assert.deepEqual(landing(picked, reading), ['.dm-page-head h2'], 'an opened page starts at its title');
-  assert.ok(landing(reading, picked).includes('[data-focus="page:防水层"]'), 'going back returns to the button that opened it');
+  assert.deepEqual(landing(picked, HOME)[0], { key: 'line:seal-roof-2/v1' }, 'closing the panel returns to the line it was opened from');
+  assert.deepEqual(landing(HOME, picked), [{ css: '.dm-detail > h2' }]);
+  assert.deepEqual(landing(picked, reading), [{ css: '.dm-page-head h2' }], 'an opened page starts at its title');
+  assert.deepEqual(landing(reading, picked)[0], { key: 'page:防水层' }, 'going back returns to the button that opened it');
   assert.deepEqual(landing(HOME, { ...HOME, at: '2025-06-05' }), [], 'moving through the days leaves the focus on the slider');
   // The places named above are on the page.
   const markup = draw(picked);
   for (const text of ['data-spot="line:seal-roof-2/v1"', 'data-focus="page:防水层"', 'class="dm-pane dm-detail"']) assert.ok(markup.includes(text), text);
   assert.match(draw(reading), /<header class="dm-page-head">[\s\S]*<h2>防水层<\/h2>/);
+});
+
+/** The marked elements of drawn markup, enough of a page to look a place up in. Like a browser, it refuses a selector it cannot read. */
+function pageFrom(markup: string): Parameters<typeof find>[0] {
+  const plain = (text: string) => text.replace(/&quot;/g, '"').replace(/&#x27;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+  const marked = (name: 'spot' | 'focus') => [...markup.matchAll(new RegExp(`data-${name}="([^"]*)"`, 'g'))].map(match => ({ dataset: { [name]: plain(match[1]) } }));
+  const all = (selector: string) => { assert.match(selector, /^\[data-(spot|focus)\]$/, `a name in the selector: ${selector}`); return marked(selector.slice(6, -1) as 'spot' | 'focus'); };
+  return { querySelectorAll: all, querySelector: (selector: string) => all(selector)[0] ?? null } as unknown as Parameters<typeof find>[0];
+}
+
+test('a name with quotes, slashes, brackets or a line break still finds its way back', () => {
+  for (const name of ['"北楼"工程', "it's", '甲\\乙', '露台[二]', '第一行\n第二行', '东~西', 'a"] , [x="', '百分之 50% & <b>']) {
+    const old = 'page:种菜的人', id = `name:${name}`, swap = (value: string) => value === old ? id : value;
+    const odd = { ...now, nodes: now.nodes.map(node => node.id === old ? { ...node, id, name, pageRef: null } : node), edges: now.edges.map(edge => ({ ...edge, from: swap(edge.from), to: swap(edge.to) })), loops: now.loops.map(loop => loop.map(swap)) }, torn = { ...sample, data: { ...home, now: odd } };
+    const node: View = { ...HOME, picked: { kind: 'node', id } }, further: View = { ...HOME, trail: [id] };
+    for (const view of [node, further]) assert.deepEqual(readView(writeView(view)), view, `${name} in the address`);
+    const closed = landing(node, HOME), back = landing(further, HOME);
+    assert.equal(find(pageFrom(draw({}, true, torn)), closed[0])?.dataset.spot, `node:${id}`, `${name} on the map`);
+    assert.equal(find(pageFrom(draw({}, false, torn)), back[0])?.dataset.focus, `further:${id}`, `${name} on the phone`);
+    for (const place of [...closed, ...back] satisfies Place[]) if ('css' in place) assert.ok(!place.css.includes(name), 'no name in a selector');
+  }
+});
+
+test('an address in another spelling is put right in place, and back still leads out', () => {
+  // The browser's history: back gives the view the address says, and the page then does what nextStep tells it.
+  const visit = (address: string) => {
+    const entries = ['elsewhere', address]; let index = 1, view = readView(address);
+    const settle = () => { const next = nextStep(view, false, entries[index]); if (next?.how === 'replace') entries[index] = next.hash; else if (next) { entries.splice(index + 1); entries.push(next.hash); index += 1; } };
+    settle();
+    return { entries, go: (change: Partial<View>) => { view = { ...view, ...change }; settle(); }, back: () => { index -= 1; if (index > 0) { view = readView(entries[index]); settle(); } return entries[index]; } };
+  };
+  for (const address of ['#line=seal-roof-2/v1', '#node=page:种菜的人', '#at=2025-06-05&line=', '#list=pages&by=name&unknown=1', '#list=nowhere', '#']) {
+    const tab = visit(address), clean = writeView(readView(address));
+    assert.deepEqual(tab.entries, ['elsewhere', clean], address);
+    tab.go({ open: [{ kind: 'page', id: '防水层', said: null }] });
+    assert.equal(tab.entries.length, 3, 'a new view is one step');
+    assert.equal(tab.back(), clean);
+    assert.equal(tab.back(), 'elsewhere', `${address}: twice back is out`);
+  }
+  assert.deepEqual(nextStep({ ...HOME, at: '2025-06-05' }, true, '#line=seal-roof-2/v1'), null, 'nothing is written while dragging');
 });
 
 test('only the claims this topic counts as under review are listed', () => {

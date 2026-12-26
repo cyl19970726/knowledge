@@ -3,24 +3,32 @@ import { useEffect, useRef } from 'react';
 import type { Picked, View } from './picked.ts';
 
 export const pickedKey = (picked: NonNullable<Picked>): string => 'id' in picked ? `${picked.kind}:${picked.id}` : picked.kind;
-const TITLE = '.dm-page-head h2', PANEL = '.dm-detail > h2', MAP = '[data-spot][tabindex="0"], .dm-focus';
-const opener = (key: string): string[] => [`[data-spot="${key}"]`, `[data-focus="${key}"]`];
+/** A fixed part of the page, or the button that carries this key. A key holds names people wrote, so it is compared and never made part of a selector. */
+export type Place = { css: string } | { key: string };
+const TITLE: Place = { css: '.dm-page-head h2' }, PANEL: Place = { css: '.dm-detail > h2' }, MAP: Place = { css: '[data-spot][tabindex="0"], .dm-focus' };
 
 /** Where the focus belongs after going from one view to the next, the best place first. */
-export function landing(was: View, is: View): string[] {
+export function landing(was: View, is: View): Place[] {
   const left = was.open.at(-1);
   if (is.open.length > was.open.length) return [TITLE];
-  if (left && is.open.length < was.open.length) return [...opener(`${left.kind}:${left.id}`), is.open.length ? TITLE : PANEL, MAP];
+  if (left && is.open.length < was.open.length) return [{ key: `${left.kind}:${left.id}` }, is.open.length ? TITLE : PANEL, MAP];
   if (is.open.length) return is.open.at(-1)!.id === left?.id ? [] : [TITLE];
   if (is.list !== was.list) return [];
-  if (was.picked && !is.picked) return [...opener(pickedKey(was.picked)), MAP];
+  if (was.picked && !is.picked) return [{ key: pickedKey(was.picked) }, MAP];
   if (is.picked && is.picked !== was.picked) return [PANEL];
-  if (is.trail.length < was.trail.length) return [...opener(`further:${was.trail.at(-1)}`), MAP];
+  if (is.trail.length < was.trail.length) return [{ key: `further:${was.trail.at(-1)}` }, MAP];
   return is.trail.length > was.trail.length ? [MAP] : [];
 }
 
 const lost = () => !document.activeElement || document.activeElement === document.body;
-const first = (selectors: string[]) => { for (const selector of selectors) { const found = document.querySelector<HTMLElement>(selector); if (found) return found; } return null; };
+type Page = Pick<ParentNode, 'querySelector' | 'querySelectorAll'>;
+/** On the map first, then in a list. */
+export function find(page: Page, place: Place): HTMLElement | null {
+  if ('css' in place) return page.querySelector<HTMLElement>(place.css);
+  return [...page.querySelectorAll<HTMLElement>('[data-spot]')].find(item => item.dataset.spot === place.key)
+    ?? [...page.querySelectorAll<HTMLElement>('[data-focus]')].find(item => item.dataset.focus === place.key) ?? null;
+}
+const first = (places: Place[]) => { for (const place of places) { const found = find(document, place); if (found) return found; } return null; };
 /** What was opened may still be loading: wait for the best place, and after a moment take the next best. The reader's own move always wins. */
 export function useFocusBack(view: View): void {
   const before = useRef(view);
