@@ -45,12 +45,12 @@ const inSchema=async(run:(pool:pg.Pool)=>Promise<void>)=>{
   await admin.query(`CREATE SCHEMA "${schema}"`);const pool=new pg.Pool({connectionString:url!,max:10,options:`-c search_path=${schema}`});
   try{await run(pool);}finally{await pool.end();await admin.query(`DROP SCHEMA "${schema}" CASCADE`);await admin.end();}
 };
-const upsert=(text:string,publisher:string)=>SourceUpsertSchema.parse({externalIdentity:{adapterId:'manual',externalObjectId:createHash('sha256').update(text+publisher).digest('hex'),externalVersion:'1'},expectedSourceHead:null,
+const upsert=(text:string,publisher:string,head:string|null=null)=>SourceUpsertSchema.parse({externalIdentity:{adapterId:'manual',externalObjectId:createHash('sha256').update(text+publisher).digest('hex'),externalVersion:'1'},expectedSourceHead:head,
   sourceSchemaVersion:'document-text@1',contentDigest:createHash('sha256').update(text).digest('hex'),custody:{mode:'managed_copy',text},sourceKind:'document',author:null,publisher,acquirer:'v2-rounds-test',
   publishedAt:'2026-04-30T23:30:00-05:00',obtainedAt:'2026-11-20T00:00:00.000Z',assertionKind:'source_claim',sourceGroups:[],anchors:[],actualCoverage:[],limitations:['Synthetic test'],rightsPolicyRef:'synthetic-local-only'});
 interface Library {pool:pg.Pool;writerGrant:KnowledgeWriterGrant;clock:{at:number};real:{at:number};api:KnowledgeApi;context:(who:string)=>CapabilityContext;
   send:<N extends keyof Ports>(who:string,name:N,body:object,key?:string)=>Promise<{status:number;data:any;code?:string}>;
-  hand:(text:string,over?:{who?:string;publisher?:string;questionId?:string|null;key?:string})=>Promise<{sourceRef:KnowledgeRef;job:{id:string;state:string}|null}>;
+  hand:(text:string,over?:{who?:string;publisher?:string;questionId?:string|null;key?:string;head?:string})=>Promise<{sourceRef:KnowledgeRef;job:{id:string;state:string}|null}>;
   ask:(text?:string,over?:object)=>Promise<string>;claims:(who?:string)=>Promise<Claim[]>;rounds:(questionId:string,who?:string)=>Promise<Round[]>;
   /** The storage of the rounds alone, with nobody working on them. */
   port:(limits?:Partial<Rules['limits']>)=>ReturnType<typeof createPgRounds>;keep:(text:string,publisher?:string)=>Promise<KnowledgeRef>}
@@ -69,7 +69,7 @@ const withLibrary=(script:ReturnType<typeof scripted>|null,run:(library:Library)
   const good=async(answer:ReturnType<Library['send']>)=>{const {status,data,code}=await answer;assert.equal(status,200,code);return data;};
   const context=(who:string):CapabilityContext=>{const entry=principals.find(item=>item.tokenSha256===tokenSha256(tokens[who]!))!;return {scope,principal:entry.principal,purpose,authorization:entry.capabilities};};
   try{await run({pool,writerGrant,clock,real,api,context,send,
-    hand:async(text,{who='person',publisher='合成周刊',questionId=null,key}={})=>good(send(who,'putBack',{what:'source',title:'合成的标题',source:upsert(text,publisher),features:{},questionId,leaseId:null},key)),
+    hand:async(text,{who='person',publisher='合成周刊',questionId=null,key,head}={})=>good(send(who,'putBack',{what:'source',title:'合成的标题',source:upsert(text,publisher,head),features:{},questionId,leaseId:null},key)),
     ask:async(text='合成的问题？',over={})=>(await good(send('person','putQuestion',{text,parent:null,about:[],from:'person',why:'synthetic',wrongClaim:null,...over}))).question.id,
     claims:async(who='person')=>(await good(send(who,'claims',{purpose,limit:200}))).claims,rounds:async(questionId,who='person')=>(await good(send(who,'rounds',{questionId,limit:100}))).rounds,
     port:(limits={})=>createPgRounds(pool,{writerGrant,now:()=>new Date(clock.at),realNow:()=>real.at,rules:{...DEFAULT_RULES,limits:{...DEFAULT_RULES.limits,...limits}}}),
@@ -95,7 +95,7 @@ dbTest('a source that is handed in becomes claims by itself, in a round that is 
     assert.deepEqual(script.seen.map(({step,model,lane})=>[step,model,lane]),[['read','claude-haiku-5-5','person'],['propose','claude-haiku-5-5','person'],['review','claude-sonnet-5-6','person']]);
     const source=await send('person','readSource',{sourceRef:first.sourceRef,purpose});assert.deepEqual(source.data.passages.map((item:any)=>[item.heardFrom?.name,item.leanedOnBy.length]),[['合成周刊',1],['合成周刊',0],['合成周刊',1]]);
     // The same source leads to the same job, by the same key or by another, and nothing is done twice.
-    for(const key of ['once','twice'])assert.deepEqual((await hand(text,{questionId,key})).job,{id:first.job!.id,state:'done'});
+    for(const again of [{key:'once'},{head:first.sourceRef.versionId}])assert.deepEqual((await hand(text,{questionId,...again})).job,{id:first.job!.id,state:'done'});
     await api.rounds!.idle();assert.deepEqual([script.seen.length,(await rounds(questionId)).length,(await claims()).length],[3,1,2]);
     // Whoever is no reader of the source hears nothing of it, and only a question of this space can be asked for.
     assert.deepEqual([await claims('outsider'),told((await rounds(questionId,'outsider'))[0]!)],[[],[]]);
@@ -127,7 +127,7 @@ dbTest('a bad answer is tried once more, then the source is left for a person un
     const job=async()=>(await pool.query('SELECT state,failures,tries,reason FROM ccl_knowledge_digest_jobs WHERE id=$1',[broken.job!.id])).rows[0];
     assert.deepEqual(await job(),{state:'failed',failures:2,tries:2,reason:'PROVIDER_OUTPUT_INVALID: synthetic'});
     assert.deepEqual((await rounds(questionId)).reduce((sum,round)=>sum+(round.spent.modelCalls.state==='known'?round.spent.modelCalls.value:0),0),5,'a bad answer was paid for as well');
-    bad=false;assert.deepEqual((await hand('事实：坏的一份。',{questionId})).job,{id:broken.job!.id,state:'queued'});await api.rounds!.idle();
+    bad=false;assert.deepEqual((await hand('事实：坏的一份。',{questionId,head:broken.sourceRef.versionId})).job,{id:broken.job!.id,state:'queued'});await api.rounds!.idle();
     assert.deepEqual((await claims()).map(claim=>claim.text),['好的一份','坏的一份']);
   });
 });
@@ -163,14 +163,14 @@ dbTest('the day keeps its calls apart by lane, and by the real day',{timeout:90_
 dbTest('whoever dies at work loses one part at most, and a part that kills twice is given up',{timeout:90_000},async()=>{
   await withLibrary(null,async({port,keep,context,ask,rounds,pool})=>{
     const store=port(),person=context('person'),writer=context('writer'),{scope}=person,questionId=await ask(),nothing={submissions:[],notes:[]};
-    const job=await store.enqueue(person,{sourceRef:await keep('合成一'),questionId:null,leaseId:null}),alone=async(run:()=>Promise<void>)=>store.alone(scope,run);
+    const sourceRef=await keep('合成一'),job=await store.enqueue(person,{sourceRef,questionId:null,leaseId:null}),alone=async(run:()=>Promise<void>)=>store.alone(scope,run);
     await alone(async()=>{const task=(await store.next(writer))!;await store.finish(writer,task,{...nothing,last:false});assert.equal((await store.next(writer))!.part,1);});
     await alone(async()=>{const task=(await store.next(writer))!;assert.deepEqual([task.job,task.part,task.attempt,task.round],[job.id,1,3,1],'the round goes on where it was');
       assert.equal(await port().alone(scope,async()=>assert.fail('two at once')),false);});
     await alone(async()=>{assert.equal(await store.next(writer),null);});
     assert.deepEqual((await pool.query('SELECT state,done_parts,reason FROM ccl_knowledge_digest_jobs')).rows,[{state:'failed',done_parts:1,reason:'The process working on it ended'}]);assert.ok((await rounds(questionId))[0]!.endedAt);
     // A part that was finished cannot be finished again, whoever still holds it.
-    await store.enqueue(person,{sourceRef:await keep('合成一'),questionId:null,leaseId:null});const task=(await store.next(writer))!;await store.finish(writer,task,{...nothing,last:true});
+    assert.deepEqual(await store.enqueue(person,{sourceRef,questionId:null,leaseId:null}),{id:job.id,state:'queued'});const task=(await store.next(writer))!;await store.finish(writer,task,{...nothing,last:true});
     await assert.rejects(store.finish(writer,task,{...nothing,last:true}),(error:{code?:string})=>error.code==='DIGEST_PART_TAKEN');
     await store.enqueue(person,{sourceRef:await keep('合成二'),questionId:null,leaseId:null});const later=(await store.next(writer))!;await store.giveBack(scope,later,'later','synthetic',{endRound:true});
     assert.deepEqual((await pool.query(`SELECT state,failures FROM ccl_knowledge_digest_jobs WHERE id=$1`,[later.job])).rows,[{state:'queued',failures:0}]);assert.ok((await rounds(questionId)).every(round=>round.endedAt));
