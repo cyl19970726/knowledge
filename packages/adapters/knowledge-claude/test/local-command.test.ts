@@ -1,17 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {chmodSync,existsSync,mkdtempSync,readFileSync,realpathSync,writeFileSync} from 'node:fs';
+import {appendFileSync,chmodSync,existsSync,mkdirSync,mkdtempSync,readFileSync,realpathSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {spawnSync} from 'node:child_process';
 import {ProviderOutputError,type AskEvidence} from '@commerce/knowledge-application';
-import {createLocalClaudePorts,readLocalClaudeConfig,createClaudeWikiCompiler,createRedactor,type LocalClaudeConfig} from '../src/index.ts';
+import {createLocalClaudePorts,readLocalClaudeConfig,createClaudeWikiCompiler,createClaudeAnswerer,createClaudeSourcePlanner,createClaudeDecisionProvider,createRedactor,type ClaudeModelPort,type LocalClaudeConfig} from '../src/index.ts';
 
 // A stand-in for the `claude` command. It never talks to a model: it writes down how it was called and prints a prepared reply.
 const FAKE=`#!${process.execPath}
 const fs=require('node:fs'),path=require('node:path'),here=path.dirname(fs.realpathSync(process.argv[1]));
 const args=process.argv.slice(2),system=args[args.indexOf('--system-prompt-file')+1];
 fs.appendFileSync(path.join(here,'seen.jsonl'),JSON.stringify({args,stdin:fs.readFileSync(0,'utf8'),cwd:process.cwd(),files:fs.readdirSync('.'),
-  env:Object.keys(process.env),system:fs.readFileSync(system,'utf8'),systemFile:system})+'\\n');
+  env:Object.keys(process.env),system:fs.readFileSync(system,'utf8'),systemFile:system,plugin:args[args.indexOf('--plugin-dir')+1]})+'\\n');
 const plan=JSON.parse(fs.readFileSync(path.join(here,'plan.json'),'utf8'));
 if(plan.hang){require('node:child_process').spawn('sleep',['30'],{stdio:'inherit'});setTimeout(()=>{},30000);}
 else{process.stdout.write(plan.raw??[{type:'system',subtype:'init',slash_commands:['login']},{type:'assistant'},plan.reply].map(event=>JSON.stringify(event)).join('\\n')+'\\n');process.stderr.write(plan.stderr??'');process.exitCode=plan.exit??0;}
@@ -110,6 +111,76 @@ test('an answer from another model, without the requested shape, or in no known 
   await assert.rejects(missing.forRole('ask').call(input),failure('MODEL_UNAVAILABLE',0));
 });
 
+test('what the real command reports as errors is told apart',async()=>{
+  const {ports,say,seen}=setup({}),failed=(more:object)=>({exit:1,reply:{type:'result',subtype:'success',is_error:true,api_error_status:null,modelUsage:{},...more}}),spent={modelUsage:{'claude-haiku-5-5':usage}};
+  say(failed({stop_reason:'refusal',result:'cannot help with this',...spent}));
+  assert.deepEqual([(await ports.forRole('ask').call(input)).outcome,ports.ledger.calls().at(-1)!.state],['refused','done']);
+  say(failed({stop_reason:'stop_sequence',api_error:'max_output_tokens',result:'too long',...spent}));
+  const cut=await ports.forRole('ask').call(input);assert.deepEqual([cut.outcome,cut.text],['truncated','']);
+  say(failed({stop_reason:'stop_sequence',api_error:'connection_failed',result:'Connection refused'}));
+  await assert.rejects(ports.forRole('ask').call(input),failure('MODEL_UNAVAILABLE',0));
+  assert.equal(ports.ledger.calls().at(-1)!.state,'not_run','no connection uses up no call');
+  await assert.rejects(ports.forRole('ask').call(input),/not tried again before/);assert.equal(seen().length,3);
+});
+
+test('an answer with an email address that is not in the material is refused whole, and the address is written nowhere',async()=>{
+  const {ports,config,say}=setup(good({note:'Written for Someone.Else@example.test'})),address=/someone\.else/i;
+  const refused=(error:unknown)=>failure('MODEL_ADDED_ADDRESS',1)(error)&&!address.test(JSON.stringify(error)+String(error));
+  await assert.rejects(ports.forRole('ask').call(input),refused);
+  say(good({note:'full width: someone.else＠example.test'}));await assert.rejects(ports.forRole('ask').call(input),refused);
+  say(good({'someone.else@example.test':1}));await assert.rejects(ports.forRole('ask').call(input),refused);
+  say({exit:1,reply:{type:'result',is_error:true,result:'No access for someone.else@example.test'}});await assert.rejects(ports.forRole('ask').call(input),failure('MODEL_COMMAND_FAILED',1));
+  assert.doesNotMatch(readFileSync(config.ledgerFile,'utf8'),address);
+  say(good({note:'Ask Press@Example.test, or see tool@1.2.3'}));
+  assert.equal((await ports.forRole('ask').call({...input,cachedPrefix:'<evidence>press@example.test</evidence>'})).outcome,'completed','an address from the material may stay');
+});
+
+test('a ledger line cut short is skipped and noted; damage anywhere else stops all calls',async()=>{
+  const {ports,config,seen}=setup(good({ok:true}),{callsPerDay:3});
+  await ports.forRole('ask').call(input);
+  for(const cut of ['{"id":"half','{"id":"half a line that ends"\n']){
+    appendFileSync(config.ledgerFile,cut);assert.ok(ports.ledger.calls().length,'readable before the next write');
+    await ports.forRole('ask').call(input);
+  }
+  assert.equal(readFileSync(config.ledgerFile,'utf8').split('"cutShort":true').length,3);
+  await assert.rejects(ports.forRole('ask').call(input),failure('MODEL_CALL_LIMIT_REACHED',0),'the other lines still count');
+  const lines=readFileSync(config.ledgerFile,'utf8').split('\n');lines[1]='{"id":"dama';writeFileSync(config.ledgerFile,lines.join('\n'));
+  const before=readFileSync(config.ledgerFile,'utf8');
+  await assert.rejects(ports.forRole('ask').call(input),failure('MODEL_LEDGER_DAMAGED',0));await assert.rejects(ports.forRole('ask').call(input),/Line 2 /);
+  assert.equal(readFileSync(config.ledgerFile,'utf8'),before,'nothing is added to a damaged file');assert.equal(seen().length,3);
+});
+
+test('no temporary folder and no room for the ledger are known failures; folders of killed processes are removed at the start',async()=>{
+  const {ports,config}=setup(good({ok:true})),before=process.env.TMPDIR,room=realpathSync(mkdtempSync(join(tmpdir(),'room-')));
+  const dead=spawnSync(process.execPath,['-e','']).pid,left=join(room,`knowledge-claude-${dead}-abc`),own=join(room,`knowledge-claude-${process.pid}-abc`),other=join(room,'knowledge-other');
+  for(const folder of [left,own,other]){mkdirSync(folder);writeFileSync(join(folder,'system.txt'),'synthetic');}
+  try{
+    process.env.TMPDIR=room;createLocalClaudePorts({config});
+    assert.deepEqual([left,own,other].map(folder=>existsSync(folder)),[false,true,true]);
+    process.env.TMPDIR=join(room,'missing');
+    await assert.rejects(ports.forRole('ask').call(input),failure('MODEL_UNAVAILABLE',0));
+    assert.equal(ports.ledger.calls()[0].state,'not_run');
+  }finally{if(before===undefined)delete process.env.TMPDIR;else process.env.TMPDIR=before;}
+  chmodSync(config.ledgerFile,0o400);await assert.rejects(ports.forRole('ask').call(input),failure('MODEL_UNAVAILABLE',0));
+});
+
+test('a call ends before the job that waits for it does',async()=>{
+  const {ports,seen}=setup({hang:true}),within=(seconds:number)=>({...input,deadline:new Date(Date.now()+seconds*1000).toISOString()}),began=Date.now();
+  await assert.rejects(ports.forRole('ask').call(within(4.5)),failure('MODEL_CALL_STOPPED',1));
+  assert.ok(Date.now()-began<4000,'with time to spare');
+  await assert.rejects(ports.forRole('ask').call(within(3)),failure('MODEL_CALL_STOPPED',0));assert.equal(seen().length,1,'too little time: not even started');
+});
+
+test('every kind of job passes its deadline on',async()=>{
+  const deadline='2026-12-28T01:00:00.000Z',seen:(string|undefined)[]=[],port:ClaudeModelPort={config:{model:'haiku',effort:'medium'},async call(call){seen.push(call.deadline);throw new Error('stop here');}};
+  const item={id:'s1',kind:'source_content',ref:{domain:'source',objectId:'o',versionId:'v'},title:'t',locator:null,conditions:[],counterexamples:[],unknowns:[],actualReadCoverage:[],body:'synthetic'};
+  const job={operationId:'o',question:'q',purpose:'p',evidence:[],gaps:[],profiles:[],questions:[],methodVersion:'1',rubricVersion:'1',signal,budget:{maxModelCalls:1,maxReadBytes:1,deadline,maxMoney:{amount:0,currency:'USD'}},
+    source:item,state:{left:item,right:item}} as never;
+  for(const run of [()=>createClaudeAnswerer(port).answer(job),()=>createClaudeSourcePlanner(port).plan(job),()=>createClaudeWikiCompiler(port).compile(job),()=>createClaudeDecisionProvider(port).decide(job)])
+    await assert.rejects(run,/stop here/);
+  assert.deepEqual(seen,[deadline,deadline,deadline,deadline]);
+});
+
 test('protected names are named to the command in a private file and removed from its answer',async()=>{
   const {ports,seen}=setup(good({note:'王小梅说'}),{},{redactor:createRedactor({terms:['王小梅'],replacement:'当事人'})});
   const result=await ports.forRole('ask').call(input);
@@ -130,6 +201,8 @@ test('the page writer works through the command, and an open point that is not a
   assert.deepEqual([done.proposal.drafts[0].unknowns,done.modelReturned,done.cost.modelCalls],[['明年新增多少？'],'claude-haiku-5-5',{state:'known',value:1}]);
   assert.deepEqual(done.cost.money,{state:'known',amount:0,currency:'USD',source:'local_claude_command:not_billed_per_call'});
   assert.match(JSON.stringify(seen()[0].args),/question mark/);
+  const endings=['电够吗？”','电够吗？）','“电够吗？”','Enough power?"'];say(good({outcome:'proposed',drafts:[{...draft,unknowns:endings}],reason:'r',gaps:[]}));
+  assert.deepEqual((await compiler.compile(job)).proposal.drafts[0].unknowns,endings);
   say(good({outcome:'proposed',drafts:[{...draft,unknowns:['明年新增的电']}],reason:'r',gaps:[]}));
   await assert.rejects(compiler.compile(job),failure('PROVIDER_OUTPUT_INVALID',1));
 });

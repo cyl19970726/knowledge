@@ -70,7 +70,7 @@ export function createClaudeAnswerer(port:ClaudeModelPort):QueryAnswerer{
       const result=await port.call({role:'ask',operationId:input.operationId,system:ANSWER_SYSTEM,
         cachedPrefix:renderEvidence(input.evidence),
         prompt:[`Purpose: ${input.purpose}`,input.gaps?.length?`Known gaps before answering:\n${list(input.gaps)}`:'',`Question: ${input.question}`].filter(Boolean).join('\n\n'),
-        outputFormat:format(AnswerOutput),maxMoneyUsd:moneyCap(input.budget),signal:input.signal});
+        outputFormat:format(AnswerOutput),maxMoneyUsd:moneyCap(input.budget),signal:input.signal,deadline:input.budget.deadline});
       const ids=new Set(input.evidence.map(item=>item.id));
       const output=result.outcome==='refused'?{outcome:'refused' as const,claims:[],reason:'The model declined to answer',gaps:[]}:parseOutput(result,AnswerOutput,'Answer');
       const parsed=AskProviderAnswerSchema.safeParse(output);
@@ -105,7 +105,7 @@ export function createClaudeSourcePlanner(port:ClaudeModelPort):SourcePlanner{
     async plan(input){
       const result=await port.call({role:'source_plan',operationId:input.operationId,system:PLAN_SYSTEM,
         cachedPrefix:renderEvidence([input.source]),prompt:`Method version: ${input.methodVersion}\nPlan research for the source above.`,
-        outputFormat:format(PlanOutput),maxMoneyUsd:moneyCap(input.budget),signal:input.signal});
+        outputFormat:format(PlanOutput),maxMoneyUsd:moneyCap(input.budget),signal:input.signal,deadline:input.budget.deadline});
       const cost=knowledgeCost(result),meta={modelReturned:result.modelReturned,requestId:result.requestId};
       if(result.outcome==='refused')return {proposal:SourcePlanProposalSchema.parse({outcome:'refused',question:null,queries:[],mentions:[],reason:'The model declined to plan this source',gaps:[]}),raw:null,cost,...meta};
       const output=parseOutput(result,PlanOutput,'Source plan');
@@ -124,7 +124,7 @@ export function createClaudeSourcePlanner(port:ClaudeModelPort):SourcePlanner{
 }
 
 // ---------- Wiki compilation ----------
-const OpenQuestion=z.string().regex(/[?？]\s*$/).describe('One open question, ending with a question mark');
+const OpenQuestion=z.string().regex(/[?？][\s"'”’」』）)\]】》〉]*$/).describe('One open question, ending with a question mark');
 const DraftOutput=z.object({targetEvidenceId:z.string().nullable(),profileId:z.string(),identityKey:z.string(),title:z.string(),summary:z.string(),
   claimStatus:z.enum(CLAIM_STATUSES).nullable(),conditions:z.array(z.string()),counterexamples:z.array(z.string()),unknowns:z.array(OpenQuestion),
   nextQuestions:z.array(z.string()),supportEvidenceIds:z.array(z.string()),rationale:z.string()});
@@ -151,7 +151,7 @@ export function createClaudeWikiCompiler(port:ClaudeModelPort):WikiCompiler{
       const result=await port.call({role:'wiki_compile',operationId:input.operationId,system:compileSystem(input.profiles),
         cachedPrefix:renderEvidence(input.evidence),
         prompt:[`Purpose: ${input.purpose}`,seed,hints,input.gaps.length?`Known gaps:\n${list(input.gaps)}`:'',`Compilation question: ${input.question}`].filter(Boolean).join('\n\n'),
-        outputFormat:format(CompileOutput),maxMoneyUsd:moneyCap(input.budget),signal:input.signal});
+        outputFormat:format(CompileOutput),maxMoneyUsd:moneyCap(input.budget),signal:input.signal,deadline:input.budget.deadline});
       const cost=knowledgeCost(result),meta={modelReturned:result.modelReturned,requestId:result.requestId};
       if(result.outcome==='refused')return {proposal:WikiCompileProposalSchema.parse({outcome:'refused',drafts:[],reason:'The model declined to compile',gaps:[]}),cost,...meta};
       const output=parseOutput(result,CompileOutput,'Compilation');
@@ -194,7 +194,7 @@ export function createClaudeDecisionProvider(port:ClaudeModelPort):DecisionProvi
       const result=await port.call({role:'relation_judgment',operationId:input.operationId,system:DECISION_SYSTEM,
         cachedPrefix:renderEvidence([{...input.state.left,id:'left'},{...input.state.right,id:'right'}]),
         prompt:`Rubric version: ${input.rubricVersion}\nQuestions (one JSON object per line):\n${renderQuestions(input.questions)}`,
-        outputFormat:format(DecisionOutput),maxMoneyUsd:moneyCap(input.budget),signal:input.signal});
+        outputFormat:format(DecisionOutput),maxMoneyUsd:moneyCap(input.budget),signal:input.signal,deadline:input.budget.deadline});
       const byId=new Map(input.questions.map(q=>[q.id,q]));
       const answers=result.outcome==='refused'?input.questions.map(q=>({id:q.id,type:q.type,state:'refused' as const,value:null,probability:null,distribution:null,confidence:null,reason:'The model declined to judge'})):
         parseOutput(result,DecisionOutput,'Decision').answers.flatMap(answer=>{const q=byId.get(answer.id);if(!q)return [];

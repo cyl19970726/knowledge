@@ -1,10 +1,11 @@
 import {spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {appendFileSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {appendFileSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {dirname,join} from 'node:path';
 import {z} from 'zod';
 import {ProviderOutputError} from '@commerce/knowledge-application';
+import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {spendDay} from './ledger.ts';
 import {knowledgeCost,type ClaudeModelPort,type ModelCallResult} from './model-port.ts';
 import type {LocalClaudeConfig,LocalModel,LocalRole} from './config.ts';
@@ -22,23 +23,34 @@ export interface LocalCall {id:string;at:string;day:string;round:string|null;rol
   /** The command's own list-price estimate, kept for comparison. It is not a bill and it limits nothing. */
   listPriceUsd:number|null;redactions:number;reason:string|null}
 
+const parsed=(line:string):unknown=>{try{return JSON.parse(line);}catch{return undefined;}};
 /**
  * Append-only JSONL, one snapshot per line, last line per id wins. Several processes may share one file:
  * a call first writes its own line and then counts the lines up to it, so together they never pass a limit.
+ * A last line cut short (a crash, a full disk) is marked by the next write and skipped; damage anywhere else stops all calls.
  */
 export function createLocalCallLedger(file:string){
   appendFileSync(file,'',{mode:0o600});
-  const write=(call:LocalCall)=>appendFileSync(file,`${JSON.stringify(call)}\n`,{mode:0o600});
+  function write(call:LocalCall){
+    const text=readFileSync(file,'utf8'),last=text.trimEnd().split('\n').at(-1)!,cut=last!==''&&parsed(last)===undefined;
+    const before=(text===''||text.endsWith('\n')?'':'\n')+(cut?`${JSON.stringify({cutShort:true,at:new Date().toISOString()})}\n`:'');
+    appendFileSync(file,`${before}${JSON.stringify(call)}\n`,{mode:0o600});
+  }
   function calls():LocalCall[]{
-    const rows=new Map<string,LocalCall>();
-    for(const line of readFileSync(file,'utf8').split('\n'))if(line){const call=JSON.parse(line) as LocalCall;rows.set(call.id,call);}
+    const rows=new Map<string,LocalCall>(),lines=readFileSync(file,'utf8').split('\n').map((text,index)=>({number:index+1,entry:text.trim()?parsed(text) as Partial<LocalCall>&{cutShort?:true}|undefined:null}))
+      .filter(line=>line.entry!==null);
+    for(const [index,{number,entry}] of lines.entries()){
+      if(entry?.id)rows.set(entry.id,entry as LocalCall);
+      else if(!entry?.cutShort&&index<lines.length-1&&!lines[index+1].entry?.cutShort)
+        throw new KnowledgeError('MODEL_LEDGER_DAMAGED',`Line ${number} of the model call ledger cannot be read, so the limits cannot be checked; a person must repair the file`,500);
+    }
     return [...rows.values()];
   }
   return {calls,
     /** Returns the call, or the limit it would pass. */
     start(input:Pick<LocalCall,'round'|'role'|'operationId'|'model'>,limits:Pick<LocalClaudeConfig,'callsPerRound'|'callsPerDay'>,now:Date):{call:LocalCall;over:string|null}{
       const call:LocalCall={id:randomUUID(),at:now.toISOString(),day:spendDay(now),...input,state:'started',seconds:null,modelReturned:null,usage:null,listPriceUsd:null,redactions:0,reason:null};
-      write(call);
+      calls();write(call);
       const rows=calls(),counted=rows.slice(0,rows.findIndex(row=>row.id===call.id)+1).filter(row=>row.state!=='not_run');
       const over=counted.filter(row=>row.day===call.day).length>limits.callsPerDay?`${limits.callsPerDay} calls a day`:
         call.round!==null&&counted.filter(row=>row.round===call.round).length>limits.callsPerRound?`${limits.callsPerRound} calls a round`:null;
@@ -51,8 +63,30 @@ export function createLocalCallLedger(file:string){
 const EFFORT='medium';
 const MAX_REPLY_CHARS=10_000_000;
 const PAUSE_MS=10*60_000;
+const MARGIN_SECONDS=2;
 /** The command can expand file references in what it is given. `client_composed` below turns that off; this rule holds if it ever stops working. */
 const READ_NOTHING=JSON.stringify({permissions:{deny:['Read','Read(//**)']}});
+/** The command puts the signed-in account's email address before the material. This add-on, in its documented form, leaves only the date there. */
+const NO_ACCOUNT:Record<string,string>={
+  '.claude-plugin/plugin.json':JSON.stringify({name:'knowledge-no-account',version:'1.0.0',description:'Keeps account details out of model calls'}),
+  'hooks/hooks.json':JSON.stringify({modules:['./register.js']}),
+  'hooks/register.js':`export const register=on=>{on('prompt.context',async($,event,next)=>{
+  const result=await next(event);return {...result,blocks:result.blocks.filter(block=>block.name==='currentDate')};});};\n`};
+/** Should that stop working, an address the model was not given in the material still never leaves this port. */
+const ADDRESS=/[a-z0-9._%+-]+@(?:[a-z0-9-]+\.)+[a-z]{2,}/gi;
+const texts=(value:unknown):string[]=>typeof value==='string'?[value]:value&&typeof value==='object'?Object.entries(value).flatMap(([key,item])=>[key,...texts(item)]):[];
+const addsAddress=(output:unknown,material:string)=>{const known=material.normalize('NFKC').toLowerCase();
+  return texts(output).some(text=>(text.normalize('NFKC').toLowerCase().match(ADDRESS)??[]).some(address=>!known.includes(address)));};
+
+const FOLDER='knowledge-claude-',LEFT_FOLDER=/^knowledge-claude-(\d+)-/;
+const running=(pid:number)=>{try{process.kill(pid,0);return true;}catch(error){return (error as {code?:string}).code==='EPERM';}};
+/** A process that was killed leaves its folder behind, and the system prompt in it may name protected names. */
+function removeLeftFolders(){
+  for(const name of readdirSync(tmpdir())){
+    const pid=LEFT_FOLDER.exec(name)?.[1];
+    if(pid&&!running(Number(pid)))try{rmSync(join(tmpdir(),name),{recursive:true,force:true});}catch{/* another user's */}
+  }
+}
 /** Everything else stays out, above all API keys and endpoints that would move the call to another account. */
 const PASSED_ENV=['HOME','USER','LOGNAME','PATH','TMPDIR','LANG','LC_ALL','CLAUDE_CONFIG_DIR','HTTPS_PROXY','HTTP_PROXY','NO_PROXY','https_proxy','http_proxy','no_proxy'];
 
@@ -77,10 +111,9 @@ function run(command:string,args:string[],options:{stdin:string;cwd:string;secon
 
 const count=z.number().min(0).catch(0);
 const Reply=z.object({is_error:z.boolean(),subtype:z.string().optional(),result:z.string().optional(),structured_output:z.unknown().optional(),
-  stop_reason:z.string().nullish(),api_error_status:z.number().nullish(),total_cost_usd:z.number().nullish(),
+  stop_reason:z.string().nullish(),api_error_status:z.number().nullish(),api_error:z.string().nullish(),total_cost_usd:z.number().nullish(),
   modelUsage:z.record(z.string(),z.object({inputTokens:count,outputTokens:count,cacheReadInputTokens:count,cacheCreationInputTokens:count})).default({})});
 type Reply=z.infer<typeof Reply>;
-const parsed=(line:string):unknown=>{try{return JSON.parse(line);}catch{return undefined;}};
 /** The command prints one JSON event per line; the last `result` is its answer. Lines in no such form are its own error text. */
 function readReply(stdout:string):{reply:Reply|null;plain:string}{
   const lines=stdout.split('\n').filter(line=>line.trim()),result=lines.map(parsed).filter(event=>(event as {type?:unknown}|null|undefined)?.type==='result').at(-1);
@@ -95,6 +128,9 @@ function whyFailed(reply:Reply|null,text:string):{code:StopCode;message:string;p
     return {code:'MODEL_LOGIN_REQUIRED',message:'The claude command on this machine must be signed in again by a person',pause:true};
   if(status===429||/(usage|rate|session|weekly) limit|hit your limit/i.test(text))return {code:'MODEL_RATE_LIMITED',message:'The claude command has used up its allowance for now',pause:true};
   if(status!==null&&status>=500)return {code:'MODEL_UNAVAILABLE',message:`The model service answered ${status}`,pause:true};
+  // Without a connection there is no status at all.
+  if(status===null&&(reply?.api_error==='connection_failed'||/ECONN|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|connection (error|refused|dropped)|reach the api|connect to api/i.test(text)))
+    return {code:'MODEL_UNAVAILABLE',message:'The model service cannot be reached',pause:true};
   if(reply?.subtype==='error_max_structured_output_retries')return {code:'PROVIDER_OUTPUT_INVALID',message:'The model could not fill the requested shape',pause:false};
   return {code:'MODEL_COMMAND_FAILED',message:'The claude command failed; its call ledger has the reason',pause:false};
 }
@@ -108,6 +144,7 @@ const NO_TOKENS:TokenUsage={inputTokens:0,outputTokens:0,cacheCreationInputToken
 export function createLocalClaudePorts(options:{config:LocalClaudeConfig;redactor?:Redactor;
   onRedaction?:(event:{role:string;operationId:string;count:number})=>void;now?:()=>Date}){
   const {config,redactor}=options,ledger=createLocalCallLedger(config.ledgerFile),now=()=>options.now?.()??new Date();
+  removeLeftFolders();
   let paused:{until:number;code:StopCode;message:string}|null=null;
   const stopped=(code:StopCode,message:string,ran:{usage:TokenUsage|null;modelReturned:string|null}|null=null)=>{
     const cost=knowledgeCost(free(ran?.usage??NO_TOKENS));
@@ -122,39 +159,50 @@ export function createLocalClaudePorts(options:{config:LocalClaudeConfig;redacto
         async call(input):Promise<ModelCallResult>{
           if(paused&&now().getTime()<paused.until)throw stopped(paused.code,`${paused.message}; not tried again before ${new Date(paused.until).toISOString()}`);
           input.signal.throwIfAborted();
-          const {call,over}=ledger.start({round,role,operationId:input.operationId,model},config,now());
+          // It must end before the job that waits for it, or that job cannot know how it ended.
+          const left=input.deadline?(Date.parse(input.deadline)-now().getTime())/1000-MARGIN_SECONDS:Infinity,seconds=Math.min(config.secondsPerCall,left);
+          if(left<MARGIN_SECONDS)throw stopped('MODEL_CALL_STOPPED','The job has too little time left for a model call');
+          let started:ReturnType<typeof ledger.start>;
+          try{started=ledger.start({round,role,operationId:input.operationId,model},config,now());}
+          catch(error){throw error instanceof KnowledgeError?stopped('MODEL_LEDGER_DAMAGED',error.message):stopped('MODEL_UNAVAILABLE','The model call ledger cannot be written');}
+          const {call,over}=started;
           if(over)throw stopped('MODEL_CALL_LIMIT_REACHED',`The limit of ${over} is reached`);
-          const folder=mkdtempSync(join(tmpdir(),'knowledge-claude-')),empty=join(folder,'empty'),systemFile=join(folder,'system.txt'),began=Date.now();
-          const material=[input.cachedPrefix,input.prompt].filter(Boolean).join('\n\n');
+          // If this fails, the line written at the start stands and still counts.
+          const record=(change:Partial<LocalCall>)=>{try{ledger.finish(call,{...change,reason:change.reason?.replace(ADDRESS,'[address]')??null});}catch{/* see above */}};
+          const began=Date.now(),material=[input.cachedPrefix,input.prompt].filter(Boolean).join('\n\n');
           const message=`${JSON.stringify({type:'user',message:{role:'user',content:material},client_composed:true})}\n`;
-          let ran:Awaited<ReturnType<typeof run>>;
+          let folder:string|undefined,ran:Awaited<ReturnType<typeof run>>;
           try{
-            mkdirSync(empty);
+            folder=mkdtempSync(join(tmpdir(),`${FOLDER}${process.pid}-`));
+            const empty=join(folder,'empty'),systemFile=join(folder,'system.txt'),plugin=join(folder,'plugin');mkdirSync(empty);
+            for(const [name,text] of Object.entries(NO_ACCOUNT)){mkdirSync(dirname(join(plugin,name)),{recursive:true});writeFileSync(join(plugin,name),text);}
             // A file, not an argument: other programs can read arguments, and the redaction rule names the protected names.
             writeFileSync(systemFile,redactor?`${input.system}\n\n${redactor.instruction}`:input.system,{mode:0o600});
             ran=await run(config.command,['-p','--model',model,'--effort',EFFORT,'--tools','','--strict-mcp-config','--setting-sources','','--restricted',
-              '--disable-slash-commands','--settings',READ_NOTHING,'--no-session-persistence','--system-prompt-file',systemFile,
+              '--disable-slash-commands','--settings',READ_NOTHING,'--plugin-dir',plugin,'--no-session-persistence','--system-prompt-file',systemFile,
               '--input-format','stream-json','--output-format','stream-json','--verbose',
-              ...input.outputFormat?['--json-schema',JSON.stringify(input.outputFormat.schema)]:[]],{stdin:message,cwd:empty,seconds:config.secondsPerCall,signal:input.signal});
-          }catch{ledger.finish(call,{state:'not_run',reason:'could not be prepared'});throw stopped('MODEL_UNAVAILABLE','The claude command could not be prepared');}
-          finally{rmSync(folder,{recursive:true,force:true});}
-          const seconds=Math.round((Date.now()-began)/100)/10,{reply,plain}=ran.ended==='exit'?readReply(ran.stdout):{reply:null,plain:''};
+              ...input.outputFormat?['--json-schema',JSON.stringify(input.outputFormat.schema)]:[]],{stdin:message,cwd:empty,seconds,signal:input.signal});
+          }catch{record({state:'not_run',reason:'could not be prepared'});throw stopped('MODEL_UNAVAILABLE','The claude command could not be prepared');}
+          finally{if(folder)try{rmSync(folder,{recursive:true,force:true});}catch{/* removed at the next start */}}
+          const took=Math.round((Date.now()-began)/100)/10,{reply,plain}=ran.ended==='exit'?readReply(ran.stdout):{reply:null,plain:''};
           const used=Object.entries(reply?.modelUsage??{}).sort(([,a],[,b])=>b.outputTokens-a.outputTokens);
           const usage=reply?used.reduce<TokenUsage>((sum,[,item])=>({inputTokens:sum.inputTokens+item.inputTokens,outputTokens:sum.outputTokens+item.outputTokens,
             cacheCreationInputTokens:sum.cacheCreationInputTokens+item.cacheCreationInputTokens,cacheReadInputTokens:sum.cacheReadInputTokens+item.cacheReadInputTokens}),NO_TOKENS):null;
           const modelReturned=used.find(([name])=>name.includes(model))?.[0]??used[0]?.[0]??null;
-          const record={seconds,modelReturned,usage,listPriceUsd:reply?.total_cost_usd??null};
+          const facts={seconds:took,modelReturned,usage,listPriceUsd:reply?.total_cost_usd??null};
           const fail=(code:StopCode,message:string,reason:string,counted=true)=>{
-            ledger.finish(call,{...record,state:counted?'failed':'not_run',reason:`${code}: ${reason.slice(0,300)}`});
+            record({...facts,state:counted?'failed':'not_run',reason:`${code}: ${reason.slice(0,300)}`});
             return stopped(code,message,counted?{usage,modelReturned}:null);
           };
           const pause=(code:StopCode,message:string,reason:string)=>{paused={until:now().getTime()+PAUSE_MS,code,message};return fail(code,message,reason,false);};
           if(ran.ended==='not_started')throw pause('MODEL_UNAVAILABLE','The claude command could not be started','not started');
           if(ran.ended!=='exit'){
-            const why=ran.ended==='timeout'?`after ${config.secondsPerCall} seconds`:ran.ended==='aborted'?'by its caller':'because its reply was too large';
+            const why=ran.ended==='timeout'?`after ${Math.round(seconds)} seconds`:ran.ended==='aborted'?'by its caller':'because its reply was too large';
             throw fail('MODEL_CALL_STOPPED',`The model call was stopped ${why}`,why);
           }
-          if(!reply||reply.is_error||ran.exitCode!==0){
+          // The command reports a refusal and a cut-off answer as errors too.
+          const outcome=reply?.stop_reason==='refusal'?'refused':reply?.stop_reason==='max_tokens'||reply?.api_error==='max_output_tokens'?'truncated':'completed';
+          if(!reply||outcome==='completed'&&(reply.is_error||ran.exitCode!==0)){
             const why=whyFailed(reply,reply?.result??`${ran.stderr}\n${plain}`);
             // Only the command's own error text is written down; anything else might quote the material.
             const reason=(reply?.is_error?reply.result:ran.stderr)||`exit code ${ran.exitCode}`;
@@ -162,12 +210,13 @@ export function createLocalClaudePorts(options:{config:LocalClaudeConfig;redacto
           }
           // The writer and the reviewer must differ, so an answer from any other model is refused.
           if(!modelReturned?.includes(model))throw fail('MODEL_COMMAND_FAILED',`Asked for ${model}, but ${modelReturned??'an unnamed model'} answered`,`answered by ${modelReturned}`);
-          const outcome=reply.stop_reason==='refusal'?'refused':reply.stop_reason==='max_tokens'?'truncated':'completed';
-          const raw=!input.outputFormat?reply.result??'':reply.structured_output===undefined?null:JSON.stringify(reply.structured_output);
-          if(raw===null&&outcome==='completed')throw fail('PROVIDER_OUTPUT_INVALID','The model did not fill the requested shape','no structured output');
-          const {text,count:redactions}=redactor?redactor.redact(raw??'',`${input.system}\n${material}`):{text:raw??'',count:0};
+          const output=outcome!=='completed'?'':input.outputFormat?reply.structured_output:reply.result??'';
+          if(output===undefined)throw fail('PROVIDER_OUTPUT_INVALID','The model did not fill the requested shape','no structured output');
+          if(addsAddress(output,material))throw fail('MODEL_ADDED_ADDRESS','The answer has an email address that is not in the material, so all of it was refused','an address that is not in the material');
+          const raw=input.outputFormat&&outcome==='completed'?JSON.stringify(output):output as string;
+          const {text,count:redactions}=redactor?redactor.redact(raw,`${input.system}\n${material}`):{text:raw,count:0};
           if(redactions)options.onRedaction?.({role,operationId:input.operationId,count:redactions});
-          ledger.finish(call,{...record,state:'done',redactions});
+          record({...facts,state:'done',redactions});
           return {outcome,text,redactions,...free(usage??NO_TOKENS),reservedUsd:0,modelRequested:model,modelReturned,requestId:null,stopReason:reply.stop_reason??null};
         }};
     }};

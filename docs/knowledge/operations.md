@@ -98,9 +98,18 @@ Worker 的维护模式须显式开启，并提供确定的项目、空间、用�
 
 外发规则和遮名字的规则与 API 接法相同。审阅 agent 的同名设置加前缀 `KNOWLEDGE_REVIEW_AGENT_CLAUDE_LOCAL_`，这时不用填 `KNOWLEDGE_REVIEW_AGENT_SPEND_FILE`。
 
-命令在一个空的临时文件夹里跑，用完就删。资料只从标准输入进；系统提示词放在私有文件里，不写在命令行上。不给它任何工具，不读任何设置，也不把 `ANTHROPIC_API_KEY` 传给它。资料照原文递进去，里面的文字不会被当成文件引用展开；另外还有一条禁止读文件的规则，一道失效了还有另一道。升级 `claude` 以后，设 `KNOWLEDGE_TEST_CLAUDE_COMMAND` 指向它，跑一次 `packages/adapters/knowledge-claude/test/local-command.real.test.ts`：它用真的命令接一个本机假服务器，不调模型，看本机文件的内容有没有跟着发出去。
+命令在一个空的临时文件夹里跑，用完就删；进程被杀、没来得及删的，下次启动时清掉。资料只从标准输入进；系统提示词放在私有文件里，不写在命令行上。不给它任何工具，不读任何设置，也不把 `ANTHROPIC_API_KEY` 传给它。
 
-要重新登录时报 `MODEL_LOGIN_REQUIRED`，额度用完报 `MODEL_RATE_LIMITED`，服务出故障报 `MODEL_UNAVAILABLE`。这三种不算次数，之后十分钟内不再启动命令，审稿单留在队里等下一轮。到了次数上限报 `MODEL_CALL_LIMIT_REACHED`。超时报 `MODEL_CALL_STOPPED`，算一次。这些结果都是确定的，作业记为 `failed`，不会停在 `outcome_unknown`。
+- 资料照原文递进去，里面的文字不会被当成文件引用展开；另外还有一条禁止读文件的规则，一道失效了还有另一道。
+- 这个命令会把登录账号的邮箱放在资料前面，这里用它的扩展点去掉了。万一哪天去不掉，还有一道：回答里出现资料里没有的邮箱地址，整份退回，报 `MODEL_ADDED_ADDRESS`。账和报错里都不写那个地址。
+
+**升级 `claude` 以后要跑一次下面这条**。它用真的命令接一个本机假服务器，不调模型，也不用登录，看本机文件的内容、账号的邮箱有没有跟着发出去，再看几种失败认不认得出。装好依赖、跑过 `npm run build:knowledge-server` 以后，在仓库根目录：
+
+```sh
+KNOWLEDGE_TEST_CLAUDE_COMMAND="$(command -v claude)" node --import tsx --test packages/adapters/knowledge-claude/test/local-command.real.test.ts
+```
+
+要重新登录时报 `MODEL_LOGIN_REQUIRED`，额度用完报 `MODEL_RATE_LIMITED`，服务出故障、断网报 `MODEL_UNAVAILABLE`。这三种不算次数，之后十分钟内不再启动命令，审稿单留在队里等下一轮。到了次数上限报 `MODEL_CALL_LIMIT_REACHED`。超时报 `MODEL_CALL_STOPPED`，算一次；一次最长多久，取设置的秒数和作业剩下的时间里短的那个，所以作业自己先知道结果。账的最后一行只写了一半，跳过并记一笔；坏在中间的报 `MODEL_LEDGER_DAMAGED`，停下来等人修，因为上限数不准了。这些结果都是确定的，作业记为 `failed`，不会停在 `outcome_unknown`。
 
 不论用哪种接法，审阅 agent 都不能放行同一个模型写的页（`REVIEW_SAME_MODEL`，同一系列的不同版本也算同一个），这种单子转给人。主体文件里 agent 的 `model` 要照实填，没填也不能放行。某个分库确实要用同一个模型审，把它的空间 id 写进 `KNOWLEDGE_REVIEW_SAME_MODEL_SPACES`（逗号分隔，默认空），API 和审阅 agent 都要设。这会放松检查，要使用者同意。写的和审的必须是两个主体，这条没有开关。
 

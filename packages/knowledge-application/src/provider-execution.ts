@@ -4,7 +4,7 @@ import type {Cost} from '@commerce/knowledge-contracts';
  * or a local model command ended without an answer. Only an unanswered dispatch is an unknown outcome. */
 export class ProviderOutputError extends KnowledgeError{
  constructor(code:'PROVIDER_OUTPUT_INVALID'|'PROVIDER_OUTPUT_TRUNCATED'|'MODEL_LOGIN_REQUIRED'|'MODEL_CALL_LIMIT_REACHED'|'MODEL_CALL_STOPPED'|
-  'MODEL_COMMAND_FAILED'|'MODEL_RATE_LIMITED'|'MODEL_UNAVAILABLE',message:string,
+  'MODEL_COMMAND_FAILED'|'MODEL_RATE_LIMITED'|'MODEL_UNAVAILABLE'|'MODEL_LEDGER_DAMAGED'|'MODEL_ADDED_ADDRESS',message:string,
   readonly receipt:{cost:Cost;modelReturned:string|null;requestId:string|null}){super(code,message,502);}
 }
 /** Only controls an injected operation; this helper contains no provider transport. */

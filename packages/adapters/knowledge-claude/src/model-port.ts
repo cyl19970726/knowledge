@@ -61,6 +61,8 @@ export interface ModelCallInput {
   outputFormat?:OutputConfig['format'];
   /** Caller cap in USD; the configured per-call cap still applies. */
   maxMoneyUsd?:number|null;maxOutputTokens?:number;signal:AbortSignal;now?:Date;
+  /** When the waiting job gives up. The local command ends itself before that; the API relies on `signal`. */
+  deadline?:string;
 }
 export interface ModelCallResult {
   outcome:'completed'|'refused'|'truncated';text:string;usage:TokenUsage;costUsd:number;reservedUsd:number;
