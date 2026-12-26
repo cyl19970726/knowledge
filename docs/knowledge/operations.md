@@ -111,11 +111,19 @@ Worker 的维护模式须显式开启，并提供确定的项目、空间、用�
 KNOWLEDGE_TEST_CLAUDE_COMMAND="$(command -v claude)" node --import tsx --test packages/adapters/knowledge-claude/test/local-command.real.test.ts
 ```
 
-要重新登录时报 `MODEL_LOGIN_REQUIRED`，额度用完报 `MODEL_RATE_LIMITED`，服务出故障、断网报 `MODEL_UNAVAILABLE`。这三种不算次数，之后十分钟内不再启动命令，审稿单留在队里等下一轮。到了次数上限报 `MODEL_CALL_LIMIT_REACHED`。超时报 `MODEL_CALL_STOPPED`，算一次；一次最长多久，取设置的秒数和作业剩下的时间里短的那个，所以作业自己先知道结果。账的最后一行只写了一半，跳过并记一笔；坏在中间的报 `MODEL_LEDGER_DAMAGED`，停下来等人修，因为上限数不准了。这些结果都是确定的，作业记为 `failed`，不会停在 `outcome_unknown`。
+要重新登录时报 `MODEL_LOGIN_REQUIRED`，额度用完报 `MODEL_RATE_LIMITED`，服务出故障、断网报 `MODEL_UNAVAILABLE`。这三种不算次数，之后十分钟内不再启动命令，审稿单留在队里等下一轮。到了次数上限报 `MODEL_CALL_LIMIT_REACHED`。启动以后先问版本，15 秒还没答，也报 `MODEL_UNAVAILABLE`，资料还没给它。正式那次超时报 `MODEL_CALL_STOPPED`，算一次；一次最长多久，取设置的秒数和作业剩下的时间里短的那个，所以作业自己先知道结果。账的最后一行只写了一半，跳过并记一笔；坏在中间的报 `MODEL_LEDGER_DAMAGED`，停下来等人修，因为上限数不准了。这些结果都是确定的，作业记为 `failed`，不会停在 `outcome_unknown`。
 
-不论用哪种接法，审阅 agent 都不能放行同一个模型写的页（`REVIEW_SAME_MODEL`，同一系列的不同版本也算同一个），这种单子转给人。主体文件里 agent 的 `model` 要照实填，没填也不能放行。某个分库确实要用同一个模型审，把它的空间 id 写进 `KNOWLEDGE_REVIEW_SAME_MODEL_SPACES`（逗号分隔，默认空），API 和审阅 agent 都要设；没写进去的分库照旧不许。这会放松检查，要使用者同意。写的和审的必须是两个主体，这条没有开关。
+不论用哪种接法，审阅 agent 都不能放行同一个模型写的页（`REVIEW_SAME_MODEL`，同一系列的不同版本也算同一个），这种单子转给人。主体文件里 agent 的 `model` 要照实填，没填也不能放行。审阅进程每一轮开头都问一次接口，看主体文件里把自己写成了什么：不是 `agent`、没写模型，或者写的和真在用的不是同一系列，就停下退出，一张也不审。改对主体文件、重启 API 再开。某个分库确实要用同一个模型审，把它的空间 id 写进 `KNOWLEDGE_REVIEW_SAME_MODEL_SPACES`（逗号分隔，默认空），API 和审阅 agent 都要设；没写进去的分库照旧不许。这会放松检查，要使用者同意。写的和审的必须是两个主体，这条没有开关。
 
 其余的仓库测试只用一个假的 `claude` 命令，不调模型。
+
+### 一天的额度按道分（开发工作树候选）
+
+额度可以给“人问的”留一份。设了 `personShare`（0 到 1）以后，“改错的”和“自己想问的”两条道合起来，只能用到一天额度的 `1 − personShare`；人问的能一直用到一天的上限。API 按美元算，本机的 `claude` 命令按次数算，规矩是同一条。
+
+- 一天的上限先看，到了报 `MODEL_DAILY_BUDGET_EXCEEDED`（API）或 `MODEL_CALL_LIMIT_REACHED`（本机）。只是自己那一份用完，报 `MODEL_LANE_BUDGET_EXCEEDED`。这几种都没有调到模型，不花钱、不算次数。
+- 账里每一笔记着是哪个空间、哪条道。没说是哪条道的，和早先的老账，只算进一天的总数。
+- 现在没有环境变量能设它，启动程序也没传，所以默认不分道，和以前一样。等自己一圈一圈查的那个循环写好再接上。
 
 ## 配置多个调用主体（K5 开发工作树候选）
 
@@ -175,6 +183,16 @@ Worker 只有宿主显式提供 `maintenance.semanticSweep` 和支持 `relation_
 每次用 `rebuildSearchProjection({purpose,limit,restart:false}, writeOpts)` 或对应 POST 推进有界一批，`limit` 取 1–5000；CLI 维护模式默认 100/批。观察 `lastObjectId`、`scanned`、`blockedRows`、`complete` 和 `ready` 后再决定是否继续。只有明确要重新从头覆盖核验时才传 `restart:true`；后续批次恢复 `false`。每次写调用使用自身的操作 header，不把同一个 header 键当作“下一页”游标或重放保证。状态与异常提交结果按原作用域核对，未知提交不推定该批未执行。Worker 可选 `searchProjection:{limit}`，遇到已 `ready` 或受超大字段阻塞而无进展时不会把它持续当成新工作忙转。
 
 重建在项目锁与受保护表内执行，按当前页头分页，清理仅存于缓存的孤儿项，核对页头版本、空间、格式与阻塞数后才标记 `ready`。标题、正文、身份键及别名规范化后合计超过 200000 UTF-8 字节会使该页不可索引、`blockedRows>0`；反复调用同一批不会修复该内容，应先通过正常修订路径处理再重验。手工改缓存会使空间失去 `ready` 并重置游标；页头或修订触发器在同一事务刷新投影。普通页头变化若不改变覆盖与阻塞状态，不额外重写同一空间状态；同值重建也不重写已有 gram 行。`updatedAt` 表示重建状态变化，不是每个页头的最新刷新时间；准确 head 与项目 epoch 才是对应版本权威。单字 Unicode 词项、格式不符、未就绪或诊断关闭时整次查询走原 SQL，原评分与权限路径不变。源码依据：重建和触发器 (`packages/knowledge/src/wiki-search-projection.ts`)、检索回退 (`packages/knowledge/src/store.ts`)、Worker 进度 (`apps/knowledge-worker/src/index.ts`)。G5 的完整构建、规模数据和最终差异证据仍以[当前状态](current-state.md)所列待回执为准。
+
+## 原件切成段（开发工作树候选）
+
+库里自己保管的原件，放进来的同时切成一段一段，记在 `ccl_knowledge_source_passages`。每段是原文的一截，一字不改，段号（`p1`、`p2`……）给出去以后不变意思。只存地址的原件、调用者的反馈都不切。
+
+- 早先放进来的原件，API 启动以后在后台分批补切，要有写入权限（`KNOWLEDGE_WRITER_GRANT_JSON`）。停在半路没关系，下次启动接着来；没补到的，读的时候当场切，段号一样。补切不改 epoch，不让任何页失效。
+- 有一份切不了，就跳过它，接着切别的。跳过的原件号和原因写在服务的错误输出里，下次启动再试一次。
+- 搜的时候会带回两样：还有几份看得到的原件没切完、没搜到（`uncut`）；问得太长，有词没用上（`termsDropped`，最多用 64 个词）。
+- 这张表是算出来的，删掉可以重切。每份原件记着自己是用哪一版切法切的（`passage_cut`），重切用那一版；空着的算第 1 版。所以切法只能加新版本，不能改老的。
+- 现在只有里面的口（按一句话搜、按段号取），还没有 HTTP 接口。
 
 ## 修改文档后的检查
 

@@ -22,6 +22,7 @@
     "src/wiki-page.ts",
     "src/wiki-lexical-query.ts",
     "src/writer-authority.ts",
-    "src/migrations.ts"
+    "src/migrations.ts",
+    "src/passages.ts"
   ]
 }

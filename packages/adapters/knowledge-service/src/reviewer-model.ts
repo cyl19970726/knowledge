@@ -1,9 +1,7 @@
 import type {Pool} from 'pg';
-import type {CapabilityContext} from '@commerce/knowledge-application';
+import {modelFamily,type CapabilityContext} from '@commerce/knowledge-application';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 
-/** Versions of one Claude family count as one model: they tend to miss the same things. */
-const modelFamily=(name:string)=>/haiku|sonnet|opus|fable/.exec(name.toLowerCase())?.[0]??name.toLowerCase();
 /**
  * A reviewing agent may not approve pages its own model wrote, unless the space is named in `sameModelSpaces`.
  * That the reviewer is another principal is checked with the decision itself and has no setting.
