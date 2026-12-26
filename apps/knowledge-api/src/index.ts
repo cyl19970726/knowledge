@@ -5,6 +5,7 @@ import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import express from 'express';
 import {readPrincipalsFile} from './principals-file.ts';
+import {mountV2Questions} from './v2-questions.ts';
 import type {Express} from 'express';
 import {Pool} from 'pg';
 import {ZodError} from 'zod';
@@ -331,6 +332,8 @@ export async function createKnowledgeApi(config:KnowledgeApiConfig):Promise<Know
     await passages.backfill(projectId,{signal}).then(({skipped})=>{for(const item of skipped)
       process.stderr.write(`Source ${item.objectId} version ${item.versionId} was not cut into passages and is skipped: ${item.reason}\n`);},
       error=>process.stderr.write(`Passage backfill stopped; the next start resumes it: ${message(error)}\n`));};
+  if(config.writerGrant)await mountV2Questions(app,{pool:config.pool,writerGrant:config.writerGrant,store,reader:service,
+    capabilities:id=>capabilitiesOf.get(id)??emptyCapabilities,warnings:config.syntheticFixture?['synthetic_engineering_fixture']:[]});
   return {app,service,research,coordination,listen:()=>new Promise<ReturnType<typeof createHttpServer>>((resolve,reject)=>{const server=createHttpServer(app);
     if(config.writerGrant){const stop=new AbortController();server.once('close',()=>stop.abort());server.once('listening',()=>void backfillPassages(stop.signal));}
     server.once('error',reject);server.listen(config.port??4311,config.host??'127.0.0.1',()=>resolve(server));})};

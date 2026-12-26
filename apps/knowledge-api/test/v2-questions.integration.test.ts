@@ -1,0 +1,308 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import type {Server} from 'node:http';
+import pg from 'pg';
+import {DEFAULT_RULES,EnvelopeV2Schema,V2_PORTS,type Question} from '@commerce/knowledge-contracts/v2';
+import {createKnowledgeApplication,createQuestionApplication,type CapabilityContext,type QuestionSeed} from '@commerce/knowledge-application';
+import {createPgKnowledgeReceiptPort,createPgQuestions,createPgSourceRegistry,migrateKnowledgeReadReceipts,migrateQuestions} from '@commerce/knowledge-service-adapter';
+import {createKnowledgeStore} from '@commerce/knowledge-core/store';
+import {readTestDatabase} from '../../../scripts/runtime/test-database.mjs';
+import {seedKnowledgeSyntheticFixture} from '../../../scripts/runtime/knowledge-synthetic-fixture.ts';
+import {createKnowledgeApi,tokenSha256,type ApiPrincipal} from '../src/index.ts';
+import {currentPageReader} from '../src/v2-questions.ts';
+
+const url=readTestDatabase(),dbTest=url?test:test.skip;
+const T0=Date.parse('2026-11-20T00:00:00.000Z'),MINUTE=60_000;
+const code=(value:string)=>(error:unknown)=>!!error&&typeof error==='object'&&'code' in error&&error.code===value;
+const seedOf=(text:string,extra:Partial<QuestionSeed>={}):QuestionSeed=>({text,parent:null,about:[],from:'unknown',why:'synthetic',...extra});
+const want=(extra:Partial<{taker:string;leaseSeconds:number}>={})=>({taker:'synthetic-taker',can:['find_sources' as const],leaseSeconds:60,...extra});
+type Seed=Awaited<ReturnType<typeof seedKnowledgeSyntheticFixture>>;
+async function withLibrary(run:(library:{pool:pg.Pool;seed:Seed;clock:{at:number};context:CapabilityContext;questions:ReturnType<typeof createQuestionApplication>})=>Promise<void>){
+  const admin=new pg.Pool({connectionString:url!,max:2}),schema=`v2_questions_${randomUUID().replaceAll('-','')}`;
+  await admin.query(`CREATE SCHEMA "${schema}"`);const pool=new pg.Pool({connectionString:url!,max:10,options:`-c search_path=${schema}`});
+  try{
+    const seed=await seedKnowledgeSyntheticFixture(pool,`synthetic-${randomUUID()}`),clock={at:T0};
+    await migrateKnowledgeReadReceipts(pool);await migrateQuestions(pool);
+    const store=createKnowledgeStore(pool,{writerGrant:seed.writerGrant});
+    const reader=createKnowledgeApplication({store,receipts:createPgKnowledgeReceiptPort(pool),sources:createPgSourceRegistry(pool,{writerGrant:seed.writerGrant})});
+    const questions=createQuestionApplication({port:createPgQuestions(pool,{writerGrant:seed.writerGrant,now:()=>new Date(clock.at)}),readPage:currentPageReader(store,reader)});
+    const context:CapabilityContext={scope:{projectId:seed.projectId,spaceId:seed.spaceId},principal:{...seed.principal,actor:{kind:'service',model:null}},purpose:'exploration_reading',
+      authorization:{actions:['questions:read','questions:write','questions:take'],adapterIds:[],rightsPolicyIds:[]}};
+    await run({pool,seed,clock,context,questions});
+  }finally{await pool.end();await admin.query(`DROP SCHEMA "${schema}" CASCADE`);await admin.end();}
+}
+const historyOf=async(pool:pg.Pool,id:string)=>(await pool.query<{at:Date;question:Question}>('SELECT at,question FROM ccl_knowledge_question_changes WHERE question_id=$1 ORDER BY seq',[id])).rows;
+
+dbTest('v2 routes: nothing without a grant, contract shapes, idempotent writes, no agent in the person lane, spaces apart',{timeout:90_000},async()=>{
+  await withLibrary(async({pool,seed})=>{
+    const servers:Server[]=[];
+    const start=async(principals:ApiPrincipal[],writable:boolean)=>{const api=await createKnowledgeApi({pool,principals,port:0,...writable?{writerGrant:seed.writerGrant}:{}});
+      const server=await api.listen();servers.push(server);const address=server.address();assert.ok(address&&typeof address!=='string');return `http://127.0.0.1:${address.port}`;};
+    const tokens=Object.fromEntries(['worker','person','deputy','nobody'].map(name=>[name,`synthetic-${randomUUID()}`]));
+    const spaceIds=[seed.spaceId,'synthetic-other-space'],all=['questions:read','questions:write','questions:take'];
+    const principal=(name:string,kind:'human'|'agent',actions:string[]):ApiPrincipal=>({tokenSha256:tokenSha256(tokens[name]),
+      principal:{...seed.principal,id:`synthetic-${name}`,spaceIds,actor:{kind,model:kind==='agent'?'synthetic-model':null}},capabilities:{actions,adapterIds:[],rightsPolicyIds:[]}});
+    const principals=[principal('worker','agent',all),principal('person','human',['questions:write']),principal('deputy','agent',['questions:write','questions:ask-for-person']),principal('nobody','human',[])];
+    try{
+      const base=await start(principals,true);
+      const send=async(who:string,name:'putQuestion'|'takeQuestion'|'questions',body:unknown,options:{key?:string;space?:string;at?:string}={})=>{
+        const response=await fetch(`${options.at??base}/api/v2/projects/${seed.projectId}/spaces/${options.space??seed.spaceId}/knowledge${V2_PORTS[name].path}`,{method:'POST',
+          headers:{authorization:`Bearer ${tokens[who]}`,'content-type':'application/json',...options.key===undefined?{}:{'idempotency-key':options.key}},body:JSON.stringify(body)});
+        return {status:response.status,body:response.headers.get('content-type')?.includes('json')?await response.json() as any:null};};
+      const draft=(text:string,from='unknown')=>({text,parent:null,about:[],from,why:'synthetic'}),list={purpose:'exploration_reading',limit:50},key=()=>randomUUID();
+
+      for(const [name,body] of [['putQuestion',draft('无权的题')],['takeQuestion',want()],['questions',list]] as const){
+        const refused=await send('nobody',name,body,{key:key()});assert.deepEqual([refused.status,refused.body.code],[403,'CAPABILITY_FORBIDDEN'],name);}
+      const first=key(),put=await send('worker','putQuestion',draft('合成：轻土够吗'),{key:first});
+      assert.equal(put.status,200);
+      const made=EnvelopeV2Schema(V2_PORTS.putQuestion.result).parse(put.body).data;
+      assert.equal(made.merged,false);assert.equal(made.question.lane,'self');
+      assert.deepEqual(made.question.proposedBy,{principalId:'synthetic-worker',kind:'agent',model:'synthetic-model'});
+      assert.deepEqual((await send('worker','putQuestion',draft('合成：轻土够吗'),{key:first})).body.data,put.body.data,'the same key answers the same');
+      assert.equal((await send('worker','putQuestion',draft('合成：另一道'),{key:first})).body.code,'IDEMPOTENCY_CONFLICT');
+      assert.equal((await send('worker','putQuestion',draft('合成：没有键'))).body.code,'IDEMPOTENCY_KEY_REQUIRED');
+      assert.equal((await send('worker','takeQuestion',want())).body.code,'IDEMPOTENCY_KEY_REQUIRED');
+      assert.equal((await send('worker','putQuestion',draft('合成：内部的由头','disputed'),{key:key()})).status,400);
+      assert.equal((await send('worker','putQuestion',{...draft('合成：多一格'),lane:'person'},{key:key()})).status,400);
+      const foreign={...seed.root,projectId:seed.projectId,spaceId:'synthetic-other-space',domain:'knowledge',contentDigest:null};
+      assert.equal((await send('worker','putQuestion',{...draft('合成：指到别处'),about:[{name:'别处',pageRef:foreign}]},{key:key()})).body.code,'REF_SCOPE_MISMATCH');
+      assert.equal((await send('worker','putQuestion',{...draft('合成：没有上级'),parent:randomUUID()},{key:key()})).body.code,'QUESTION_PARENT_UNKNOWN');
+
+      for(const from of ['person','chat'])assert.equal((await send('worker','putQuestion',draft(`合成：冒充 ${from}`,from),{key:key()})).body.code,'QUESTION_ORIGIN_FORBIDDEN');
+      assert.equal((await send('deputy','putQuestion',draft('合成：替人问的','chat'),{key:key()})).body.data.question.lane,'person');
+      const asked=(await send('person','putQuestion',draft(' 合成： 轻土够吗？','person'),{key:key()})).body.data;
+      assert.equal(asked.merged,true);assert.deepEqual(asked.question,{...made.question,from:'person',lane:'person'});
+
+      assert.deepEqual((await send('worker','questions',list,{space:'synthetic-other-space'})).body.data,{questions:[],nextCursor:null});
+      assert.deepEqual((await send('worker','takeQuestion',want(),{key:key(),space:'synthetic-other-space'})).body.data,{assignment:null});
+      assert.equal((await send('worker','putQuestion',draft('合成：轻土够吗'),{key:key(),space:'synthetic-other-space'})).body.data.merged,false,'only questions of one space merge');
+      assert.equal((await send('worker','questions',list,{space:'synthetic-third-space'})).body.code,'SCOPE_FORBIDDEN');
+      assert.equal((await send('worker','questions',{...list,purpose:'synthetic-other-purpose'})).body.code,'SCOPE_FORBIDDEN');
+
+      const take=key(),taken=await send('worker','takeQuestion',want(),{key:take});
+      const assignment=EnvelopeV2Schema(V2_PORTS.takeQuestion.result).parse(taken.body).data.assignment!;
+      assert.equal(assignment.question.id,made.question.id);assert.equal(assignment.question.state,'taken');
+      const {id:leaseId,...held}=assignment.lease;assert.deepEqual(assignment.question.lease,held);
+      assert.deepEqual([assignment.known,assignment.missing,assignment.lookFor],[[],[made.question.text],[]]);
+      assert.deepEqual((await send('worker','takeQuestion',want(),{key:take})).body.data,taken.body.data,'a lost answer is fetched again with the same key');
+      const listed=EnvelopeV2Schema(V2_PORTS.questions.result).parse((await send('worker','questions',list)).body).data;
+      assert.deepEqual(listed.questions.map(item=>[item.text,item.state]),[['合成：轻土够吗','taken'],['合成：替人问的','waiting']]);
+      const again=await send('person','putQuestion',draft('合成：轻土够吗','person'),{key:key()});
+      assert.deepEqual([again.body.data.question.lease,JSON.stringify([listed,again.body]).includes(leaseId)],[held,false],'who holds it is no secret, the key to it is');
+
+      // A stored row that no longer fits the contract stops here instead of going out.
+      const client=await pool.connect();
+      try{await client.query('BEGIN');await client.query("SELECT set_config('ccl.knowledge_writer_grant',$1,true)",[JSON.stringify(seed.writerGrant)]);
+        await client.query(`INSERT INTO ccl_knowledge_question_changes(project_id,space_id,question_id,at,question) VALUES($1,$2,$3,now(),$4)`,
+          [seed.projectId,seed.spaceId,made.question.id,{...made.question,extra:'synthetic-off-contract'}]);await client.query('COMMIT');}finally{client.release();}
+      const broken=await send('worker','questions',list);
+      assert.deepEqual([broken.status,broken.body.code,JSON.stringify(broken.body).includes('off-contract')],[500,'INTERNAL_ERROR',false]);
+
+      const readOnly=await start(principals,false);
+      for(const [name,body] of [['putQuestion',draft('不能写')],['takeQuestion',want()],['questions',list]] as const)
+        assert.equal((await send('worker',name,body,{key:key(),at:readOnly})).status,404,'a read-only service has none of the three');
+    }finally{for(const server of servers)await new Promise(resolve=>server.close(resolve));}
+  });
+});
+
+dbTest('taking serves fix, then person, then self; inside a lane impact first, then what is least certain for its cost',{timeout:90_000},async()=>{
+  await withLibrary(async({clock,context,questions:{internal}})=>{
+    const put=async(text:string,extra:Partial<QuestionSeed>={})=>{clock.at+=1000;return internal.put(context,seedOf(text,extra));};
+    await put('自己 普通');await put('自己 贵',{impact:3,costEstimate:50});await put('自己 要紧',{impact:3});await put('自己 普通 后来');
+    await put('人 普通',{from:'chat'});await put('人 要紧',{from:'person',impact:3});
+    await put('修 说不准',{from:'disputed',uncertainty:3,impact:1});await put('修 过期',{from:'expired',uncertainty:1,impact:2});await put('修 到期',{from:'forecast_due',uncertainty:2,impact:2});
+    // Put at one and the same moment, as a stopped clock does.
+    const tied=['甲','乙','丙','丁','戊'].map(name=>`修 同时${name}`);for(const text of tied)await internal.put(context,seedOf(text,{from:'expired',impact:1,uncertainty:1}));
+    const order:string[]=[];
+    for(;;){const {assignment}=await internal.take(context,want());if(!assignment)break;order.push(assignment.question.text);}
+    assert.deepEqual(order,['修 到期','修 过期','修 说不准',...tied,'人 要紧','人 普通','自己 要紧','自己 贵','自己 普通','自己 普通 后来'],'a cheap small question never goes before one that matters more');
+  });
+});
+
+dbTest('a question that keeps bringing nothing new makes room for others',{timeout:90_000},async()=>{
+  await withLibrary(async({pool,clock,context,questions:{internal}})=>{
+    const {question}=await internal.put(context,seedOf('合成：老查不到的',{impact:3}));clock.at+=1000;await internal.put(context,seedOf('合成：等着的'));
+    const take=async()=>(await internal.take(context,want())).assignment!;
+    const round=async(foundNew:boolean)=>{const {question:taken,lease}=await take();assert.equal(taken.id,question.id);
+      await internal.handBack(context,question.id,lease.id);return internal.lookAgain(context,question.id,lease.id,foundNew);};
+    assert.deepEqual(await round(false),question,'once is not enough');
+    assert.equal((await round(true)).impact,3);assert.equal((await round(false)).impact,3,'something new starts the count over');
+    // Neither a lease that ran out nor one given up is a round.
+    const lost=await take();clock.at=Date.parse(lost.lease.expiresAt);const given=await take();
+    await assert.rejects(internal.lookAgain(context,question.id,given.lease.id,false),code('QUESTION_MOVE_FORBIDDEN'));
+    assert.equal((await internal.giveUp(context,question.id,given.lease.id)).impact,3);
+    assert.deepEqual(await round(false),{...question,impact:2},'the second in a row');
+    assert.equal((await historyOf(pool,question.id)).at(-1)!.question.impact,2);
+    assert.equal((await round(false)).impact,2,'counted anew, and still the older of the two');
+    assert.equal((await round(false)).impact,1);
+    assert.equal((await take()).question.text,'合成：等着的');
+    await round(false);
+    const dry=async()=>(await pool.query('SELECT dry_rounds FROM ccl_knowledge_questions WHERE id=$1',[question.id])).rows[0].dry_rounds;
+    assert.equal(await dry(),1);
+    const last=await take();assert.equal(last.question.id,question.id);
+    await internal.handBack(context,question.id,last.lease.id);await internal.answered(context,question.id,last.lease.id);
+    assert.equal((await internal.put(context,seedOf('合成：老查不到的',{from:'person'}))).question.state,'waiting');
+    assert.equal(await dry(),0,'an answer starts the count over');
+  });
+});
+
+dbTest('twenty takers and ten questions: ten different questions and ten empty hands',{timeout:90_000},async()=>{
+  await withLibrary(async({context,questions})=>{
+    const ids=await Promise.all(Array.from({length:10},async(_,index)=>(await questions.internal.put(context,seedOf(`合成并发题 ${index}`))).question.id));
+    const taken=await Promise.all(Array.from({length:20},(_,index)=>questions.takeQuestion({...context,principal:{...context.principal,id:`synthetic-taker-${index}`}},want({taker:`taker-${index}`}),randomUUID())));
+    assert.deepEqual(taken.flatMap(item=>item.assignment?[item.assignment.question.id]:[]).sort(),ids.sort());
+    assert.equal(taken.filter(item=>item.assignment===null).length,10);
+    assert.equal(new Set(taken.flatMap(item=>item.assignment?[item.assignment.lease.id]:[])).size,10);
+    const again=await Promise.all(Array.from({length:8},()=>questions.internal.put(context,seedOf('合成：同时问的同一道'))));
+    assert.equal(new Set(again.map(item=>item.question.id)).size,1);assert.equal(again.filter(item=>!item.merged).length,1);
+  });
+});
+
+dbTest('a lease holds until it runs out, moves only with its own id, and an ended one is refused',{timeout:90_000},async()=>{
+  await withLibrary(async({pool,clock,context,questions})=>{
+    const {internal}=questions,list=async(asOf?:string)=>(await questions.questions(context,{purpose:context.purpose,limit:50,...asOf?{asOf}:{}})).questions[0];
+    const {question}=await internal.put(context,seedOf('合成：租约')),stamp=(ms:number)=>new Date(ms).toISOString();
+    const take=async(key=randomUUID())=>(await questions.takeQuestion(context,want(),key)).assignment;
+    const lostKey=randomUUID(),first=(await take(lostKey))!;
+    assert.equal(first.lease.expiresAt,stamp(T0+MINUTE));
+    clock.at=T0+MINUTE-1;assert.equal(await take(),null,'still held');
+    const renewed=await internal.renew(context,question.id,first.lease.id,120);
+    assert.deepEqual(renewed.lease,{takenBy:first.lease.takenBy,expiresAt:stamp(T0+3*MINUTE-1)});
+    clock.at=T0+3*MINUTE-2;assert.equal((await list()).state,'taken');
+    clock.at=T0+3*MINUTE-1;assert.deepEqual(await list(),question,'a read puts an ended lease back');
+    assert.deepEqual((await historyOf(pool,question.id)).map(row=>[row.question.state,row.at.toISOString()]),
+      [['waiting',stamp(T0)],['taken',stamp(T0)],['taken',stamp(T0+MINUTE-1)],['waiting',stamp(T0+3*MINUTE-1)]]);
+    await assert.rejects(take(lostKey),code('QUESTION_LEASE_INVALID'),'a replayed key cannot revive an ended lease');
+
+    clock.at+=1000;const second=(await take())!,ended=Date.parse(second.lease.expiresAt);assert.notEqual(second.lease.id,first.lease.id);
+    for(const act of [internal.giveUp,internal.handBack,internal.answered,internal.park,(...args:Parameters<typeof internal.park>)=>internal.renew(...args,60)])
+      await assert.rejects(act(context,question.id,first.lease.id),code('QUESTION_LEASE_INVALID'));
+    clock.at+=10*MINUTE;await assert.rejects(internal.handBack(context,question.id,second.lease.id),code('QUESTION_LEASE_INVALID'),'ended, though nobody has read since');
+    const third=(await take())!;assert.equal(third.question.id,question.id,'a take puts an ended lease back');
+    assert.equal((await internal.giveUp(context,question.id,third.lease.id)).state,'waiting');
+
+    const fourth=(await take())!,hold=fourth.lease.id;
+    await assert.rejects(internal.answered(context,question.id,hold),code('QUESTION_MOVE_FORBIDDEN'));
+    assert.deepEqual([(await internal.handBack(context,question.id,hold)).state,(await list()).lease],['digesting',null]);
+    clock.at+=60*MINUTE;assert.equal((await list()).state,'digesting','handed back in time, so its lease no longer runs');
+    await assert.rejects(internal.renew(context,question.id,hold,60),code('QUESTION_MOVE_FORBIDDEN'));
+    await assert.rejects(internal.answered(context,question.id,randomUUID()),code('QUESTION_LEASE_INVALID'));
+    assert.equal((await internal.answered(context,question.id,hold)).state,'answered');
+    await assert.rejects(internal.park(context,question.id,hold),code('QUESTION_LEASE_INVALID'));
+
+    assert.deepEqual([(await internal.put(context,seedOf('合成： 租约？'))).question.state,await take()],['answered',null],'the library asking again does not reopen it');
+    const reopened=await questions.putQuestion({...context,principal:{...context.principal,actor:{kind:'human',model:null}}},{...seedOf('合成： 租约？'),from:'person'},randomUUID());
+    assert.deepEqual(reopened,{merged:true,question:{...question,from:'person',lane:'person'}});
+    const fifth=(await take())!;assert.equal((await internal.park(context,question.id,fifth.lease.id)).state,'parked');
+    assert.equal(await take(),null);
+    // The question as it stood at any earlier moment, whenever the ended lease was noticed.
+    assert.equal((await list(stamp(T0+2*MINUTE))).state,'taken');assert.equal((await list(stamp(T0+3*MINUTE-1))).state,'waiting');
+    assert.deepEqual([(await list(stamp(ended-1))).state,(await list(stamp(ended+MINUTE))).state],['taken','waiting']);
+    assert.equal(await list(stamp(T0-1)),undefined);
+  });
+});
+
+dbTest('a question that is being digested when its worker dies comes back by itself',{timeout:90_000},async()=>{
+  await withLibrary(async({pool,clock,context,questions})=>{
+    const {internal}=questions,{question}=await internal.put(context,seedOf('合成：消化到一半')),hold=(await internal.take(context,want())).assignment!.lease.id;
+    const {modelCallsPerRound,secondsPerCall}=DEFAULT_RULES.limits,ends=T0+modelCallsPerRound*secondsPerCall*1000;
+    await internal.handBack(context,question.id,hold);
+    const list=async(asOf?:number)=>(await questions.questions(context,{purpose:context.purpose,limit:1,...asOf?{asOf:new Date(asOf).toISOString()}:{}})).questions[0].state;
+    clock.at=ends-1;assert.equal(await list(),'digesting');
+    clock.at=ends+10*MINUTE;assert.equal(await list(),'waiting');
+    assert.deepEqual([await list(ends-1),await list(ends)],['digesting','waiting'],'dated when its time ran out, not when somebody looked');
+    for(const act of [internal.answered,internal.park,internal.handBack])await assert.rejects(act(context,question.id,hold),code('QUESTION_LEASE_INVALID'),'the dead worker cannot come back to it');
+    const next=(await internal.take(context,want())).assignment!;assert.equal(next.question.id,question.id);
+    await internal.handBack(context,question.id,next.lease.id);assert.equal((await internal.answered(context,question.id,next.lease.id)).state,'answered');
+    clock.at+=1000*MINUTE;assert.equal(await list(),'answered','an answer has no deadline');
+    assert.equal((await pool.query('SELECT digest_until,lease_id FROM ccl_knowledge_questions')).rows.every(row=>row.digest_until===null&&row.lease_id===null),true);
+  });
+});
+
+dbTest('merging needs the same words about the same thing, keeps every reason, and lets a mistake reopen an answer',{timeout:90_000},async()=>{
+  await withLibrary(async({pool,clock,context,questions:{internal}})=>{
+    const about=(name:string)=>({about:[{name,pageRef:null}]}),text='合成：哪天开工';
+    const first=await internal.put(context,seedOf(text,{...about('甲厂'),why:'合成理由一'}));clock.at+=1;
+    const other=await internal.put(context,seedOf(text,{...about('乙厂'),why:'合成理由一'}));
+    assert.deepEqual([first.merged,other.merged,(await internal.put(context,seedOf(text,{...about('甲厂'),parent:other.question.id}))).merged],[false,false,false]);
+    const reasons=async()=>(await pool.query<{asked_again:{from:string;why:string}|null}>('SELECT asked_again FROM ccl_knowledge_question_changes WHERE question_id=$1 ORDER BY seq',[first.question.id])).rows.flatMap(row=>row.asked_again?[`${row.asked_again.from} ${row.asked_again.why}`]:[]);
+    for(const why of ['合成理由一','合成理由二','合成理由二'])assert.deepEqual(await internal.put(context,seedOf(text,{...about('甲厂'),why})),{question:first.question,merged:true});
+    assert.deepEqual(await reasons(),['unknown 合成理由二'],'a new reason once, the first one is on the question');
+    const {lease}=(await internal.take(context,want())).assignment!;await internal.handBack(context,first.question.id,lease.id);await internal.answered(context,first.question.id,lease.id);
+    const wrong=await internal.put(context,seedOf(text,{...about('甲厂'),from:'disputed',why:'合成：两边说得不一样'}));
+    assert.deepEqual(wrong,{question:{...first.question,from:'disputed',lane:'fix'},merged:true});
+    assert.deepEqual(await reasons(),['unknown 合成理由二','disputed 合成：两边说得不一样']);
+    assert.equal((await internal.take(context,want())).assignment!.question.id,first.question.id,'and it goes first');
+  });
+});
+
+dbTest('a round hands out only so many questions of its own; people and repairs are not counted',{timeout:90_000},async()=>{
+  await withLibrary(async({context,questions:{internal}})=>{
+    for(let index=0;index<5;index++)await internal.put(context,seedOf(`合成自己的题 ${index}`));
+    const lanes=async(count:number,round?:number)=>{const out:(string|null)[]=[];for(let index=0;index<count;index++)out.push((await internal.take(context,want(),round)).assignment?.question.lane??null);return out;};
+    assert.deepEqual(await lanes(2),['self','self'],'taken from outside, in no round');
+    for(const from of ['person','disputed'] as const)await internal.put(context,seedOf(`合成 ${from}`,{from}));
+    assert.deepEqual(await lanes(5,7),['fix','person','self','self','self']);
+    for(let index=5;index<7;index++)await internal.put(context,seedOf(`合成自己的题 ${index}`));
+    assert.deepEqual(await lanes(1,7),[null],'three is the default for one round');
+    await internal.put(context,seedOf('合成 后来的人',{from:'chat'}));
+    assert.deepEqual(await lanes(2,7),['person',null]);
+    assert.deepEqual(await lanes(1,8),['self']);
+  });
+});
+
+dbTest('the whole ledger, page by page: fixed order, new questions while paging, and any earlier moment',{timeout:90_000},async()=>{
+  await withLibrary(async({clock,context,questions})=>{
+    const {internal}=questions,texts=(from:number,to:number)=>Array.from({length:to-from},(_,index)=>`合成账 ${from+index}`);
+    for(const text of texts(0,5)){await internal.put(context,seedOf(text));clock.at+=1000;}
+    const page=(extra:object={})=>questions.questions(context,{purpose:context.purpose,limit:2,...extra});
+    const first=await page();
+    // What was already read changes, and two more arrive.
+    await internal.put(context,seedOf('合成账 0',{from:'person'}));for(const text of texts(5,7))await internal.put(context,seedOf(text));
+    const seen=[...first.questions];let cursor=first.nextCursor;
+    while(cursor){const next=await page({cursor});seen.push(...next.questions);cursor=next.nextCursor;}
+    assert.deepEqual(seen.map(item=>item.text),texts(0,7));
+    const asOf=new Date(T0+2500).toISOString(),past=await page({asOf});
+    assert.deepEqual(past.questions.map(item=>[item.text,item.lane]),[['合成账 0','self'],['合成账 1','self']],'as it was, before a person asked');
+    const rest=await page({asOf,cursor:past.nextCursor!});
+    assert.deepEqual([rest.questions.map(item=>item.text),rest.nextCursor],[['合成账 2'],null]);
+    await assert.rejects(page({cursor:past.nextCursor!}),code('INVALID_CURSOR'),'a cursor belongs to its own moment');
+    await assert.rejects(page({cursor:'not-a-cursor'}),code('INVALID_CURSOR'));
+  });
+});
+
+dbTest('a question on a page comes with that page as it is now, only for those who may read it',{timeout:90_000},async()=>{
+  await withLibrary(async({pool,seed,context,questions:{internal}})=>{
+    const old=(await pool.query<{version_id:string}>('SELECT version_id FROM ccl_knowledge_revisions WHERE object_id=$1 AND version_id<>$2',[seed.root.objectId,seed.root.versionId])).rows[0].version_id;
+    const pageRef={...context.scope,domain:'knowledge' as const,objectId:seed.root.objectId,versionId:old,contentDigest:null};
+    const ask=async(who:CapabilityContext)=>{await internal.put(context,seedOf(`合成：页上的题 ${randomUUID()}`,{pageRef}));return (await internal.take(who,want())).assignment!;};
+    const {known,question}=await ask(context);
+    assert.equal(question.pageRef?.versionId,old);assert.equal(known.length,1);
+    assert.deepEqual([known[0].pageRef?.versionId,known[0].claim],[seed.root.versionId,null]);
+    assert.ok(known[0].text.startsWith('商品的可展示性\n\n')&&known[0].text.includes('本次修订'));
+    assert.deepEqual((await ask({...context,principal:{...context.principal,id:'synthetic-stranger'}})).known,[],'its sources are not readable by this one');
+    await createPgSourceRegistry(pool,{writerGrant:seed.writerGrant}).revoke(context,seed.source.ref,1,randomUUID());
+    assert.deepEqual((await ask(context)).known,[],'withdrawn');
+  });
+});
+
+dbTest('the ledger leaves the epoch and every page alone, keeps its history, and obeys the writer guard',{timeout:90_000},async()=>{
+  await withLibrary(async({pool,seed,clock,context,questions})=>{
+    const {internal}=questions,store=createKnowledgeStore(pool,{writerGrant:seed.writerGrant});
+    const standing=async()=>({epoch:await store.epoch(seed.projectId),events:(await pool.query('SELECT count(*)::int AS n FROM ccl_knowledge_events')).rows[0].n,
+      invalidities:(await pool.query('SELECT count(*)::int AS n FROM ccl_knowledge_invalidities')).rows[0].n,valid:(await store.get(seed.projectId,seed.root))!.validity.valid});
+    const before=await standing();assert.equal(before.valid,true);
+    const {question}=await internal.put(context,seedOf('合成：不碰计数'));
+    await internal.put(context,seedOf(' 合成: 不碰计数！',{from:'person'}));
+    await internal.take(context,want());clock.at+=MINUTE;await questions.questions(context,{purpose:context.purpose,limit:10});
+    const {assignment}=await internal.take(context,want());await internal.handBack(context,question.id,assignment!.lease.id);await internal.answered(context,question.id,assignment!.lease.id);
+    assert.equal((await historyOf(pool,question.id)).length,7);
+    assert.deepEqual(await standing(),before);
+    await assert.rejects(pool.query('UPDATE ccl_knowledge_question_changes SET round=1'),/append only|KNOWLEDGE_WRITER_REVOKED/);
+    await assert.rejects(pool.query('DELETE FROM ccl_knowledge_question_changes'),/append only/);
+    await assert.rejects(pool.query('DELETE FROM ccl_knowledge_questions'),/KNOWLEDGE_WRITER_REVOKED/);
+    const revoked=createPgQuestions(pool,{writerGrant:{...seed.writerGrant,token:'synthetic-wrong-token'}});
+    await assert.rejects(revoked.put(context,seedOf('合成：没有写入权'),null),code('KNOWLEDGE_WRITER_REVOKED'));
+  });
+});
