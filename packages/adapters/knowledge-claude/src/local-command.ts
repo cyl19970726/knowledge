@@ -216,7 +216,8 @@ export function createLocalClaudePorts(options:{config:LocalClaudeConfig;redacto
           const used=Object.entries(reply?.modelUsage??{}).sort(([,a],[,b])=>b.outputTokens-a.outputTokens);
           const usage=reply?used.reduce<TokenUsage>((sum,[,item])=>({inputTokens:sum.inputTokens+item.inputTokens,outputTokens:sum.outputTokens+item.outputTokens,
             cacheCreationInputTokens:sum.cacheCreationInputTokens+item.cacheCreationInputTokens,cacheReadInputTokens:sum.cacheReadInputTokens+item.cacheReadInputTokens}),NO_TOKENS):null;
-          const modelReturned=used.find(([name])=>name.includes(model))?.[0]??used[0]?.[0]??null;
+          // Whoever wrote the most words gave the answer; the command may use another model for small things beside it.
+          const modelReturned=used[0]?.[0]??null;
           const facts={seconds:took,modelReturned,usage,listPriceUsd:reply?.total_cost_usd??null};
           const fail=(code:StopCode,message:string,reason:string,counted=true)=>{
             record({...facts,state:counted?'failed':'not_run',reason:`${code}: ${reason.slice(0,300)}`});
@@ -241,8 +242,8 @@ export function createLocalClaudePorts(options:{config:LocalClaudeConfig;redacto
             throw why.pause?pause(why.code,why.message,reason):fail(why.code,why.message,reason);
           }
           if(!checkedVersions.includes(answeredBy))throw unchecked(answeredBy);
-          // The writer and the reviewer must differ, so an answer from any other model is refused.
-          if(!modelReturned?.includes(model))throw fail('MODEL_COMMAND_FAILED',`Asked for ${model}, but ${modelReturned??'an unnamed model'} answered`,`answered by ${modelReturned}`);
+          // The writer and the reviewer must differ, and the record must name who really wrote: any other model is refused, a sister version too.
+          if(modelReturned!==model)throw fail('MODEL_COMMAND_FAILED',`Asked for ${model}, but ${modelReturned??'an unnamed model'} answered`,`answered by ${modelReturned}`);
           const output=outcome!=='completed'?'':input.outputFormat?reply.structured_output:reply.result??'';
           if(output===undefined)throw fail('PROVIDER_OUTPUT_INVALID','The model did not fill the requested shape','no structured output');
           if(addsAddress(output,material))throw fail('MODEL_ADDED_ADDRESS','The answer has an email address that is not in the material, so all of it was refused','an address that is not in the material');
