@@ -7,3 +7,15 @@ Every success is `EnvelopeSchema(DataSchema)` with contract version `1.0.0` and 
 A read receipt records exact ordered items, page fingerprints, scope, principal, policy, purpose and coverage. The request discriminant distinguishes query, catalog, exact and history reads. Source readability separates metadata visibility, actual content access and anchor resolution. `read_time_only` assurance does not establish a publication lease. Research outcomes are `candidate`, `no_change` and `needs_evidence`; a result may have no publication. None of these schemas establishes cognitive correctness or business impact.
 
 The schemas bound text, arrays, cursors, bytes and graph depth. The application layer remains responsible for cross-field authorization, source lease validation, idempotency reservation, publication fencing and persistence.
+
+## Contract v2 (`@commerce/knowledge-contracts/v2`)
+
+v2 names five things: question, source, claim, page and rules. It adds the five ports (`ask`, `read_page`, `put_back`, `put_question`, `take_question`), two reads for the web (`map`, `rounds`) and `buildDriverMap`, a pure function that both the server and the browser can call. **These are types and one algorithm. No server route, table or MCP tool implements v2 yet**, and v1 keeps its version, shapes and stored values.
+
+- A frozen claim or page holds only what its author wrote. `independent`, `confidence`, `state` and source features are computed, appear only in the read shapes, and can be recomputed without publishing a new version.
+- A page leans on an exact claim version, never on a whole page. A sentence without a passage or a claim is refused.
+- `pushes` and `holds_back` need a passage that says so, or two independent sources. Anything less can only be `moves_together`.
+- `conflicts` and `staleBasis` default to the strict value.
+- The driver map is computed from claims and never stored. A line without a supporting passage is not drawn, so an unanswered question appears as a node with `near`, not as a line. Loops are rings of `pushes`.
+
+`@commerce/knowledge-contracts/v2/demo` exports `createDemo()`, a fully invented data set for tests and for building the web. Every source in it is marked synthetic; do not load it as knowledge.
