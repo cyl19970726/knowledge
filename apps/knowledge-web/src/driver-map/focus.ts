@@ -1,0 +1,88 @@
+// A button that was pressed may be gone once it has done its work, and the focus with it. This puts the focus where the reader now is.
+import { useEffect, useRef } from 'react';
+import { pickedKey, type View } from './picked.ts';
+
+/** Picked just now, be it the same thing again. */
+const isPicked = (was: View, is: View) => is.picked !== null && is.picked !== was.picked;
+/** A fixed part of the page, or the button that carries this key. A key holds names people wrote, so it is compared and never made part of a selector. */
+export type Place = { css: string } | { key: string };
+const TITLE: Place = { css: '.dm-page-head h2' }, SAID: Place = { css: '.dm-page-body [aria-pressed="true"]' }, PANEL: Place = { css: '.dm-detail > h2' }, MAP: Place = { css: '[data-spot][tabindex="0"], .dm-focus' };
+
+/** Where the focus belongs after going from one view to the next, the best place first. */
+export function landing(was: View, is: View): Place[] {
+  const left = was.open.at(-1);
+  if (is.open.length > was.open.length) return [TITLE];
+  if (left && is.open.length < was.open.length) {
+    const opener = { key: `${left.kind}:${left.id}` };
+    // On a phone the button that opened it may be in a sheet that is down by now; what it was about is still marked.
+    if (is.open.length) return [opener, SAID, TITLE];
+    // Seeing a line on the map closes the page as well, but it is no way back.
+    return isPicked(was, is) ? [PANEL] : [opener, PANEL, MAP];
+  }
+  if (is.open.length) return is.open.at(-1)!.id === left?.id ? [] : [TITLE];
+  if (is.list !== was.list) return [];
+  if (was.picked && !is.picked) return [{ key: pickedKey(was.picked) }, MAP];
+  if (isPicked(was, is)) return [PANEL];
+  if (is.trail.length < was.trail.length) return [{ key: `further:${was.trail.at(-1)}` }, MAP];
+  return is.trail.length > was.trail.length ? [MAP] : [];
+}
+/**
+ * Whether the focus goes there although it is not lost. What a key opened is read next, so the focus follows it into the panel; what a
+ * pointer picked on the map keeps it. And a sheet that comes back takes the focus for its own first button, not for the one that was used.
+ */
+export function follows(was: View, is: View, byKey: boolean, inSheet: boolean): boolean {
+  if (is.open.length < was.open.length) return inSheet;
+  return byKey && is.open.length === 0 && is.list === was.list && isPicked(was, is);
+}
+/** A key, or a screen reader, whose press arrives as a click that no pointer made. */
+export const byKey = (event: { type: string; detail?: number }, before: boolean): boolean => event.type === 'keydown' || (event.type === 'click' && (before || event.detail === 0));
+
+type Page = Pick<Document, 'querySelector' | 'querySelectorAll' | 'activeElement' | 'body'>;
+/** On the map first, then in a list. */
+export function find(page: Pick<Page, 'querySelector' | 'querySelectorAll'>, place: Place): HTMLElement | null {
+  if ('css' in place) return page.querySelector<HTMLElement>(place.css);
+  return [...page.querySelectorAll<HTMLElement>('[data-spot]')].find(item => item.dataset.spot === place.key)
+    ?? [...page.querySelectorAll<HTMLElement>('[data-focus]')].find(item => item.dataset.focus === place.key) ?? null;
+}
+/** What was opened may still be loading: wait for the best place, and after a moment take the next best. The reader's own move always wins. */
+export function settle(page: Page, places: Place[], follow: boolean, later: (run: () => void) => void): void {
+  const start = page.activeElement;
+  const seek = (tries: number) => {
+    const at = page.activeElement;
+    if (at && at !== page.body && !(follow && at === start)) return;
+    for (const place of tries > 10 ? places : places.slice(0, 1)) {
+      const found = find(page, place);
+      if (!found) continue;
+      if (/^H\d$/.test(found.tagName)) found.tabIndex = -1;
+      return found.focus({ preventScroll: places.length === 1 });
+    }
+    if (tries < 400) later(() => seek(tries + 1));
+  };
+  seek(0);
+}
+
+/** Arriving at one sentence: from the top of the page, down only as far as it takes to see it. */
+export function showPicked(within: HTMLElement | null): void {
+  scrollTo(0, 0);
+  within?.querySelector('[aria-pressed="true"], [aria-current]')?.scrollIntoView({ block: 'nearest' });
+}
+
+const MADE_BY = ['keydown', 'pointerdown', 'click'] as const;
+export function useFocusBack(view: View): void {
+  const before = useRef(view), key = useRef(false);
+  useEffect(() => {
+    const note = (event: Event) => { key.current = byKey(event as UIEvent, key.current); };
+    for (const name of MADE_BY) addEventListener(name, note, true);
+    return () => { for (const name of MADE_BY) removeEventListener(name, note, true); };
+  }, []);
+  useEffect(() => {
+    const was = before.current, places = landing(was, view);
+    before.current = view;
+    if (!places.length) return;
+    // On a phone the whole page scrolls, so what opens would otherwise start halfway down. A picked sentence brings itself into view.
+    if (places[0] === TITLE && !view.open.at(-1)?.said) scrollTo(0, 0);
+    let timer = 0;
+    settle(document, places, follows(was, view, key.current, !!document.activeElement?.closest('dialog')), run => { timer = window.setTimeout(run, 50); });
+    return () => clearTimeout(timer);
+  }, [view]);
+}
