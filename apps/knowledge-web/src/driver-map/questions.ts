@@ -9,8 +9,11 @@ export function splitFrom(data: HomeData): Question[] {
   for (let size = 0; size !== under.size;) { size = under.size; for (const question of data.questions) if (question.parent && under.has(question.parent)) under.add(question.id); }
   return data.questions.filter(question => question.id !== data.now.question.id && under.has(question.id));
 }
-const worth = (question: Question) => question.impact * question.uncertainty / question.costEstimate;
+const worth = (question: Question) => question.uncertainty / question.costEstimate;
 const RANK: Record<Question['state'], number> = { taken: 0, digesting: 1, waiting: 2, answered: 3, parked: 4 };
-/** Under way first, then the queue in the contract's order, then the answered and the set aside. */
+/**
+ * Under way first, then the queue, then the answered and the set aside. The queue is in the order the service hands questions out: the
+ * greater impact, then the greater uncertainty for its cost, then whichever was asked first. They come listed that way, and sorting keeps it.
+ */
 export const laneOf = (questions: Question[], lane: Question['lane']): Question[] => questions.filter(question => question.lane === lane)
-  .sort((a, b) => RANK[a.state] - RANK[b.state] || worth(b) - worth(a) || (a.id < b.id ? -1 : 1));
+  .sort((a, b) => RANK[a.state] - RANK[b.state] || b.impact - a.impact || worth(b) - worth(a));
