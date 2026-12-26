@@ -202,7 +202,7 @@ export const ClaimSchema = z.strictObject({
   id: IdSchema, version: IdSchema, ...claimBody,
   /**
    * Independent originals behind `supports`; for an explanation or a forecast, also behind every claim in `because`, all the way down.
-   * Each passage is followed from hand to hand to whoever said it first: when A has it from B, and B has it from C, both count as C.
+   * Each passage is followed from hand to hand to everyone who may have said it first; two passages are two only if nobody is in both.
    * One text, one source in all its versions, or one speaker counts once; two names of one thing are one. A cited report counts through the
    * originals it cites, never as itself. Whatever cannot be traced for certain adds one at most, all together. `countIndependent` is the one way to count.
    */
