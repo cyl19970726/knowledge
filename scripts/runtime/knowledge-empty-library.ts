@@ -6,9 +6,9 @@ import {tokenSha256,type ApiPrincipal,type KnowledgeApiConfig} from '../../apps/
 
 /** What each identity may do. The writer cannot decide a review and the reviewer cannot write, on top of the check that they are two. */
 const ACTIONS={
-  writer:['sources:features','questions:read','questions:write','questions:take'],
-  reviewer:['review:read','review:decide','questions:read'],
-  person:['sources:write','sources:revoke','questions:read','questions:write'],
+  writer:['sources:features','questions:read','questions:write','questions:take','claims:read'],
+  reviewer:['review:read','review:decide','questions:read','claims:read'],
+  person:['sources:write','sources:revoke','questions:read','questions:write','claims:read'],
 };
 type Role=keyof typeof ACTIONS;
 /**
