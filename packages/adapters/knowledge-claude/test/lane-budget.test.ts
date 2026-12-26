@@ -73,7 +73,7 @@ test('from the API port into the ledger: a lane that is full sends nothing',asyn
 const RACER=`const [module,file]=process.argv.slice(2),{createLocalCallLedger}=await import(module),ledger=createLocalCallLedger(file);
 process.stdout.write('ready\\n');await new Promise(go=>process.stdin.once('data',go));
 let won=0;
-for(let index=0;index<20;index++)if(!ledger.start({round:null,role:'ask',operationId:'race',model:'haiku',spaceId:null,lane:'self'},{callsPerRound:1000,callsPerDay:20,personShare:0.5},new Date('${now.toISOString()}')).over)won++;
+for(let index=0;index<20;index++)if(!ledger.start({round:null,role:'ask',operationId:'race',model:'claude-haiku-5-5',spaceId:null,lane:'self'},{callsPerRound:1000,callsPerDay:20,personShare:0.5},new Date('${now.toISOString()}')).over)won++;
 process.stdout.write(won+'\\n');
 `;
 test('two processes on one call ledger never pass the part of a lane, down to the last call',{timeout:60_000},async()=>{
@@ -91,7 +91,7 @@ test('two processes on one call ledger never pass the part of a lane, down to th
   assert.equal(one+two,10);
   const ledger=createLocalCallLedger(path);
   assert.equal(ledger.calls().filter(call=>call.state!=='not_run').length,10);
-  const person=()=>ledger.start({round:null,role:'ask',operationId:'op',model:'haiku',lane:'person'},{callsPerRound:1000,callsPerDay:20,personShare:0.5},now);
+  const person=()=>ledger.start({round:null,role:'ask',operationId:'op',model:'claude-haiku-5-5',lane:'person'},{callsPerRound:1000,callsPerDay:20,personShare:0.5},now);
   for(let index=0;index<10;index++)assert.equal(person().over,null);
   assert.deepEqual([person().over,person().laneFull],['20 calls a day',false]);
 });
