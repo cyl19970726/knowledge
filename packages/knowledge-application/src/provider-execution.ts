@@ -1,9 +1,10 @@
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import type {Cost} from '@commerce/knowledge-contracts';
-/** The provider answered and was billed, but its output is unusable. The outcome is known: the operation failed,
- * with this cost. Only an unanswered dispatch is an unknown outcome. */
+/** The outcome is known: the operation failed, with this cost. Either the provider answered and its output is unusable,
+ * or a local model command ended without an answer. Only an unanswered dispatch is an unknown outcome. */
 export class ProviderOutputError extends KnowledgeError{
- constructor(code:'PROVIDER_OUTPUT_INVALID'|'PROVIDER_OUTPUT_TRUNCATED',message:string,
+ constructor(code:'PROVIDER_OUTPUT_INVALID'|'PROVIDER_OUTPUT_TRUNCATED'|'MODEL_LOGIN_REQUIRED'|'MODEL_CALL_LIMIT_REACHED'|'MODEL_CALL_STOPPED'|
+  'MODEL_COMMAND_FAILED'|'MODEL_RATE_LIMITED'|'MODEL_UNAVAILABLE',message:string,
   readonly receipt:{cost:Cost;modelReturned:string|null;requestId:string|null}){super(code,message,502);}
 }
 /** Only controls an injected operation; this helper contains no provider transport. */

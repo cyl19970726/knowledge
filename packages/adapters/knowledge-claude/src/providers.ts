@@ -124,8 +124,9 @@ export function createClaudeSourcePlanner(port:ClaudeModelPort):SourcePlanner{
 }
 
 // ---------- Wiki compilation ----------
+const OpenQuestion=z.string().regex(/[?？]\s*$/).describe('One open question, ending with a question mark');
 const DraftOutput=z.object({targetEvidenceId:z.string().nullable(),profileId:z.string(),identityKey:z.string(),title:z.string(),summary:z.string(),
-  claimStatus:z.enum(CLAIM_STATUSES).nullable(),conditions:z.array(z.string()),counterexamples:z.array(z.string()),unknowns:z.array(z.string()),
+  claimStatus:z.enum(CLAIM_STATUSES).nullable(),conditions:z.array(z.string()),counterexamples:z.array(z.string()),unknowns:z.array(OpenQuestion),
   nextQuestions:z.array(z.string()),supportEvidenceIds:z.array(z.string()),rationale:z.string()});
 const CompileOutput=z.object({outcome:z.enum(['proposed','no_change','needs_evidence','refused']),drafts:z.array(DraftOutput),reason:z.string(),gaps:z.array(z.string())});
 function compileSystem(profiles:readonly ProfileRef[]){
@@ -136,7 +137,7 @@ Rules:
 - Propose at most five drafts. Each draft is one page about one subject; identityKey is a short stable key for that subject (for example "person:jane-doe" or "claim:2026-11-company-x-layoffs").
 - To revise an existing page, set targetEvidenceId to that page's evidence id; otherwise null.
 - supportEvidenceIds must cite only supplied evidence ids that directly support the page.
-- conditions: when the page's statements hold. counterexamples: known exceptions or contradicting reports. unknowns: open questions. nextQuestions: what to research next.
+- conditions: when the page's statements hold. counterexamples: known exceptions or contradicting reports. unknowns: what is still open, each one written as a question that ends with a question mark. nextQuestions: what to research next.
 - Event claims: write one "synthesis" page per claim. Set claimStatus to verified (independently confirmed), attributed (reported by a named source, not confirmed), disputed_allegation (asserted and contested), or unsupported (no adequate support). Use null for pages that are not event claims.
 - Do not name or describe private individuals beyond what the evidence states and the subject requires; never speculate about their identity.
 - If nothing new is supported, return "no_change"; if evidence is insufficient, "needs_evidence" with gaps. Only "proposed" carries drafts.

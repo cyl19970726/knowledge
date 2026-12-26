@@ -1,3 +1,4 @@
+import {isAbsolute} from 'node:path';
 import type {Effort,ClaudeModelConfig} from './model-port.ts';
 import type {ModelDisclosurePolicy} from './disclosure.ts';
 import {supportedModels} from './pricing.ts';
@@ -13,6 +14,13 @@ function usd(env:Record<string,string|undefined>,name:string):number{
   if(!/^\d+(\.\d{1,6})?$/.test(raw.trim()))throw new Error(`${name} must be a plain USD amount`);
   return Number(raw);
 }
+/** What may be sent to a model, and which names may not come back. The same rules hold for both ways of calling one. */
+function readSharingRules(env:Record<string,string|undefined>):Pick<ClaudeRuntimeConfig,'disclosure'|'redactionFile'>{
+  const wiki=env.KNOWLEDGE_MODEL_DISCLOSURE_WIKI;
+  if(wiki!==undefined&&!['0','1'].includes(wiki))throw new Error('KNOWLEDGE_MODEL_DISCLOSURE_WIKI must be 0 or 1');
+  return {disclosure:{rightsPolicyIds:list(env.KNOWLEDGE_MODEL_DISCLOSURE_RIGHTS_POLICY_IDS),allowWikiPages:wiki==='1'},
+    redactionFile:env.KNOWLEDGE_MODEL_REDACTION_FILE?.trim()||null};
+}
 /** Off unless explicitly enabled; spending caps have no defaults. */
 export function readClaudeRuntimeConfig(env:Record<string,string|undefined>):ClaudeRuntimeConfig|undefined{
   const flag=env.KNOWLEDGE_CLAUDE_ENABLED;
@@ -27,11 +35,41 @@ export function readClaudeRuntimeConfig(env:Record<string,string|undefined>):Cla
   const roleNames=list(env.KNOWLEDGE_CLAUDE_ROLES);
   const unknown=roleNames.filter(role=>!(CLAUDE_ROLES as readonly string[]).includes(role));
   if(unknown.length)throw new Error(`Unknown KNOWLEDGE_CLAUDE_ROLES: ${unknown.join(', ')}`);
-  const wiki=env.KNOWLEDGE_MODEL_DISCLOSURE_WIKI;
-  if(wiki!==undefined&&!['0','1'].includes(wiki))throw new Error('KNOWLEDGE_MODEL_DISCLOSURE_WIKI must be 0 or 1');
   return {apiKeyFile,
     model:{model,effort,maxCallUsd:usd(env,'KNOWLEDGE_CLAUDE_MAX_CALL_USD'),dailyCapUsd:usd(env,'KNOWLEDGE_CLAUDE_DAILY_USD'),maxOutputTokens},
     roles:new Set((roleNames.length?roleNames:CLAUDE_ROLES) as ClaudeRole[]),
-    disclosure:{rightsPolicyIds:list(env.KNOWLEDGE_MODEL_DISCLOSURE_RIGHTS_POLICY_IDS),allowWikiPages:wiki==='1'},
-    redactionFile:env.KNOWLEDGE_MODEL_REDACTION_FILE?.trim()||null};
+    ...readSharingRules(env)};
+}
+
+/** Jobs the local `claude` command may do. The generic model-call route stays on the API, where its money cap means something. */
+export const LOCAL_ROLES=['ask','source_plan','wiki_compile','relation_judgment','review_agent'] as const;
+export type LocalRole=typeof LOCAL_ROLES[number];
+const LOCAL_MODELS=['haiku','sonnet'] as const;
+export type LocalModel=typeof LOCAL_MODELS[number];
+export interface LocalClaudeConfig {command:string;ledgerFile:string;models:Readonly<Record<LocalRole,LocalModel>>;
+  callsPerRound:number;callsPerDay:number;secondsPerCall:number}
+export interface LocalClaudeRuntimeConfig extends Pick<ClaudeRuntimeConfig,'disclosure'|'redactionFile'> {local:LocalClaudeConfig;roles:ReadonlySet<LocalRole>}
+/** Reading, comparing, writing and answering use the small model; reviewing uses the larger one. */
+const LOCAL_MODEL_DEFAULTS:Record<LocalRole,LocalModel>={source_plan:'haiku',relation_judgment:'haiku',wiki_compile:'haiku',ask:'haiku',review_agent:'sonnet'};
+
+/** Off unless explicitly enabled, and never together with the API. */
+export function readLocalClaudeConfig(env:Record<string,string|undefined>):LocalClaudeRuntimeConfig|undefined{
+  const flag=env.KNOWLEDGE_CLAUDE_LOCAL_ENABLED;
+  if(flag===undefined||flag==='0')return undefined;
+  if(flag!=='1')throw new Error('KNOWLEDGE_CLAUDE_LOCAL_ENABLED must be 0 or 1');
+  if(env.KNOWLEDGE_CLAUDE_ENABLED==='1')throw new Error('Enable either KNOWLEDGE_CLAUDE_ENABLED or KNOWLEDGE_CLAUDE_LOCAL_ENABLED, not both');
+  const ledgerFile=env.KNOWLEDGE_CLAUDE_LOCAL_LEDGER_FILE?.trim();
+  if(!ledgerFile||!isAbsolute(ledgerFile))throw new Error('KNOWLEDGE_CLAUDE_LOCAL_LEDGER_FILE must be an absolute path; every process that uses the command shares it');
+  const limit=(name:string,fallback:number)=>{const value=Number(env[name]?.trim()||fallback);
+    if(!Number.isSafeInteger(value)||value<1||value>1000)throw new Error(`${name} must be a whole number from 1 to 1000`);return value;};
+  const known=<T extends string>(name:string,value:string|undefined,all:readonly T[]):T=>{const found=all.find(item=>item===value);
+    if(!found)throw new Error(`${name}: ${value??'(empty)'} is not one of ${all.join(', ')}`);return found;};
+  const models={...LOCAL_MODEL_DEFAULTS};
+  for(const item of list(env.KNOWLEDGE_CLAUDE_LOCAL_MODELS)){const [role,model]=item.split('=');
+    models[known('KNOWLEDGE_CLAUDE_LOCAL_MODELS',role,LOCAL_ROLES)]=known('KNOWLEDGE_CLAUDE_LOCAL_MODELS',model,LOCAL_MODELS);}
+  if(models.wiki_compile===models.review_agent)throw new Error('KNOWLEDGE_CLAUDE_LOCAL_MODELS: wiki_compile and review_agent must use different models');
+  const roles=list(env.KNOWLEDGE_CLAUDE_ROLES).map(role=>known('KNOWLEDGE_CLAUDE_ROLES',role,LOCAL_ROLES));
+  return {roles:new Set(roles.length?roles:LOCAL_ROLES),...readSharingRules(env),
+    local:{command:env.KNOWLEDGE_CLAUDE_LOCAL_COMMAND?.trim()||'claude',ledgerFile,models,callsPerRound:limit('KNOWLEDGE_CLAUDE_LOCAL_CALLS_PER_ROUND',40),
+      callsPerDay:limit('KNOWLEDGE_CLAUDE_LOCAL_CALLS_PER_DAY',200),secondsPerCall:limit('KNOWLEDGE_CLAUDE_LOCAL_SECONDS_PER_CALL',180)}};
 }

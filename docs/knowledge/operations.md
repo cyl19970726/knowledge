@@ -83,6 +83,29 @@ Worker 的维护模式须显式开启，并提供确定的项目、空间、用�
 
 真实付费调用、价格表更新和上限取值都需要使用者另行批准；仓库测试只用假 transport，不访问网络。
 
+### 改用本机的 `claude` 命令
+
+第二种接法：不用 API 密钥，调本机已经登录好的 `claude` 命令。默认关；和上面的 API 接法只能开一种。它不按次收美元，所以上限改成次数和时间。
+
+| 环境变量 | 作用 |
+| --- | --- |
+| `KNOWLEDGE_CLAUDE_LOCAL_ENABLED` | `1` 时启用。 |
+| `KNOWLEDGE_CLAUDE_LOCAL_LEDGER_FILE` | 必填，绝对路径。每次调用记一笔：角色、模型、用时、字数、按标价折合的美元（只作参考）。不记资料内容。API 和审阅 agent 要填同一个文件，上限才是合起来算的。 |
+| `KNOWLEDGE_CLAUDE_LOCAL_CALLS_PER_ROUND` / `..._CALLS_PER_DAY` / `..._SECONDS_PER_CALL` | 一圈最多几次、一天最多几次（按 UTC 日）、一次最长几秒。默认 40、200、180。 |
+| `KNOWLEDGE_CLAUDE_LOCAL_MODELS` | 按角色换模型，只收 `haiku` 和 `sonnet`，例如 `ask=sonnet`。默认审稿 `review_agent` 用 `sonnet`，其余用 `haiku`。写页和审稿设成同一个，启动就报错。 |
+| `KNOWLEDGE_CLAUDE_LOCAL_COMMAND` | 命令的位置，默认 `claude`。 |
+| `KNOWLEDGE_CLAUDE_ROLES` | 同上表，但不含 `model_call`：通用模型调用只走 API。 |
+
+外发规则和遮名字的规则与 API 接法相同。审阅 agent 的同名设置加前缀 `KNOWLEDGE_REVIEW_AGENT_CLAUDE_LOCAL_`，这时不用填 `KNOWLEDGE_REVIEW_AGENT_SPEND_FILE`。
+
+命令在一个空的临时文件夹里跑，用完就删。资料只从标准输入进；系统提示词放在私有文件里，不写在命令行上。不给它任何工具，不读任何设置，也不把 `ANTHROPIC_API_KEY` 传给它。另外必须禁止它读文件：资料里只要写着 `@某个路径`，这个命令就会自己打开那个本机文件一起发给模型，光关掉工具拦不住。
+
+要重新登录时报 `MODEL_LOGIN_REQUIRED`，额度用完报 `MODEL_RATE_LIMITED`，服务出故障报 `MODEL_UNAVAILABLE`。这三种不算次数，之后十分钟内不再启动命令，审稿单留在队里等下一轮。到了次数上限报 `MODEL_CALL_LIMIT_REACHED`。超时报 `MODEL_CALL_STOPPED`，算一次。这些结果都是确定的，作业记为 `failed`，不会停在 `outcome_unknown`。
+
+不论用哪种接法，审阅 agent 都不能放行同一个模型写的页（`REVIEW_SAME_MODEL`，同一系列的不同版本也算同一个），这种单子转给人。主体文件里 agent 的 `model` 要照实填，没填也不能放行。
+
+仓库测试只用一个假的 `claude` 命令，不调模型。
+
 ## 配置多个调用主体（K5 开发工作树候选）
 
 一个独立 API 可以同时服务多个主体，各有自己的令牌、用途、动作和安装标识。设 `KNOWLEDGE_API_PRINCIPALS_FILE` 指向主体文件后，不再使用 `KNOWLEDGE_API_TOKEN`（两者不能同时设置）；项目与空间仍取 `KNOWLEDGE_API_PROJECT_ID` 和 `KNOWLEDGE_API_SPACE_IDS`，主体的 `spaceIds` 只能是其子集。
@@ -111,7 +134,7 @@ Worker 的维护模式须显式开启，并提供确定的项目、空间、用�
 - 否则转人工（`POST /review-requests/:id/escalations`）：涉及非公众人物、法律风险、来源互相矛盾、把握不高，“批准”但有不受支持的陈述，原文不允许发给模型，模型拒答或输出无效，以及候选已取消或已变化的过期票据。票据保持待审，带上 `escalation: {categories, note, by, at}`；人工在 `GET /review-requests?escalated=only` 里处理。转人工后 agent 不再处理这张票据，失败不会反复计费。
 - 限流（`MODEL_RATE_LIMITED`）、服务不可用（`MODEL_UNAVAILABLE`）、结果不明或当日额度用完属于暂时性问题：票据留在队列里，下一轮再审，不转人工。agent 只取 `targetKind=candidate` 的票据。
 
-agent 发原文给模型时遵守与服务相同的外发规则（`KNOWLEDGE_MODEL_DISCLOSURE_RIGHTS_POLICY_IDS`、`KNOWLEDGE_MODEL_DISCLOSURE_WIKI`）。它可以使用与编纂不同的模型和上限：Claude 配置沿用同一格式，前缀改为 `KNOWLEDGE_REVIEW_AGENT_CLAUDE_`（例如 `KNOWLEDGE_REVIEW_AGENT_CLAUDE_MODEL`、`..._API_KEY_FILE`、`..._MAX_CALL_USD`、`..._DAILY_USD`）。其余设置：
+agent 发原文给模型时遵守与服务相同的外发规则（`KNOWLEDGE_MODEL_DISCLOSURE_RIGHTS_POLICY_IDS`、`KNOWLEDGE_MODEL_DISCLOSURE_WIKI`）。它必须用与编纂不同的模型，否则放行会被拒、转给人；上限也可以另设：Claude 配置沿用同一格式，前缀改为 `KNOWLEDGE_REVIEW_AGENT_CLAUDE_`（例如 `KNOWLEDGE_REVIEW_AGENT_CLAUDE_MODEL`、`..._API_KEY_FILE`、`..._MAX_CALL_USD`、`..._DAILY_USD`）。其余设置：
 
 | 环境变量 | 作用 |
 | --- | --- |

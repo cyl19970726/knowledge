@@ -21,10 +21,11 @@ dbTest('review agent over HTTP: decides supported candidates, escalates sensitiv
   await admin.query(`CREATE SCHEMA "${schema}"`);const pool=new pg.Pool({connectionString:url!,max:10,options:`-c search_path=${schema}`});let server:Server|undefined;
   try{
     const seed=await seedKnowledgeSyntheticFixture(pool,`synthetic-${randomUUID()}`),purpose='exploration_reading',scope={projectId:seed.projectId,spaceId:seed.spaceId};
+    let writtenBy:string|null=null;
     const compiler:WikiCompiler={id:'synthetic-compiler',model:'synthetic-no-model',methodVersion:'agent-fixture-v1',execution:'local_deterministic',async compile(input){
       return {proposal:{outcome:'proposed',drafts:[{targetEvidenceId:null,profile:input.profiles.find(item=>item.id==='synthesis')??input.profiles[0],identityKey:`claim:${randomUUID()}`,
         title:input.question,summary:'合成摘要，仅用于审阅 agent 接线测试。',conditions:['claim_status:attributed'],counterexamples:[],unknowns:[],nextQuestions:[],
-        supportEvidenceIds:input.evidence.filter(item=>item.kind==='source_content').map(item=>item.id),rationale:'synthetic'}],reason:'synthetic',gaps:[]},cost:zero,modelReturned:null,requestId:null};}};
+        supportEvidenceIds:input.evidence.filter(item=>item.kind==='source_content').map(item=>item.id),rationale:'synthetic'}],reason:'synthetic',gaps:[]},cost:zero,modelReturned:writtenBy,requestId:null};}};
     const tokens={proposer:`synthetic-${randomUUID()}`,agent:`synthetic-${randomUUID()}`};
     const principals:ApiPrincipal[]=[
       {tokenSha256:tokenSha256(tokens.proposer),principal:{...seed.principal,actor:{kind:'service',model:null}},
@@ -76,6 +77,11 @@ dbTest('review agent over HTTP: decides supported candidates, escalates sensitiv
     const human=(await agentHttp.reviewQueue({purpose,escalated:'only'})).data.items;
     assert.deepEqual(human.map(item=>[item.id,item.status,item.escalation?.categories,item.escalation?.by.kind]),[[sensitive.id,'pending',['private_person'],'agent']]);
     assert.equal((await agent.runOnce()).length,0,'nothing is reviewed or paid for twice');
+
+    writtenBy='claude-opus-5-5-20261101';
+    const ownModel=await candidate('同一个模型写的页');
+    assert.deepEqual((await agent.runOnce()).map(result=>[result.ticketId,result.action,result.note]),[[ownModel.id,'escalated','REVIEW_SAME_MODEL']],
+      'a page is never approved by the model that wrote it; a person decides');
   }finally{
     if(server)await new Promise(resolve=>server!.close(resolve));
     await pool.end();await admin.query(`DROP SCHEMA "${schema}" CASCADE`);await admin.end();

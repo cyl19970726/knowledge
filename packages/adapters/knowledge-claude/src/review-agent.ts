@@ -18,7 +18,7 @@ export interface ReviewAgentClient {
   escalate(ticketId:string,escalation:ReviewEscalationRequest,key:string,purpose:string):Promise<void>;
 }
 const PERSISTENT_FAILURES=new Set(['PROVIDER_OUTPUT_INVALID','PROVIDER_OUTPUT_TRUNCATED','MODEL_BUDGET_EXCEEDED','MODEL_CALL_REJECTED',
-  'REVIEW_CONTENT_CHANGE_REQUIRED','COMPILATION_SOURCE_ASSURANCE_REQUIRED','SOURCE_PROOF_UNAVAILABLE']);
+  'MODEL_CALL_STOPPED','MODEL_COMMAND_FAILED','REVIEW_SAME_MODEL','REVIEW_CONTENT_CHANGE_REQUIRED','COMPILATION_SOURCE_ASSURANCE_REQUIRED','SOURCE_PROOF_UNAVAILABLE']);
 export const HUMAN_REVIEW_CATEGORIES=['private_person','legal_risk','source_conflict','low_confidence','other'] as const;
 
 const Verdict=z.object({
