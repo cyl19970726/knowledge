@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {confidenceOf,countIndependent,type Cite,type Claim,type HeardFrom,type Source} from '../src/v2/index.js';
+import {confidenceOf,countIndependent,nameKey,type Cite,type Claim,type HeardFrom,type Source} from '../src/v2/index.js';
 import {createDemo} from '../src/v2/demo.js';
+import {seededRandom} from '../../../scripts/runtime/test-random.ts';
 
 /** Every source here is synthetic. */
 const demo=createDemo(),base=demo.sources[0]!;
@@ -193,6 +194,14 @@ test('the surest are counted first, and the order in which anything arrives does
   assert.deepEqual(counted([cite(24),cite(25),cite(26)],broad),[2,2,0],'whoever may be the most people comes last');
 });
 
+test('a source that points at itself has not said who speaks, so a copy that came later does not get its words',()=>{
+  const same={fingerprint:'7'.repeat(64)},copy=(heard:(HeardFrom|null)[])=>source(2,'合成乙',heard,{...same,kind:'report',publishedAt:'2026-05-02'}),late=copy([own('合成乙'),own('合成甲')]);
+  const first=(heard:HeardFrom)=>source(1,'合成甲',[heard,own('合成甲')],same);
+  assert.deepEqual([counted([cite(1)],[first(from(1)),late]),counted([cite(1),cite(1,2)],[first(from(1)),late])],[[1,0,0],[1,1,1]],'one speaker, not two');
+  assert.deepEqual(counted([cite(1),cite(1,2)],[first(from(101)),late,source(101,'合成甲',[from(1),own('合成甲')],same)]),[1,1,1],'nor when it points at its own other version');
+  assert.deepEqual(counted([cite(1),cite(1,2)],[first(own('合成甲')),copy([from(1),from(1)])]),[1,1,1],'one copy that points at another leaves it to that one');
+  assert.deepEqual([[cite(1)],[cite(1),cite(1,2)]].map(cites=>counted(cites,[first(from(2)),copy([from(1),own('合成甲')])])),[[1,0,0],[1,1,1]],'and when both do that, nobody has said');
+});
 test('sources that point at each other come to an end',()=>{
   const ring=[source(1,'合成甲',[from(2)],{kind:'report'}),source(2,'合成乙',[from(3)],{kind:'report'}),source(3,'合成丙',[from(1)],{kind:'report'})];
   assert.deepEqual(counted([cite(1),cite(2),cite(3)],ring),[1,0,0]);
@@ -200,18 +209,41 @@ test('sources that point at each other come to an end',()=>{
   assert.deepEqual(counted([cite(1),cite(2)],[source(1,'合成甲',[own('合成乙')]),source(2,'合成乙',[own('合成甲')])]),[1,0,0],'by name as well');
   assert.deepEqual(counted([cite(1),cite(2)],[source(1,'合成甲',[from(2)]),source(2,'合成乙',[from(1),own('合成乙')])]),[1,1,1],'whoever speaks somewhere in the ring is the only one it can be');
 });
+test('very many copies of one long text, each cut otherwise, are each looked at once',()=>{
+  const passages=Array.from({length:400},(_,at)=>own(`合成 ${at%5}`)),started=performance.now();
+  const copies=Array.from({length:60},(_,copy)=>{const made=source(copy+1,`合成报 ${copy}`,passages,{fingerprint:'7'.repeat(64)});return {...made,passages:made.passages.map(item=>({...item,text:`合成的第 ${copy} 种切法 ${item.id}`}))};});
+  assert.deepEqual(counted(copies.map((_,at)=>cite(at+1)),copies),[1,0,0]);assert.ok(performance.now()-started<10_000);
+});
 test('a source that is reached in very many ways is looked at once',()=>{
   const all=Array.from({length:60},(_,at)=>source(at+1,'合成甲',at?Array.from({length:at},(_,before)=>from(before+1)):[own('合成甲')]));
   assert.deepEqual(counted(all.map((_,at)=>cite(at+1)),all),[1,1,1]);
 });
 
+/** What is in a world, by name. */
+function kindsOf(sources:readonly Source[]):string[]{
+  const versionOf=(source:Source)=>source.record.ref.versionId,signedBy=({features:{publisher}}:Source)=>publisher&&nameKey(publisher),said=(source:Source)=>source.passages.flatMap(({heardFrom})=>heardFrom??[]);
+  const leads=(source:Source)=>sources.filter(other=>other!==source&&said(source).some(from=>'sourceRef' in from?from.sourceRef.versionId===versionOf(other):'name' in from&&nameKey(from.name)===signedBy(other)&&signedBy(other)!==signedBy(source)));
+  const reach=(from:Source)=>{const found=new Set(leads(from));for(const one of found)for(const other of leads(one))found.add(other);return found;};
+  const some=(test:(one:Source,other:Source)=>boolean)=>sources.some(one=>sources.some(other=>one!==other&&test(one,other))),copies=(one:Source,other:Source)=>one.features.fingerprint===other.features.fingerprint;
+  return Object.entries({
+    'passages nobody labelled':sources.some(one=>one.passages.some(item=>!item.heardFrom)),
+    'passages that point at their own source':sources.some(one=>said(one).some(from=>'sourceRef' in from&&from.sourceRef.versionId===versionOf(one))),
+    copies:some(copies),
+    'copies cut otherwise':some((one,other)=>copies(one,other)&&one.passages.some((item,at)=>other.passages[at]?.text!==item.text)),
+    'signed anew':some((one,other)=>one.record.ref.objectId===other.record.ref.objectId&&signedBy(one)!==signedBy(other)),
+    'one that points at all the others':sources.some(one=>one.passages.length>6&&leads(one).length>3),
+    rings:sources.some(one=>reach(one).has(one)),
+    'own words and those of others':sources.some(one=>said(one).some(from=>'name' in from&&nameKey(from.name)===signedBy(one))&&said(one).some(from=>'name' in from&&nameKey(from.name)!==signedBy(one))),
+  }).flatMap(([kind,there])=>there?[kind]:[]);
+}
 /**
  * Small made-up worlds in which it is known who really said each passage. What is written down is true, though much of it is missing, or claimed by
  * a copy that came later: passages nobody labelled, copies that were cut otherwise, sources signed with a new name, names known by an alias only,
- * one source that points at all the others, rings, and people who say something of their own and pass on others as well.
+ * one source that points at all the others, passages that point at the very source they are in, rings, and people who say something of their own and
+ * pass on others as well. In half of them only what one or two people said is cited. `kinds` tells which of all that is in this one.
  */
 function world(seed:number){
-  let state=seed;const next=(below:number)=>{state=(state*1103515245+12345)%2147483648;return Math.floor(state/65536)%below;},pick=<T,>(from:readonly T[])=>from[next(from.length)]!;
+  const {next,pick}=seededRandom(seed);
   interface Made {index:number;by:string|null;said:string[];heard:(HeardFrom|null)[];texts:string[];over:Partial<Source['features']>}
   const people=['Ann','Ben','Cas','Dee'],made:Made[]=[],aliases=new Map<string,string>(),called=new Map<string,HeardFrom[]>();
   const names=(who:string)=>called.get(who)??called.set(who,[own(who),own(` ${who.toLowerCase()} `)]).get(who)!,name=(who:string)=>pick(names(who));
@@ -221,42 +253,43 @@ function world(seed:number){
   });
   const signed=(who:string)=>(pick(names(who).filter(item=>'name' in item)) as {name:string}).name;
   /** Everything here is true: who said it, where it was read, or who else had it out. */
-  const heardOf=(into:Made,from:Made,at:number)=>pick<HeardFrom|null>([null,name(from.said[at]!),name(from.said[at]!),{sourceRef:refOf(from.index)},from.by===null||from.by===into.by?null:name(from.by)]);
+  const heardOf=(into:Made,from:Made,at:number)=>pick<HeardFrom|null>([null,name(from.said[at]!),name(from.said[at]!),{sourceRef:refOf(from.index)},{sourceRef:refOf(next(3)?from.index:into.index)},from.by===null||from.by===into.by?null:name(from.by)]);
   const relay=(into:Made,from:Made)=>{const at=next(from.said.length);into.said.push(from.said[at]!);into.heard.push(heardOf(into,from,at));into.texts.push(`Words ${into.index} ${into.texts.length}. More of them.`);};
   function make(index:number,by:string|null,own_:number,from:readonly Made[],over:Partial<Source['features']>={}):Made{
     const item:Made={index,by,said:[],heard:[],texts:[],over:{publisher:by===null?null:signed(by),kind:pick(['original_document','data','report','unknown']),...over}};
-    for(let at=0;at<own_;at+=1){item.said.push(by??pick(people));item.heard.push(next(5)?name(item.said[at]!):null);item.texts.push(`Words ${index} ${at}. More of them.`);}
+    for(let at=0;at<own_;at+=1){item.said.push(by??pick(people));item.heard.push(pick<HeardFrom|null>([null,{sourceRef:refOf(index)},...Array.from({length:6},()=>name(item.said[at]!))]));item.texts.push(`Words ${index} ${at}. More of them.`);}
     for(const one of from)relay(item,one);
     made.push(item);return item;
   }
   for(let index=1;index<=4;index+=1)make(index,next(6)?pick(people):null,1+next(2),made.length&&!next(3)?[pick(made)]:[]);
   for(let index=5;index<=8;index+=1)make(index,next(5)?`Paper ${index}`:null,next(4)?0:1,index===8&&!next(3)?[...made]:Array.from({length:1+next(2)},()=>pick(made)));
   // Whoever is written about later on may have been passed on earlier: that makes the rings.
-  for(let round=next(3);round>0;round-=1)relay(pick(made),pick(made));
+  for(let round=next(4);round>0;round-=1)relay(pick(made),pick(made));
   const versions=made.filter(item=>item.by!==null&&!next(4)).map((of):Made=>{
-    const by=of.by!,renamed=next(2)?`${by} New`:null,same=!next(3),over={...of.over,publisher:renamed??signed(by),...same?{}:{fingerprint:String(900+of.index).padStart(64,'0')}};
+    const by=of.by!,renamed=next(2)?`${by} New`:null,same=!next(3),over={...of.over,publisher:renamed??signed(by),fingerprint:same?of.over.fingerprint??String(of.index).padStart(64,'0'):String(900+of.index).padStart(64,'0')};
     if(renamed)names(by).push(own(renamed));
-    return {...of,index:100+of.index,over,heard:of.said.map((who,at)=>pick([of.heard[at]!,null,name(who)])),texts:same?of.texts:of.texts.map(text=>`Anew ${text}`)};
+    return {...of,index:100+of.index,over,heard:of.said.map((who,at)=>pick([of.heard[at]!,of.heard[at]!,null,name(who),name(who),{sourceRef:refOf(100+of.index)}])),texts:same?of.texts:of.texts.map(text=>`Anew ${text}`)};
   });
   made.push(...versions);
   for(let index=10;index<=12;index+=1){
     const of=pick(made),by=pick([null,`Copy ${index}`,`Copy ${index}`]),halves=!next(3),item:Made={index,by,said:[],heard:[],texts:[],over:{...of.over,fingerprint:of.over.fingerprint??String(of.index).padStart(64,'0'),publisher:by,kind:pick(['report','original_document','unknown'])}};
     of.said.forEach((who,at)=>{for(const text of halves?of.texts[at]!.split(/(?<=\.) /):[of.texts[at]!]){item.said.push(who);item.texts.push(text);
-      item.heard.push(pick<HeardFrom|null>([of.heard[at]!,of.heard[at]!,null,name(who),{sourceRef:refOf(of.index)},by===null?null:name(by)]));}});
+      item.heard.push(pick<HeardFrom|null>([of.heard[at]!,of.heard[at]!,null,name(who),{sourceRef:refOf(of.index)},{sourceRef:refOf(index)},by===null?null:name(by)]));}});
     made.push(item);
   }
   for(let index=13;index<=16;index+=1)make(index,next(5)?`Paper ${index}`:null,0,Array.from({length:1+next(2)},()=>pick(made)));
   const sources=made.map(({index,heard,texts,over}):Source=>{const {publisher,...rest}=over,whole=source(index,publisher??null,heard,rest);return {...whole,passages:whole.passages.map((item,at)=>({...item,text:texts[at]!}))};});
-  const cites:Cite[]=[],speakers=new Set<string>();
-  for(const {index,said} of made)said.forEach((who,at)=>{if(!next(4)){cites.push(cite(index,at+1));speakers.add(who);}});
-  return {sources,cites,speakers:speakers.size,aliases,pick};
+  const cites:Cite[]=[],speakers=new Set<string>(),only=next(2)?[pick(made.flatMap(item=>item.said)),pick(made.flatMap(item=>item.said))]:null;
+  for(const {index,said} of made)said.forEach((who,at)=>{if(only?.includes(who)??true)if(!next(4)){cites.push(cite(index,at+1));speakers.add(who);}});
+  return {sources,cites,speakers:speakers.size,aliases,pick,kinds:[...kindsOf(sources),...aliases.size?['aliases']:[],...only?['one or two speakers']:[]]};
 }
-test('it never counts more speakers than there are, and nothing uncertain makes it count more',()=>{
-  let found=0,sure=0;
+test('it never counts more speakers than there are, and nothing uncertain makes it count more',t=>{
+  let found=0,sure=0;const worlds=new Set<string>(),seen=new Map<string,number>();
   for(let seed=1;seed<=3000;seed+=1){
-    const {sources,cites,speakers,aliases,pick}=world(seed),count=(cited:Cite[],held:Source[])=>counted(cited,held,aliases) as [number,number,number],[independent,traced,firstHand]=count(cites,sources);
+    const {sources,cites,speakers,aliases,pick,kinds}=world(seed),count=(cited:Cite[],held:Source[])=>counted(cited,held,aliases) as [number,number,number],[independent,traced,firstHand]=count(cites,sources);
     assert.ok(traced<=speakers&&firstHand<=traced&&independent-traced<=1&&independent>=traced,`world ${seed}: ${[independent,traced,firstHand,speakers].join(' ')}`);
     assert.deepEqual(count([...cites].reverse(),[...sources].reverse()),[independent,traced,firstHand],`world ${seed}, the other way round`);
+    worlds.add(JSON.stringify([cites.map(item=>item.sourceRef.versionId+item.passage),sources.map(({features,passages})=>[features.publisher,features.fingerprint,features.kind,passages])]));for(const kind of kinds)seen.set(kind,(seen.get(kind)??0)+1);
     const vague=[source(40,null,[null]),source(41,pick(['Ann','Paper 5',null]),[null,from(pick([1,5,7,99]))],{kind:'report'}),source(42,'Digest',[own('Ann'),own('Zoe')],{kind:'report'}),source(43,'Weekly',[from(42)],{kind:'report'}),source(44,'Daily',[own('Digest')],{kind:'report'})];
     const [,before,original]=count(cites,[...sources,...vague]);
     for(const more of [cite(40),cite(41),cite(43),cite(44),cite(77)]){
@@ -265,5 +298,7 @@ test('it never counts more speakers than there are, and nothing uncertain makes 
     }
     found+=traced;sure+=speakers;
   }
+  t.diagnostic(`${worlds.size} different worlds; ${found} of ${sure} speakers found; ${[...seen].map(([kind,times])=>`${kind}: ${times}`).join(', ')}`);
   assert.ok(found>sure/3,`it still finds ${found} of ${sure}`);
+  assert.ok(worlds.size>2990&&seen.size===10&&[...seen.values()].every(times=>times>300),'each world is another one, and each kind is in many of them');
 });
