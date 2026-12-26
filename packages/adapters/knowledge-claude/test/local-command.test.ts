@@ -92,6 +92,29 @@ test('limits hold per round and per day, also between processes that share the l
   assert.equal((await ports.forRole('ask').call(input)).outcome,'completed','a new day starts from zero');
 });
 
+test('from the port into the ledger: the other lanes stop at their part of the day, what people ask goes on to the end of it',async()=>{
+  const {ports,config,seen}=setup(good({ok:true}),{callsPerDay:5,personShare:0.4}),ask=(lane:'fix'|'person'|'self'|null)=>ports.forRole('ask').call({...input,spaceId:'synthetic-space',lane});
+  await ports.forRole('ask').call(input);
+  const {spaceId:_space,lane:_lane,...old}=ports.ledger.calls()[0];
+  assert.deepEqual([_space,_lane],[null,null],'a call may leave both out');
+  writeFileSync(config.ledgerFile,`${JSON.stringify(old)}\n`);
+  await ask('self');await ask('fix');await ask(null);
+  // Three of five are for the other lanes. The old line and the call without a lane are not among them.
+  await ask('self');
+  for(const lane of ['self','fix'] as const)await assert.rejects(ask(lane),failure('MODEL_CALL_LIMIT_REACHED',0),'the whole day comes first');
+  assert.equal(seen().length,5);
+  assert.deepEqual(ports.ledger.calls().filter(call=>call.state==='done').map(call=>[call.spaceId,call.lane]),
+    [[undefined,undefined],['synthetic-space','self'],['synthetic-space','fix'],['synthetic-space',null],['synthetic-space','self']]);
+
+  const next=setup(good({ok:true}),{callsPerDay:4,personShare:0.5}),call=(lane:'fix'|'person'|'self')=>next.ports.forRole('ask').call({...input,lane});
+  await call('self');await call('fix');
+  await assert.rejects(call('self'),failure('MODEL_LANE_BUDGET_EXCEEDED',0));await assert.rejects(call('fix'),/the fix lane/);
+  await call('person');await call('person');
+  await assert.rejects(call('person'),failure('MODEL_CALL_LIMIT_REACHED',0));
+  assert.equal(next.seen().length,4,'a refused call never starts the command');
+  assert.throws(()=>createLocalClaudePorts({config:{...config,personShare:1.5}}),/between 0 and 1/);
+});
+
 test('a call that takes too long is stopped together with everything it started, and still counts',async()=>{
   const {ports}=setup({hang:true},{secondsPerCall:1}),began=Date.now();
   await assert.rejects(ports.forRole('ask').call(input),failure('MODEL_CALL_STOPPED',1));

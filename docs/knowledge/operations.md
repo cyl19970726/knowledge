@@ -117,6 +117,14 @@ KNOWLEDGE_TEST_CLAUDE_COMMAND="$(command -v claude)" node --import tsx --test pa
 
 其余的仓库测试只用一个假的 `claude` 命令，不调模型。
 
+### 一天的额度按道分（开发工作树候选）
+
+额度可以给“人问的”留一份。设了 `personShare`（0 到 1）以后，“改错的”和“自己想问的”两条道合起来，只能用到一天额度的 `1 − personShare`；人问的能一直用到一天的上限。API 按美元算，本机的 `claude` 命令按次数算，规矩是同一条。
+
+- 一天的上限先看，到了报 `MODEL_DAILY_BUDGET_EXCEEDED`（API）或 `MODEL_CALL_LIMIT_REACHED`（本机）。只是自己那一份用完，报 `MODEL_LANE_BUDGET_EXCEEDED`。这几种都没有调到模型，不花钱、不算次数。
+- 账里每一笔记着是哪个空间、哪条道。没说是哪条道的，和早先的老账，只算进一天的总数。
+- 现在没有环境变量能设它，启动程序也没传，所以默认不分道，和以前一样。等自己一圈一圈查的那个循环写好再接上。
+
 ## 配置多个调用主体（K5 开发工作树候选）
 
 一个独立 API 可以同时服务多个主体，各有自己的令牌、用途、动作和安装标识。设 `KNOWLEDGE_API_PRINCIPALS_FILE` 指向主体文件后，不再使用 `KNOWLEDGE_API_TOKEN`（两者不能同时设置）；项目与空间仍取 `KNOWLEDGE_API_PROJECT_ID` 和 `KNOWLEDGE_API_SPACE_IDS`，主体的 `spaceIds` 只能是其子集。
