@@ -328,7 +328,9 @@ export async function createKnowledgeApi(config:KnowledgeApiConfig):Promise<Know
       String(req.header('Idempotency-Key')??''))};}));
   // Runs behind a started server and stops with it. Until a source is cut, reading it by passage id cuts it on the spot.
   const backfillPassages=async(signal:AbortSignal)=>{for(const projectId of new Set(principals.map(entry=>entry.principal.projectId)))
-    await passages.backfill(projectId,{signal}).catch(error=>process.stderr.write(`Passage backfill stopped; the next start resumes it: ${message(error)}\n`));};
+    await passages.backfill(projectId,{signal}).then(({skipped})=>{for(const item of skipped)
+      process.stderr.write(`Source ${item.objectId} version ${item.versionId} was not cut into passages and is skipped: ${item.reason}\n`);},
+      error=>process.stderr.write(`Passage backfill stopped; the next start resumes it: ${message(error)}\n`));};
   return {app,service,research,coordination,listen:()=>new Promise<ReturnType<typeof createHttpServer>>((resolve,reject)=>{const server=createHttpServer(app);
     if(config.writerGrant){const stop=new AbortController();server.once('close',()=>stop.abort());server.once('listening',()=>void backfillPassages(stop.signal));}
     server.once('error',reject);server.listen(config.port??4311,config.host??'127.0.0.1',()=>resolve(server));})};
