@@ -59,9 +59,10 @@ test('the same source is the same words from the same place, whenever it was fet
 });
 
 test('a lease holds only its own question, and only until it runs out',()=>{
-  const question={lease:{id:id(7),takenBy:'synthetic-taker',expiresAt:'2026-11-20T01:00:00.000Z'}},before=new Date('2026-11-20T00:59:59.999Z');
-  assert.equal(leaseHolds(question,id(7),before),true);assert.equal(leaseHolds(question,id(8),before),false);
-  assert.equal(leaseHolds(question,id(7),new Date('2026-11-20T01:00:00.000Z')),false);assert.equal(leaseHolds({lease:null},id(7),before),false);
+  const question={lease:{takenBy:'synthetic-taker',expiresAt:'2026-11-20T01:00:00.000Z'}},before=new Date('2026-11-20T00:59:59.999Z');
+  assert.equal(leaseHolds(question,id(7),id(7),before),true);assert.equal(leaseHolds(question,id(7),id(8),before),false);assert.equal(leaseHolds(question,null,id(7),before),false);
+  assert.equal(leaseHolds(question,id(7),id(7),new Date('2026-11-20T01:00:00.000Z')),false);
+  assert.equal(leaseHolds({lease:null},id(7),id(7),before),false,'handed back already: the ledger still knows the lease, but it holds nothing');
 });
 
 test('only a source with its own words, from someone who may write it, reaches the store',async()=>{

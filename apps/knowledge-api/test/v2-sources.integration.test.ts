@@ -94,7 +94,7 @@ test('over the wire: one envelope, the job once it is there, and an honest word 
 dbTest('a source handed in reads back word for word, with its title, its features and who each passage has it from',{timeout:90_000},async()=>withLibrary(async({pool,config,send,contextOf})=>{
   const ref=await stored(send,'person',handIn({title:' 合成船期的变动 ',features:{kind:'report',side:'合成的立场'}}));
   const source=await readBack(send,'reader',ref),passages=cutPassages(TEXT);
-  assert.ok(passages.length>1);assert.deepEqual(source.passages,passages.map(({id,text})=>({id,text,heardFrom:null})));
+  assert.ok(passages.length>1);assert.deepEqual(source.passages,passages.map(({id,text})=>({id,text,heardFrom:null,leanedOnBy:[]})));
   for(const item of source.passages)assert.ok(TEXT.includes(item.text));
   assert.deepEqual([source.title,source.record.ref,source.record.provenance?.publisher],['合成船期的变动',ref,'合成船务']);
   assert.deepEqual([source.features.kind,source.features.side,source.features.publisher,source.features.publishedAt],['report','合成的立场','合成船务','2026-04-30']);
@@ -106,7 +106,7 @@ dbTest('a source handed in reads back word for word, with its title, its feature
   // A source that never came with a title is still read by its own.
   const plain=await createSourceApplication(registry).upsert(contextOf('finder'),sourceOf(),randomUUID());
   assert.equal((await readBack(send,'finder',plain.ref)).title,'合成图书船公告');
-  const hits=await cut.search(contextOf('finder'),'下次停靠改到了几月');
+  const {hits}=await cut.search(contextOf('finder'),'下次停靠改到了几月');
   assert.deepEqual(new Map(hits.map(hit=>[hit.sourceRef.versionId,hit.title])),new Map([[ref.versionId,'合成船期的变动'],[plain.ref.versionId,'合成图书船公告']]));
 }));
 
@@ -158,7 +158,7 @@ dbTest('the same key answers the same and stores once; another version, another 
 }));
 
 dbTest('a source handed in for a question needs that question here, and a lease that still holds it',{timeout:90_000},async()=>withLibrary(async({pool,clock,send})=>{
-  const ask=async(text:string,space?:string)=>(await send('finder','putQuestion',{text,parent:null,about:[],from:'unknown',why:'synthetic'},{space})).body.data.question as Question;
+  const ask=async(text:string,space?:string)=>(await send('finder','putQuestion',{text,parent:null,about:[],from:'unknown',why:'synthetic',wrongClaim:null},{space})).body.data.question as Question;
   const elsewhere=await ask('合成：别处的题',OTHER),first=await ask('合成：第一道'),second=await ask('合成：第二道');
   const take=async()=>(await send('finder','takeQuestion',{taker:'synthetic-finder',can:['find_sources'],leaseSeconds:60})).body.data.assignment as {question:Question;lease:{id:string}};
   const one=await take(),two=await take();assert.deepEqual([one.question.id,two.question.id].sort(),[first.id,second.id].sort());

@@ -12,9 +12,9 @@ import {capabilityTransaction} from './transaction.ts';
 /** Only looks. Moving the question on is up to whoever digests what was handed in. */
 async function assertQuestion(client:PoolClient,{scope}:CapabilityContext,{questionId,leaseId}:SourcePutBack,now:Date):Promise<void>{
   if(questionId===null)return;
-  const found=(await client.query<{question:Question}>('SELECT question FROM ccl_knowledge_questions WHERE project_id=$1 AND space_id=$2 AND id=$3',[scope.projectId,scope.spaceId,questionId])).rows[0];
+  const found=(await client.query<{question:Question;lease_id:string|null}>('SELECT question,lease_id FROM ccl_knowledge_questions WHERE project_id=$1 AND space_id=$2 AND id=$3',[scope.projectId,scope.spaceId,questionId])).rows[0];
   if(!found)throw new KnowledgeError('QUESTION_UNKNOWN','This question is not in this space',422);
-  if(leaseId!==null&&!leaseHolds(found.question,leaseId,now))throw new KnowledgeError('QUESTION_LEASE_INVALID','This lease does not hold the question, or has ended',409);
+  if(leaseId!==null&&!leaseHolds(found.question,found.lease_id,leaseId,now))throw new KnowledgeError('QUESTION_LEASE_INVALID','This lease does not hold the question, or has ended',409);
 }
 /** The version already stored when its owner sends the same source again, so that a new title or feature makes no new one. Any other refusal is left to the upsert. */
 async function storedVersion(client:PoolClient,{scope,principal}:CapabilityContext,sent:SourceUpsert):Promise<KnowledgeRef|null>{

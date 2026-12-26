@@ -35,7 +35,8 @@ export function sameSource(stored:SourceUpsert,sent:SourceUpsert):boolean{
   const frozen=({obtainedAt:_at,expectedSourceHead:_head,existingObjectId:_object,...rest}:SourceUpsert)=>digest(rest);
   return frozen(stored)===frozen(sent);
 }
-export const leaseHolds=({lease}:Pick<Question,'lease'>,leaseId:string,now:Date):boolean=>lease?.id===leaseId&&Date.parse(lease.expiresAt)>now.getTime();
+/** The ledger keeps the id of a lease beside the question, never in it. */
+export const leaseHolds=({lease}:Pick<Question,'lease'>,held:string|null,leaseId:string,now:Date):boolean=>lease!==null&&held===leaseId&&Date.parse(lease.expiresAt)>now.getTime();
 
 const outside=(context:ReadContext,ref:KnowledgeRef)=>ref.projectId!==context.scope.projectId||ref.spaceId!==context.scope.spaceId;
 export const createPutBack=(options:{port:LibrarySourcePort;onStored?:OnStored})=>async(context:CapabilityContext,request:PutBackRequest,key:string):Promise<PutBackResult>=>{
