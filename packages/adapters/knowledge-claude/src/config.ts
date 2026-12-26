@@ -47,7 +47,9 @@ export type LocalRole=typeof LOCAL_ROLES[number];
 const LOCAL_MODELS=['haiku','sonnet'] as const;
 export type LocalModel=typeof LOCAL_MODELS[number];
 export interface LocalClaudeConfig {command:string;ledgerFile:string;models:Readonly<Record<LocalRole,LocalModel>>;
-  callsPerRound:number;callsPerDay:number;secondsPerCall:number}
+  callsPerRound:number;callsPerDay:number;secondsPerCall:number;
+  /** Part of the day's calls kept for what people ask. Left out, there are no lanes. */
+  personShare?:number}
 export interface LocalClaudeRuntimeConfig extends Pick<ClaudeRuntimeConfig,'disclosure'|'redactionFile'> {local:LocalClaudeConfig;roles:ReadonlySet<LocalRole>}
 /** Reading, comparing, writing and answering use the small model; reviewing uses the larger one. */
 const LOCAL_MODEL_DEFAULTS:Record<LocalRole,LocalModel>={source_plan:'haiku',relation_judgment:'haiku',wiki_compile:'haiku',ask:'haiku',review_agent:'sonnet'};

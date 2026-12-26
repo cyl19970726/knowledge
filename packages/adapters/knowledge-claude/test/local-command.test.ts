@@ -1,6 +1,6 @@
-import test from 'node:test';
+import test,{after} from 'node:test';
 import assert from 'node:assert/strict';
-import {appendFileSync,chmodSync,existsSync,mkdirSync,mkdtempSync,readFileSync,realpathSync,writeFileSync} from 'node:fs';
+import {appendFileSync,chmodSync,existsSync,mkdirSync,mkdtempSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawn,spawnSync} from 'node:child_process';
@@ -12,7 +12,7 @@ const FAKE=`#!${process.execPath}
 const fs=require('node:fs'),path=require('node:path'),here=path.dirname(fs.realpathSync(process.argv[1]));
 const args=process.argv.slice(2),system=args[args.indexOf('--system-prompt-file')+1];
 const plan=JSON.parse(fs.readFileSync(path.join(here,'plan.json'),'utf8')),version=plan.version??'${CHECKED_COMMAND_VERSIONS[0]}';
-if(args[0]==='--version'){process.stdout.write(version+' (Claude Code)\\n');return;}
+if(args[0]==='--version'){if(plan.mute){setTimeout(()=>{},30000);return;}process.stdout.write(version+' (Claude Code)\\n');return;}
 fs.appendFileSync(path.join(here,'seen.jsonl'),JSON.stringify({pid:process.pid,args,stdin:fs.readFileSync(0,'utf8'),cwd:process.cwd(),files:fs.readdirSync('.'),
   env:Object.keys(process.env),system:fs.readFileSync(system,'utf8'),systemFile:system,plugin:args[args.indexOf('--plugin-dir')+1]})+'\\n');
 if(plan.hang){require('node:child_process').spawn('sleep',['30'],{stdio:'inherit'});setTimeout(()=>{},30000);}
@@ -21,8 +21,10 @@ else{process.stdout.write(plan.raw??[{type:'system',subtype:'init',slash_command
 const usage={inputTokens:900,outputTokens:100,cacheReadInputTokens:20,cacheCreationInputTokens:30,costUSD:0.01};
 const good=(output:unknown,model='claude-haiku-5-5')=>({reply:{type:'result',subtype:'success',is_error:false,num_turns:2,result:'not this',structured_output:output,
   stop_reason:'end_turn',total_cost_usd:0.0123,modelUsage:{[model]:usage}}});
+const folders:string[]=[];
+after(()=>{for(const folder of folders)rmSync(folder,{recursive:true,force:true});});
 function setup(plan:object,change:Partial<LocalClaudeConfig>={},more:Partial<Parameters<typeof createLocalClaudePorts>[0]>={}){
-  const folder=realpathSync(mkdtempSync(join(tmpdir(),'fake-claude-'))),command=join(folder,'claude');
+  const folder=realpathSync(mkdtempSync(join(tmpdir(),'fake-claude-'))),command=join(folder,'claude');folders.push(folder);
   writeFileSync(command,FAKE);chmodSync(command,0o755);
   const say=(next:object)=>writeFileSync(join(folder,'plan.json'),JSON.stringify(next));say(plan);
   const config:LocalClaudeConfig={command,ledgerFile:join(folder,'calls.jsonl'),callsPerRound:40,callsPerDay:200,secondsPerCall:20,
@@ -92,6 +94,29 @@ test('limits hold per round and per day, also between processes that share the l
   assert.equal((await ports.forRole('ask').call(input)).outcome,'completed','a new day starts from zero');
 });
 
+test('from the port into the ledger: the other lanes stop at their part of the day, what people ask goes on to the end of it',async()=>{
+  const {ports,config,seen}=setup(good({ok:true}),{callsPerDay:5,personShare:0.4}),ask=(lane:'fix'|'person'|'self'|null)=>ports.forRole('ask').call({...input,spaceId:'synthetic-space',lane});
+  await ports.forRole('ask').call(input);
+  const {spaceId:_space,lane:_lane,...old}=ports.ledger.calls()[0];
+  assert.deepEqual([_space,_lane],[null,null],'a call may leave both out');
+  writeFileSync(config.ledgerFile,`${JSON.stringify(old)}\n`);
+  await ask('self');await ask('fix');await ask(null);
+  // Three of five are for the other lanes. The old line and the call without a lane are not among them.
+  await ask('self');
+  for(const lane of ['self','fix'] as const)await assert.rejects(ask(lane),failure('MODEL_CALL_LIMIT_REACHED',0),'the whole day comes first');
+  assert.equal(seen().length,5);
+  assert.deepEqual(ports.ledger.calls().filter(call=>call.state==='done').map(call=>[call.spaceId,call.lane]),
+    [[undefined,undefined],['synthetic-space','self'],['synthetic-space','fix'],['synthetic-space',null],['synthetic-space','self']]);
+
+  const next=setup(good({ok:true}),{callsPerDay:4,personShare:0.5}),call=(lane:'fix'|'person'|'self')=>next.ports.forRole('ask').call({...input,lane});
+  await call('self');await call('fix');
+  await assert.rejects(call('self'),failure('MODEL_LANE_BUDGET_EXCEEDED',0));await assert.rejects(call('fix'),/the fix lane/);
+  await call('person');await call('person');
+  await assert.rejects(call('person'),failure('MODEL_CALL_LIMIT_REACHED',0));
+  assert.equal(next.seen().length,4,'a refused call never starts the command');
+  assert.throws(()=>createLocalClaudePorts({config:{...config,personShare:1.5}}),/between 0 and 1/);
+});
+
 test('a call that takes too long is stopped together with everything it started, and still counts',async()=>{
   const {ports}=setup({hang:true},{secondsPerCall:1}),began=Date.now();
   await assert.rejects(ports.forRole('ask').call(input),failure('MODEL_CALL_STOPPED',1));
@@ -122,6 +147,23 @@ test('what the real command reports as errors is told apart',async()=>{
   await assert.rejects(ports.forRole('ask').call(input),failure('MODEL_UNAVAILABLE',0));
   assert.equal(ports.ledger.calls().at(-1)!.state,'not_run','no connection uses up no call');
   await assert.rejects(ports.forRole('ask').call(input),/not tried again before/);assert.equal(seen().length,3);
+});
+
+test('a command that does not even say its version is unavailable: the work waits, and nothing is counted',async()=>{
+  const clock={at:Date.parse('2026-12-28T01:00:00Z')},began=Date.now();
+  const {ports,seen,say}=setup({...good({ok:true}),mute:true},{},{versionSeconds:1,now:()=>new Date(clock.at)}),ask=(more:object={})=>ports.forRole('review_agent').call({...input,...more});
+  await assert.rejects(ask(),failure('MODEL_UNAVAILABLE',0));
+  assert.ok(Date.now()-began<10_000,'not the whole time of a call');
+  assert.deepEqual([seen().length,ports.ledger.calls()[0].state],[0,'not_run']);
+  say(good({ok:true},'claude-sonnet-5-6'));
+  await assert.rejects(ask(),failure('MODEL_UNAVAILABLE',0),'paused');clock.at+=11*60_000;
+  assert.equal((await ask()).outcome,'completed');
+  // A job that has less time left than that has run out itself. That says nothing about the command, so the next one may go on at once.
+  const hurried=setup({...good({ok:true}),mute:true},{},{versionSeconds:20});
+  await assert.rejects(hurried.ports.forRole('ask').call({...input,deadline:new Date(Date.now()+4500).toISOString()}),failure('MODEL_CALL_STOPPED',0));
+  hurried.say(good({ok:true}));assert.equal((await hurried.ports.forRole('ask').call(input)).outcome,'completed');
+  const slow=setup({...good({ok:true}),hang:true},{secondsPerCall:2},{versionSeconds:1});
+  await assert.rejects(slow.ports.forRole('ask').call(input),failure('MODEL_CALL_STOPPED',1),'once it has the material, running out of time is a call like any other');
 });
 
 test('a version of the command that was not checked gets no material, and the message says what to do',async()=>{

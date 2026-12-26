@@ -122,9 +122,9 @@ export function createKnowledgeClient(options: KnowledgeClientOptions) {
   }
   return {
     scope,
-    capabilities: (opts:ReadOptions & {includeRecoveryScope?:boolean}={}) => {
-      const {includeRecoveryScope,...readOptions}=opts;
-      return request('GET',includeRecoveryScope?'/capabilities?recovery=1':'/capabilities',CapabilitiesSchema,undefined,readOptions);
+    capabilities: (opts:ReadOptions & {includeRecoveryScope?:boolean;includeActor?:boolean}={}) => {
+      const {includeRecoveryScope,includeActor,...readOptions}=opts,asked=[...includeRecoveryScope?['recovery=1']:[],...includeActor?['actor=1']:[]].join('&');
+      return request('GET',asked?`/capabilities?${asked}`:'/capabilities',CapabilitiesSchema,undefined,readOptions);
     },
     profiles: (opts:ReadOptions={}) => request('GET','/profiles',z.array(ProfileRefSchema).max(100),undefined,opts),
     query: (data:z.input<typeof QueryRequestSchema>,opts:ReadOptions={}) => request('POST','/query',QueryResultSchema,{schema:QueryRequestSchema,data},opts),
