@@ -1,15 +1,11 @@
 export * from './types.ts';
 export * from './wiki-publication-authority.ts';
-export { analysisSourceRecordObjectId, buildAnalysisSourceRecord, analysisSourceProjectionFingerprint } from './analysis-source-record.ts';
-export { verifyAnalysisSourceAdmission } from './analysis-source-admission.ts';
 export * from './schemas.ts';
 export * from './wiki-page.ts';
 export * from './wiki-lexical-query.ts';
 export * from './service.ts';
-export * from './reference-pack.ts';
 export * from './platform-applicability.ts';
 export * from './navigation-wiki.ts';
-export * from './compiler.ts';
 export * from './store.ts';
 export * from './migrations.ts';
 export * from './graph-types.ts';
@@ -23,7 +19,6 @@ export * from './source-record.ts';
 export * from './case-field-reading.ts';
 export * from './case-fact.ts';
 export * from './video-topic-synthesis-types.ts';
-export * from './cognition-types.ts';
 export { canonical as knowledgeCanonical, sameRef as sameKnowledgeRef } from './utils.ts';
 
 export * from './writer-authority.ts';
