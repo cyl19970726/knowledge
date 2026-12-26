@@ -399,6 +399,7 @@ export function createKnowledgeApplication(options:KnowledgeApplicationOptions){
 }
 export type KnowledgeApplication=ReturnType<typeof createKnowledgeApplication>;
 export * from './sources.ts';
+export * from './source-reading.ts';
 export * from './research.ts';
 export * from './uses.ts';
 export * from './reviews.ts';

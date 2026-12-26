@@ -1,0 +1,144 @@
+import type {Pool,PoolClient} from 'pg';
+import type {KnowledgeRef} from '@commerce/knowledge-contracts';
+import type {ReadContext,SourcePassagePort} from '@commerce/knowledge-application';
+import {KnowledgeError} from '@commerce/knowledge-core/types';
+import {cutPassages,sourceTitle,type SourcePassage} from '@commerce/knowledge-core/passages';
+import {planWikiLexicalQuery} from '@commerce/knowledge-core/wiki-lexical-query';
+import {assertKnowledgeWriterAuthority,type KnowledgeWriterGrant} from '@commerce/knowledge-core/writer-authority';
+import {installCapabilityWriterGuards} from './transaction.ts';
+
+const MAX_QUERY=2000,MAX_HITS=100,MAX_TERMS=64;
+type VersionKey=Pick<KnowledgeRef,'projectId'|'spaceId'|'objectId'|'versionId'>;
+const cuttable=`v.payload #>> '{custody,mode}'='managed_copy' AND v.payload->>'sourceKind' IS DISTINCT FROM 'caller_feedback'`;
+/** A null `passage_cut` marks a source stored before cuts were recorded: it belongs to cut 1 whatever the current version is. */
+const cutOf='COALESCE(v.passage_cut,1)';
+
+/** Derived rows: they can be deleted and cut again. What makes that repeatable, `passage_cut`, lives with the source version. */
+export async function migrateSourcePassages(pool:Pool):Promise<void>{await pool.query(`
+ ALTER TABLE ccl_knowledge_source_versions ADD COLUMN IF NOT EXISTS passage_cut smallint;
+ CREATE TABLE IF NOT EXISTS ccl_knowledge_source_passages(project_id text NOT NULL,space_id text NOT NULL,object_id text NOT NULL,
+ version_id text NOT NULL,passage integer NOT NULL,start_at integer NOT NULL,end_at integer NOT NULL,text text NOT NULL,cut smallint NOT NULL,
+ PRIMARY KEY(project_id,space_id,object_id,version_id,passage));
+ -- The cost is honest: priced like a plain function, the planner computes the grams of every row instead of using the index.
+ CREATE OR REPLACE FUNCTION ccl_source_passage_grams(raw text) RETURNS text[] LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE COST 10000 AS $grams$
+   SELECT COALESCE(array_agg(DISTINCT substr(s.body,n,2)),'{}'::text[])
+   FROM (SELECT lower(normalize(raw,NFKC)) AS body) s,generate_series(1,char_length(s.body)-1) AS n
+ $grams$;
+ CREATE INDEX IF NOT EXISTS ccl_source_passages_gin ON ccl_knowledge_source_passages USING gin (ccl_source_passage_grams(text));`);
+ await installCapabilityWriterGuards(pool,['ccl_knowledge_source_passages']);}
+
+/** Caller holds the project writer transaction. Touches neither the epoch nor any invalidity: no page depends on these rows. */
+export async function storeSourcePassages(client:PoolClient,key:VersionKey,text:string,cut:number):Promise<void>{
+  const passages=cutPassages(text,cut);
+  await client.query(`INSERT INTO ccl_knowledge_source_passages(project_id,space_id,object_id,version_id,passage,start_at,end_at,text,cut)
+    SELECT $1,$2,$3,$4,x.passage,x.start_at,x.end_at,x.text,$8
+    FROM unnest($5::int[],$6::int[],$7::text[]) WITH ORDINALITY AS x(start_at,end_at,text,passage) ON CONFLICT DO NOTHING`,
+    [key.projectId,key.spaceId,key.objectId,key.versionId,passages.map(item=>item.start),passages.map(item=>item.end),passages.map(item=>item.text),cut]);
+}
+
+const segmenter=new Intl.Segmenter('zh',{granularity:'word'});
+/** The page planner drops single characters, and a name the dictionary does not know falls apart into exactly those: pair them up. */
+function termsOf(query:string):{terms:string[];termsDropped:boolean}{
+  const loose=Array.from(segmenter.segment(query.normalize('NFKC').toLowerCase()),({segment})=>
+    /^(?![的了和与或及在是有为把被对从到这那我你他])\p{Script=Han}$/u.test(segment)?segment:' ').join('');
+  const pairs=loose.split(' ').flatMap(run=>{const chars=Array.from(run);return chars.slice(1).map((char,at)=>chars[at]+char);});
+  const plan=planWikiLexicalQuery(query),all=[...new Set([...plan.terms,...pairs])];
+  return {terms:all.slice(0,MAX_TERMS),termsDropped:plan.termsTruncated||all.length>MAX_TERMS};
+}
+function assertContext(context:ReadContext,ref?:KnowledgeRef):void{
+  const {scope,principal}=context;
+  if(scope.projectId!==principal.projectId||!principal.spaceIds.includes(scope.spaceId)||!principal.purposes.includes(context.purpose)||
+    ref&&(ref.projectId!==scope.projectId||ref.spaceId!==scope.spaceId||ref.domain!=='source'))
+    throw new KnowledgeError('SOURCE_FORBIDDEN','Source is outside the authorized context',403);
+}
+
+export interface SkippedSource {spaceId:string;objectId:string;versionId:string;reason:string}
+export interface PgSourcePassages extends SourcePassagePort {
+  /**
+   * Cuts sources that have no passages yet, a small transaction at a time. Stopping loses nothing; the next run goes on.
+   * A source that cannot be cut is named in `skipped` and does not hold up the others; the next run tries it again.
+   */
+  backfill(projectId:string,options?:{signal?:AbortSignal;batch?:number}):Promise<{done:number;skipped:SkippedSource[]}>;
+}
+export function createPgSourcePassages(pool:Pool,options:{writerGrant?:KnowledgeWriterGrant}={}):PgSourcePassages{
+  async function read(context:ReadContext,ref:KnowledgeRef,passage:number|null):Promise<SourcePassage[]|null>{
+    assertContext(context,ref);
+    const stored=`FROM ccl_knowledge_source_passages p WHERE p.project_id=$1 AND p.space_id=$2 AND p.object_id=$3 AND p.version_id=$4`;
+    const row=(await pool.query<{digest:string;cut:number;stored:SourcePassage[]|null;text:string|null}>(`SELECT v.payload->>'contentDigest' AS digest,${cutOf} AS cut,
+      (SELECT json_agg(json_build_object('id','p'||p.passage,'start',p.start_at,'end',p.end_at,'text',p.text) ORDER BY p.passage)
+        ${stored} AND ($6::int IS NULL OR p.passage=$6)) AS stored,
+      CASE WHEN EXISTS(SELECT 1 ${stored}) THEN NULL ELSE v.payload #>> '{custody,text}' END AS text
+      FROM ccl_knowledge_source_versions v JOIN ccl_knowledge_source_heads h USING(project_id,space_id,object_id)
+      WHERE v.project_id=$1 AND v.space_id=$2 AND v.object_id=$3 AND v.version_id=$4 AND NOT h.revoked AND h.readers ? $5 AND ${cuttable}`,
+      [ref.projectId,ref.spaceId,ref.objectId,ref.versionId,context.principal.id,passage])).rows[0];
+    if(!row)return null;
+    if(ref.contentDigest!==null&&row.digest!==ref.contentDigest)throw new KnowledgeError('SOURCE_DIGEST_MISMATCH','Exact source digest differs',409);
+    if(row.text===null)return row.stored??[];
+    // Not backfilled yet: cut it now, exactly as the backfill will.
+    return cutPassages(row.text,row.cut).filter(item=>passage===null||item.id===`p${passage}`);
+  }
+  /** Keys first, so that a batch opens only the payloads it may need. */
+  const uncut=async(db:Pick<PoolClient,'query'>,projectId:string,limit:number,skipped:readonly SkippedSource[])=>(await db.query<{space_id:string;object_id:string;version_id:string;cut:number;text:string}>(`
+    WITH missing AS MATERIALIZED (SELECT v.space_id,v.object_id,v.version_id FROM ccl_knowledge_source_versions v WHERE v.project_id=$1 AND NOT EXISTS(
+      SELECT 1 FROM ccl_knowledge_source_passages p WHERE p.project_id=$1 AND p.space_id=v.space_id AND p.object_id=v.object_id AND p.version_id=v.version_id)
+      AND NOT EXISTS(SELECT 1 FROM unnest($3::text[],$4::text[],$5::text[]) AS s(space_id,object_id,version_id) WHERE (s.space_id,s.object_id,s.version_id)=(v.space_id,v.object_id,v.version_id)))
+    SELECT v.space_id,v.object_id,v.version_id,${cutOf} AS cut,v.payload #>> '{custody,text}' AS text
+    FROM missing JOIN ccl_knowledge_source_versions v USING(space_id,object_id,version_id) WHERE v.project_id=$1 AND ${cuttable} LIMIT $2`,
+    [projectId,limit,skipped.map(item=>item.spaceId),skipped.map(item=>item.objectId),skipped.map(item=>item.versionId)])).rows;
+  return {
+    async search(context,query,limit=20){
+      assertContext(context);
+      if(!query.trim()||query.length>MAX_QUERY||!Number.isInteger(limit)||limit<1||limit>MAX_HITS)
+        throw new KnowledgeError('PASSAGE_SEARCH_INPUT',`A query of 1..${MAX_QUERY} characters and a limit of 1..${MAX_HITS} are required`,422);
+      const {terms,termsDropped}=termsOf(query),reader=[context.scope.projectId,context.scope.spaceId,context.principal.id];
+      const [{uncut:waiting}]=(await pool.query<{uncut:number}>(`WITH missing AS MATERIALIZED (SELECT h.object_id,h.head_version FROM ccl_knowledge_source_heads h
+          WHERE h.project_id=$1 AND h.space_id=$2 AND NOT h.revoked AND h.readers ? $3 AND NOT EXISTS(
+            SELECT 1 FROM ccl_knowledge_source_passages p WHERE p.project_id=$1 AND p.space_id=$2 AND p.object_id=h.object_id AND p.version_id=h.head_version))
+        SELECT count(*)::int AS uncut FROM missing m JOIN ccl_knowledge_source_versions v ON v.project_id=$1 AND v.space_id=$2 AND v.object_id=m.object_id AND v.version_id=m.head_version
+        WHERE ${cuttable}`,reader)).rows;
+      if(!terms.length)return {hits:[],uncut:waiting,termsDropped};
+      // Grams only narrow the candidates down; the score decides what matches.
+      const rows=(await pool.query<{object_id:string;version_id:string;passage:number;text:string;score:number;digest:string;opening:string}>(`WITH hits AS (
+        SELECT p.object_id,p.version_id,p.passage,p.text,lex.score
+        FROM ccl_knowledge_source_heads h JOIN ccl_knowledge_source_passages p
+          ON p.project_id=h.project_id AND p.space_id=h.space_id AND p.object_id=h.object_id AND p.version_id=h.head_version
+        CROSS JOIN LATERAL (SELECT lower(normalize(p.text,NFKC)) AS body OFFSET 0) n
+        CROSS JOIN LATERAL (SELECT sum(LEAST(char_length(t.term),4))::int AS score FROM unnest($4::text[]) AS t(term) WHERE position(t.term in n.body)>0) lex
+        WHERE h.project_id=$1 AND h.space_id=$2 AND NOT h.revoked AND h.readers ? $3 AND lex.score>0
+          AND ccl_source_passage_grams(p.text) && ARRAY(SELECT unnest(ccl_source_passage_grams(t.term)) FROM unnest($4::text[]) AS t(term))
+        ORDER BY lex.score DESC,p.object_id,p.passage LIMIT $5)
+        SELECT hits.*,v.payload->>'contentDigest' AS digest,(SELECT left(p.text,600) FROM ccl_knowledge_source_passages p WHERE p.project_id=$1 AND p.space_id=$2
+          AND p.object_id=hits.object_id AND p.version_id=hits.version_id AND p.passage=1) AS opening
+        FROM hits JOIN ccl_knowledge_source_versions v ON v.project_id=$1 AND v.space_id=$2 AND v.object_id=hits.object_id AND v.version_id=hits.version_id
+        ORDER BY hits.score DESC,hits.object_id,hits.passage`,
+        [...reader,terms,limit])).rows;
+      return {uncut:waiting,termsDropped,hits:rows.map(row=>({sourceRef:{...context.scope,domain:'source',objectId:row.object_id,versionId:row.version_id,contentDigest:row.digest},
+        title:sourceTitle(row.opening),passage:`p${row.passage}`,text:row.text,score:row.score}))};
+    },
+    async passage(context,ref,id){
+      if(!/^p[1-9]\d{0,4}$/.test(id))throw new KnowledgeError('PASSAGE_ID_INVALID','Expected a passage id such as p3',422);
+      return (await read(context,ref,Number(id.slice(1))))?.[0]??null;
+    },
+    passages:(context,ref)=>read(context,ref,null),
+    async backfill(projectId,{signal,batch=5}={}){
+      let done=0;const skipped:SkippedSource[]=[];
+      // The first look takes no lock, so a start with nothing to do disturbs nobody.
+      while(!signal?.aborted&&(await uncut(pool,projectId,1,skipped)).length){
+        const client=await pool.connect();
+        try{await client.query('BEGIN');await assertKnowledgeWriterAuthority(client,projectId,options.writerGrant);
+          const rows=await uncut(client,projectId,batch,skipped),failed:SkippedSource[]=[];
+          for(const row of rows){
+            const key={spaceId:row.space_id,objectId:row.object_id,versionId:row.version_id};
+            await client.query('SAVEPOINT one_source');
+            try{await storeSourcePassages(client,{projectId,...key},row.text,row.cut);}
+            // A lost connection fails here too and ends the run: only what is wrong with this one source is skipped.
+            catch(error){await client.query('ROLLBACK TO SAVEPOINT one_source');failed.push({...key,reason:error instanceof Error?error.message:String(error)});}
+          }
+          await client.query('COMMIT');done+=rows.length-failed.length;skipped.push(...failed);
+        }catch(error){await client.query('ROLLBACK').catch(()=>{});throw error;}finally{client.release();}
+        await new Promise(resolve=>setTimeout(resolve,50)); // Leaves the project lock to whoever is waiting for it.
+      }
+      return {done,skipped};
+    },
+  };
+}

@@ -143,10 +143,20 @@ test('more support means the same words: nothing a reader would act on may diffe
   const number = claim('number'), forecast = claim('forecast'), view = claim('view');
   for (const change of [{ value: 11 }, { period: { from: '2026-07-01', to: '2026-09-29' } }]) assert.equal(saysTheSame(number, { ...number, number: { ...number.number!, ...change } }), false);
   assert.equal(saysTheSame(forecast, { ...forecast, forecast: { ...forecast.forecast!, countsAsTrue: 'x' } }), false);
-  assert.equal(saysTheSame(view, { ...view, view: { ...view.view!, saidBy: 'x' } }), false);
+  for (const change of [{ saidBy: 'x' }, { saidIn: before.supports[0]! }]) assert.equal(saysTheSame(view, { ...view, view: { ...view.view!, ...change } }), false);
+  assert.equal(saysTheSame(before, { ...after, drives: { ...after.drives!, statedIn: null } }), false);
+  assert.deepEqual([[], forecast.angles.map(angle => ({ ...angle, objectId: demo.question.id })), forecast.angles.map(angle => ({ ...angle, versionId: demo.question.id }))].map(angles => saysTheSame(forecast, { ...forecast, angles })), [false, false, true], 'a page may have a newer version');
   const page = (objectId: string) => ({ drives: { ...after.drives!, from: { ...after.drives!.from, pageRef: { ...after.drives!.from.pageRef!, objectId } } } });
   assert.equal(saysTheSame(before, { ...after, ...page(demo.question.id) }), false, 'the same name on another page is another thing');
   assert.equal(saysTheSame(forecast, { ...forecast, forecast: { ...forecast.forecast!, ourOdds: null } }), false);
+});
+
+test('a forecast that someone else, or another model, proposes again is a new one, so nobody judges their own', () => {
+  const first = claim('forecast'), by = first.proposedBy, other = first.reviewedBy!;
+  const same = (item: Claim, proposedBy: Claim['proposedBy']) => saysTheSame(item, { ...item, proposedBy });
+  assert.notEqual(by.principalId, other.principalId);
+  assert.deepEqual([same(first, { ...by }), same(first, { ...by, principalId: other.principalId }), same(first, { ...by, model: other.model }), same(first, { ...by, kind: 'human' })], [true, false, false, false]);
+  for (const kind of ['drives', 'number', 'view', 'explanation'] as const) assert.equal(same(claim(kind), other), true, `${kind}: nobody is ever scored on it`);
 });
 
 test('more support means more: no support is lost, and neither the opposition nor what it leans on moves', () => {
@@ -174,6 +184,7 @@ test('what leans on a claim is judged by its latest version, however often it on
   assert.equal(latestSame(ref('roof'), wrong)!.version, '2', 'version 3 says something else');
   assert.deepEqual(names(wrong), ['answer/1', 'above/1'], 'version 3 overturns version 2, so what leans on version 1 is looked at, and so is what leans on that');
   assert.deepEqual(names([...wrong].reverse()), ['above/1', 'answer/1'], 'in any order');
+  for (const state of ['contested', 'needs_review'] as const) assert.deepEqual(names(wrong.map(item => item === answer ? { ...answer, state } : item)), ['answer/1', 'above/1'], state);
   const longer = [first, make(plain, 'roof', 2, gives('roof', 3, 'more_support')), make(plain, 'roof', 3, gives('roof', 4, 'more_support'))];
   assert.deepEqual(names([...longer, make(plain, 'roof', 4), ...rest]), []);
   assert.deepEqual(names([...longer, make(plain, 'roof', 4, gives('roof', 5, 'has_changed')), make(plain, 'roof', 5), ...rest]), ['answer/1', 'above/1'], 'any number of versions in between');
