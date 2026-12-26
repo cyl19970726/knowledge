@@ -16,4 +16,3 @@ export interface SourcePassagePort {
 }
 
 export * from './source-features.ts';
-export * from './independent-sources.ts';

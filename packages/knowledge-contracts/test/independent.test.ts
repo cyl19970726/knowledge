@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {confidenceOf,type Cite,type Claim,type HeardFrom,type Source} from '@commerce/knowledge-contracts/v2';
-import {createDemo} from '@commerce/knowledge-contracts/v2/demo';
-import {countIndependent} from '../src/independent-sources.ts';
+import {confidenceOf,countIndependent,type Cite,type Claim,type HeardFrom,type Source} from '../src/v2/index.js';
+import {createDemo} from '../src/v2/demo.js';
 
 /** Every source here is synthetic. */
 const demo=createDemo(),base=demo.sources[0]!;
@@ -78,8 +77,35 @@ test('a report counts through what it passes on, step by step',()=>{
   assert.deepEqual(counted([cite(8)],[unread,source(8,'合成转载',[from(9)],{kind:'report'})]),[1,0,0],'nobody has looked at it yet');
 });
 
+test('hearsay is followed from hand to hand to whoever said it first',()=>{
+  const third=source(3,'合成丙',[own('合成丙')]),second=source(2,'合成乙',[from(3)],{kind:'report'}),first=source(1,'合成甲',[from(2)],{kind:'report'});
+  assert.deepEqual(counted([cite(1),cite(2),cite(3)],[first,second,third]),[1,1,1],'by pointer: all three are the third');
+  const named=[source(1,'合成甲',[own('合成乙')],{kind:'report'}),source(2,'合成乙',[own('合成丙')],{kind:'report'})];
+  assert.deepEqual(counted([cite(1),cite(2)],named),[1,1,0],'by name: the first has it from the second, who has it from the third');
+  assert.deepEqual(counted([cite(1),cite(3)],[...named,third]),[1,1,1],'so the third in person adds nothing');
+  assert.deepEqual(counted([cite(1)],[...named,third]),[1,1,0],'and a name alone never makes it first-hand');
+  assert.deepEqual(counted([cite(1)],[named[0]!,second,third]),[1,1,0],'not even when the last hand points at an original');
+  assert.deepEqual(counted([cite(1),cite(4)],[...named,source(4,'合成丁',[own('合成丙')],{kind:'report'})]),[1,1,0],'two roads to one speaker');
+  const hands=Array.from({length:6},(_,at)=>source(at+1,`合成第${at+1}手`,[own(`合成第${at+2}手`)],{kind:'report'}));
+  assert.deepEqual(counted(hands.map((_,at)=>cite(at+1)),hands),[1,1,0],'however many hands');
+  const page=uuid(23,1),aliases=new Map([['合成乙',page],['合成乙有限公司',page]]);
+  assert.deepEqual(counted([cite(1),cite(2)],[source(1,'合成甲',[pageOf(1)],{kind:'report'}),source(2,'合成乙有限公司',[own('合成丙')],{kind:'report'})],aliases),[1,1,0],'under another name too');
+});
+
+test('a name is followed only as far as there is one way to go',()=>{
+  const first=source(1,'合成甲',[own('合成乙')],{kind:'report'});
+  const both=source(2,'合成乙',[own('合成丙'),own('合成乙')],{kind:'report'}),two=source(2,'合成乙',[own('合成丙'),own('合成丁')],{kind:'report'}),unknown=source(2,'合成乙',[null],{kind:'report'});
+  for(const [second,why] of [[both,'has words of its own'],[two,'passes on two others'],[unknown,'nobody knows from whom']] as const){
+    assert.deepEqual(counted([cite(1)],[first,second]),[1,1,0],why);
+    assert.deepEqual(counted([cite(1),cite(3)],[first,second,source(3,'合成丙',[own('合成丙')])]),[2,2,1],`${why}, so it stays the one named`);
+  }
+  for(const pair of [[2,4],[4,2]] as const)assert.deepEqual(counted([cite(1),cite(3)],[first,source(pair[0],'合成乙',[own('合成乙')]),source(pair[1],'合成乙',[own('合成丙')],{kind:'report'}),source(3,'合成丙',[own('合成丙')])]),[2,2,1],'words of its own in any of its sources');
+  assert.deepEqual(counted([cite(1),cite(3)],[first,source(2,'合成乙',[own('合成乙')],{fingerprint:'f'.repeat(64),publishedAt:'2026-05-02'}),source(3,'合成丙',[own('合成丙')],{fingerprint:'f'.repeat(64)})]),[1,1,1],'whoever only copied a text is the one who wrote it');
+});
+
 test('sources that point at each other come to an end',()=>{
   const ring=[source(1,'合成甲',[from(2)],{kind:'report'}),source(2,'合成乙',[from(3)],{kind:'report'}),source(3,'合成丙',[from(1)],{kind:'report'})];
   assert.deepEqual(counted([cite(1),cite(2),cite(3)],ring),[1,0,0]);
   assert.deepEqual(counted([cite(1)],[source(1,'合成甲',[from(1)])]),[1,0,0]);
+  assert.deepEqual(counted([cite(1),cite(2)],[source(1,'合成甲',[own('合成乙')]),source(2,'合成乙',[own('合成甲')])]),[1,0,0],'by name as well');
 });
