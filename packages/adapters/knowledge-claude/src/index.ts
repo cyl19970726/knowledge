@@ -5,6 +5,7 @@ export * from './providers.ts';
 export * from './disclosure.ts';
 export * from './config.ts';
 export * from './local-command.ts';
+export * from './command-versions.ts';
 export * from './model-call.ts';
 export * from './redaction.ts';
 export * from './review-agent.ts';
