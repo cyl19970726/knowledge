@@ -171,10 +171,14 @@ test('more support means more: no support is lost, and neither the opposition no
   assert.deepEqual([against({}), against({ opposes: [] }), against({ opposes: [other] }), against({ ...more, supports: [one!] }), against({ ...more, text: 'x' }), against({ ...more, because: before.because.slice(1) })], [false, false, false, false, false, false], 'and nothing else moved');
   const less = (change: Partial<Claim>, from = before) => saysTheSameWithLess(from, { ...from, ...change }), fewer = { supports: [one!] };
   assert.deepEqual([less(fewer), less({ supports: [two!] })], [true, true], 'the same words with less behind them');
-  assert.deepEqual([less({}), less({ supports: [] }), less({ supports: [other] }), less({ supports: [one!, other] }), less({ supports: [...before.supports, other] })], [false, false, false, false, false], 'something went, something is left, and nothing is new');
+  assert.deepEqual([less({}), less({ supports: [other] }), less({ supports: [one!, other] }), less({ supports: [...before.supports, other] })], [false, false, false, false], 'something went and nothing is new');
+  assert.equal(less({ supports: [] }), true, 'an explanation may be left with the claims it leans on');
+  assert.deepEqual([[], [one!]].map(supports => ok(ClaimSchema, { ...claim('drives'), drives: { ...claim('drives').drives!, statedIn: null }, supports })), [false, true], 'nothing else may');
   assert.deepEqual([less({ ...fewer, opposes: [] }), less({ ...fewer, ...more }), less({ ...fewer, text: 'x' }), less({ ...fewer, because: before.because.slice(1) })], [false, false, false, false], 'and nothing else moved');
   assert.deepEqual([same(fewer), against(fewer)], [false, false]);
-  assert.deepEqual([same({ because: before.because.slice(1) }), same({ because: [...before.because, demo.claims[0]!] }), same({ because: [{ ...before.because[0]!, version: demo.question.id }, ...before.because.slice(1)] })], [false, false, false], 'other claims underneath');
+  assert.deepEqual([same({ because: before.because.slice(1) }), same({ because: [...before.because, demo.claims[0]!] }), same({ because: [{ ...before.because[0]!, id: demo.question.id }, ...before.because.slice(1)] })], [false, false, false], 'other claims underneath');
+  const newer = { because: [{ ...before.because[0]!, version: demo.question.id }, ...before.because.slice(1)] };
+  assert.deepEqual([same(newer), against({ ...more, ...newer }), less({ ...fewer, ...newer })], [true, true, true], 'the same claims, one of them in another version');
 });
 
 test('what leans on a claim is judged by its latest version, however often it only gained support', () => {
