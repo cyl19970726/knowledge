@@ -198,6 +198,23 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 
 原回答因 Wiki 换版而不再能从普通 Ask 入口读取时，已发表或拒绝的原编纂仍可按原键、原用途查看历史 origin；历史 Wiki 必须保持完整且经当时用途审阅，来源当前撤权仍拒绝。新键不能借历史资格跳过当前依据检查。实现入口见 `packages/knowledge-application/src/answer-research.ts`、`packages/knowledge-application/src/ask.ts`、`packages/knowledge-application/src/wiki-compile.ts`、`apps/knowledge-api/src/index.ts` 与 `packages/knowledge-client/src/index.ts`。
 
+### 题的账：放题、领题、看账（合同第二版，开发工作树候选）
+
+每个空间一本账，记着还要查什么。只在配了写入权限的服务上开，三个口都是 `POST`，路径在 `/api/v2/projects/{projectId}/spaces/{spaceId}/knowledge` 下面。格子以 `@commerce/knowledge-contracts/v2` 的 `V2_PORTS` 为准。
+
+| 口 | 做什么 | 权限动作 | 要幂等键 |
+| --- | --- | --- | --- |
+| `/put-question` | 放一道题。只差空格、标点、大小写、全半角的，并成一道 | `questions:write` | 要 |
+| `/take-question` | 领一道题，带一张有期限的租约 | `questions:take` | 要 |
+| `/questions` | 按放进来的先后翻整本账，也能看早先某一刻的样子 | `questions:read` | 不要 |
+
+- **三条道**：先“改错的”，再“人问的”，最后“自己想问的”。替人问（`from` 填 `person` 或 `chat`）的主体，身份得是人，不是人的要另有 `questions:ask-for-person`，没有就退 `QUESTION_ORIGIN_FORBIDDEN`。
+- **同一条道里**：先看影响大不大，一样大再比“没把握 ÷ 花多少”，再一样就先来先查。同一道题接连两圈没带来新东西，影响降一档，降到最低为止。
+- **人又问了一遍**：自己想问的那道挪到“人问的”；改错的留在原处；已经答完、放下的，重新打开。
+- **租约**：过了期题自动放回去，拿旧租约再来退 `QUESTION_LEASE_INVALID`，换一个新的幂等键重新领。
+- **带出来的页**：题挂在某一页上，领的时候带上那页现在的正文，前提是领的人读得到。
+- 账不改 epoch，不让任何页失效。交答案的口还没开。
+
 ### 接入维护任务、周期 Lint 与判断端口
 
 宿主显式启用维护能力和 active writer grant，并授予 `maintenance:write` 才可调用 SDK 的 `collectMaintenance`、`lintWiki`、`cancelMaintenance`；`maintenance:read` 用于 `maintenanceTasks`、`maintenanceTask`、`maintenanceFindings`。收集按来源/知识事件流推进独立游标；Lint 按 `cycleKey`、`shardCount`、`shard`、`methodVersion` 与当前页头 UUID 游标推进。对下一页继续使用相同周期与分片输入，检查 collect 的 `hasMore` 或 pass 的 `complete`；不要把每页当成新 SDK 幂等写请求用同一个 header 键重放。HTTP/SDK 的字段与限额以共享 schema 为准。

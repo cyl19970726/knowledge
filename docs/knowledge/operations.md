@@ -145,6 +145,19 @@ KNOWLEDGE_TEST_CLAUDE_COMMAND="$(command -v claude)" node --import tsx --test pa
 
 `actor` 由部署方在服务端声明，调用方不能在请求里自称是人或 agent；只有 `agent` 主体可以写 `model`。独立审阅规则不变：审阅人必须是提议人以外的主体（`SELF_REVIEW_FORBIDDEN`），这个主体可以是审阅 agent。审阅完成后，审阅票据带 `reviewer: {principalId, kind, model}`，便于把 AI 审阅和人工审阅分开统计。未单独设置 `KNOWLEDGE_SOURCE_READER_IDS` 时，所有已配置主体都是新登记来源的读者，审阅主体因此能读取被引用的原文。
 
+### 谁写判断，谁审判断
+
+`KNOWLEDGE_LIBRARY_WRITER` 和 `KNOWLEDGE_LIBRARY_REVIEWER` 填主体文件里的两个 ID，要设就一起设，还要有写入权。启动时核四样，有一样不对就不启动：
+
+- 是两个主体。这条没有开关。
+- 都登记成 `agent`，都写了 `model`。
+- 不是同一系列的模型。写的人能用的每个分库都列在 `KNOWLEDGE_REVIEW_SAME_MODEL_SPACES` 里，才准相同。
+- 写的人够得着的分库和用途，审的人都够得着。
+
+库的“今天”取服务器的钟。只有用代码调 `createKnowledgeApi` 的人能从外面给一个（`now`），测试和考试用；没有接口、请求头或环境变量能拨它。题的先后、租约和看过去某一天都照这个钟；超时和模型次数照真的钟。
+
+开一个空的分库：把新名字加进 `KNOWLEDGE_API_SPACE_IDS` 和主体的 `spaceIds` 再启动，不用建别的。测试用 `scripts/runtime/knowledge-empty-library.ts`。
+
 ## 运行审阅 agent（开发工作树候选）
 
 审阅 agent 是独立进程，以自己的主体（`actor.kind` 为 `agent`）通过 HTTP 访问知识 API，没有数据库权限。每一轮它取出可审的待审票据（`GET /review-requests`：不含自己提议的、不含已转人工的），逐条读取候选页和候选实际读过的每份原文，在全新的模型上下文里判断，然后二选一：
