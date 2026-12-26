@@ -165,12 +165,13 @@ const wordsAndCells = ({ text, kind, drives, forecast, number, view, times, angl
     drives && [end(drives.from), end(drives.to), drives.direction, drives.weight, drives.statedIn?.map(citeKey)],
     forecast && [forecast.lookAt, forecast.where, forecast.countsAsTrue, forecast.countsAsFalse, forecast.saidBy, forecast.saidOdds, forecast.ourOdds?.value, forecast.ourOdds?.model, proposedBy.principalId, proposedBy.kind, proposedBy.model],
     number && [number.value, number.unit, number.of, number.period?.from, number.period?.to, number.howCounted], view && [view.saidBy, citeKey(view.saidIn)],
-    times.happened?.from, times.happened?.to, times.due, angles.map(item => item.objectId).sort(), scope, because.map(claimKey).sort()]);
+    times.happened?.from, times.happened?.to, times.due, angles.map(item => item.objectId).sort(), scope, because.map(item => item.id).sort()]);
 };
 const holdsAll = (cites: readonly Cite[], of: readonly Cite[]) => { const held = new Set(cites.map(citeKey)); return of.every(item => held.has(citeKey(item))); };
 /**
  * For the gate only. `more_support` spares every claim above it another look, so it is refused unless three things hold: the words and
- * every cell are the same, each passage that supported the old one still does, and neither the opposition nor the claims leaned on moved.
+ * every cell are the same, each passage that supported the old one still does, and neither the opposition nor the claims leaned on moved. A claim
+ * leaned on may stand there in a newer version, also one that says something else: whoever looks again looks at that one. The gate takes no other.
  * What may differ is when it was learned, the newest day of its sources, which version of a page it points at and, except for a forecast, who
  * proposed it. A forecast keeps its proposer and their model: otherwise the first proposer could judge their own words, and the record of who
  * was right would name the wrong one.
@@ -180,9 +181,10 @@ export const saysTheSame = (before: ClaimDraft, after: ClaimDraft): boolean => w
 /** For the gate only. What `more_opposition` needs: as `saysTheSame`, but with all the old opposition and at least one passage more. */
 export const saysTheSameAgainstMore = (before: ClaimDraft, after: ClaimDraft): boolean => wordsAndCells(before) === wordsAndCells(after)
   && holdsAll(after.supports, before.supports) && holdsAll(after.opposes, before.opposes) && !holdsAll(before.opposes, after.opposes);
-/** For the gate only. What `less_support` needs: the same words and cells, at least one passage fewer behind them and at least one left, none new, and the same opposition. */
+/** For the gate only. What `less_support` needs: the same words and cells, at least one passage fewer behind them, none new, and the same opposition.
+ * A claim that needs a passage has one left, or its draft is refused; an explanation or a forecast may be left with the claims it leans on. */
 export const saysTheSameWithLess = (before: ClaimDraft, after: ClaimDraft): boolean => wordsAndCells(before) === wordsAndCells(after)
-  && after.supports.length > 0 && holdsAll(before.supports, after.supports) && !holdsAll(after.supports, before.supports)
+  && holdsAll(before.supports, after.supports) && !holdsAll(after.supports, before.supports)
   && holdsAll(after.opposes, before.opposes) && holdsAll(before.opposes, after.opposes);
 
 export const ConfidenceSchema = z.enum(['low', 'medium', 'high']);
@@ -202,7 +204,7 @@ export const ClaimSchema = z.strictObject({
   id: IdSchema, version: IdSchema, ...claimBody,
   /**
    * Independent originals behind `supports`; for an explanation or a forecast, also behind every claim in `because`, all the way down.
-   * Each passage is followed from hand to hand to whoever said it first: when A has it from B, and B has it from C, both count as C.
+   * Each passage is followed from hand to hand to everyone who may have said it first; two passages are two only if nobody is in both.
    * One text, one source in all its versions, or one speaker counts once; two names of one thing are one. A cited report counts through the
    * originals it cites, never as itself. Whatever cannot be traced for certain adds one at most, all together. `countIndependent` is the one way to count.
    */
