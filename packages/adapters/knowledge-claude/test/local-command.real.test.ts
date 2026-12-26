@@ -1,16 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
 import {createServer,type ServerResponse} from 'node:http';
 import {chmodSync,mkdirSync,mkdtempSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {createLocalClaudePorts} from '../src/index.ts';
+import {CHECKED_COMMAND_VERSIONS,createLocalClaudePorts} from '../src/index.ts';
 
 /**
  * Runs the real command, but against a stand-in server on this machine: no model, no sign-in, no key.
- * Off by default. Run it after every upgrade of the command: KNOWLEDGE_TEST_CLAUDE_COMMAND=<its path>.
+ * Off by default. A new version of the command is not used until this has passed on it and `CHECKED_COMMAND_VERSIONS` names it:
+ * KNOWLEDGE_TEST_CLAUDE_COMMAND=<its path>.
  */
 const command=process.env.KNOWLEDGE_TEST_CLAUDE_COMMAND;
+const version=command?spawnSync(command,['--version'],{encoding:'utf8'}).stdout.trim().split(' ')[0]:'';
 
 const send=(res:ServerResponse,model:string,block:object,delta:object,stop:string)=>{
   res.writeHead(200,{'content-type':'text/event-stream'});
@@ -41,7 +44,7 @@ async function withCommand(answer:number|string|null,work:(ports:ReturnType<type
   const wrapper=join(home,'claude');
   writeFileSync(wrapper,`#!/bin/sh\nexec env HOME='${home}' CLAUDE_CONFIG_DIR='${home}/settings' ANTHROPIC_BASE_URL='http://127.0.0.1:${address.port}' CLAUDE_CODE_OAUTH_TOKEN=synthetic-not-a-token '${command}' "$@"\n`);
   chmodSync(wrapper,0o755);
-  try{await work(createLocalClaudePorts({config:{command:wrapper,ledgerFile:join(home,'calls.jsonl'),callsPerRound:40,callsPerDay:200,secondsPerCall:60,
+  try{await work(createLocalClaudePorts({checkedVersions:[version],config:{command:wrapper,ledgerFile:join(home,'calls.jsonl'),callsPerRound:40,callsPerDay:200,secondsPerCall:60,
     models:{ask:'haiku',source_plan:'haiku',wiki_compile:'haiku',relation_judgment:'haiku',review_agent:'sonnet'}}}),home,sent);}
   finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));rmSync(home,{recursive:true,force:true});}
 }
@@ -63,9 +66,10 @@ test('material reaches the model as written; no local file it names and no accou
   }
 }));
 
-test('the ways the real command fails are told apart',{skip:!command},async()=>{
+test('the ways the real command fails are told apart',{skip:!command},async t=>{
   for(const [status,code] of [[401,'MODEL_LOGIN_REQUIRED'],[429,'MODEL_RATE_LIMITED'],[529,'MODEL_UNAVAILABLE'],[400,'MODEL_COMMAND_FAILED'],['closed','MODEL_UNAVAILABLE']] as const)
     await withCommand(status,async ports=>{await assert.rejects(ports.forRole('ask').call(ask('x')),(error:Error&{code?:string})=>{assert.equal(error.code,code);return true;});});
   for(const [reason,outcome] of [['refusal','refused'],['max_tokens','truncated']] as const)
     await withCommand(reason,async ports=>assert.equal((await ports.forRole('ask').call(ask('x'))).outcome,outcome));
+  t.diagnostic(CHECKED_COMMAND_VERSIONS.includes(version)?`${version} is in CHECKED_COMMAND_VERSIONS`:`If both tests passed, add '${version}' to CHECKED_COMMAND_VERSIONS`);
 });
