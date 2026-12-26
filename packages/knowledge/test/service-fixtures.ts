@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { AnalysisAdoptionRecord, AnalysisContextSnapshot, AnalysisReadPort, AnalysisResult, Citation, EvidenceAnchor, ObjectRef, VersionRef } from '../../contracts/src/index.ts';
-import type { CreativeKnowledgeTask, KnowledgeRevision, KnowledgeScope, RegisteredSource, SourceReadPort } from '../src/types.ts';
+import type { KnowledgeRevision, KnowledgeScope, RegisteredSource, SourceReadPort } from '../src/types.ts';
 import type { ProposeChange } from '../src/schemas.ts';
 import type { ScopedUseDecision, ScopedUseDecisionStore } from '../src/admission.ts';
 
@@ -13,9 +13,6 @@ export const sourceCitation = (sourceRef:VersionRef):Citation => ({kind:'source'
 export const scope = (productVersionRef:VersionRef, overrides:Partial<KnowledgeScope['applicability']>={}):KnowledgeScope => ({
   applicability:{productVersionRefs:[productVersionRef],markets:['US'],languages:['en'],audiences:['adults'],goals:['awareness'],requiredProduction:['phone'],transferRationale:null,...overrides},
   limitations:[],unknowns:[],goalTags:['video_business_actions'],reviewDueAt:null,
-});
-export const task = (productVersionRef:VersionRef, overrides:Partial<CreativeKnowledgeTask>={}):CreativeKnowledgeTask => ({
-  productVersionRef,purpose:'creative_reference',goal:'awareness',audience:'adults',market:'US',language:'en',production:['phone'],query:'hook',tokenBudget:50_000,maxItems:10,...overrides,
 });
 
 export class SyntheticAnalysis implements AnalysisReadPort {

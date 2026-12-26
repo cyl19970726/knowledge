@@ -7,12 +7,6 @@ export const VIDEO_TOPIC_SYNTHESIS_METHOD = 'knowledge.cognition.v1' as const;
 /** Narrow, issue-bound review; the v1 job command remains the durable execution envelope. */
 export const VIDEO_TOPIC_SYNTHESIS_METHOD_REVIEWED = 'knowledge.cognition.v2' as const;
 export type VideoTopicSynthesisMethodVersion=typeof VIDEO_TOPIC_SYNTHESIS_METHOD|typeof VIDEO_TOPIC_SYNTHESIS_METHOD_REVIEWED;
-export interface VideoTopicSynthesisEvaluationAuthorization {
-  rootRunId:string;
-  authorizationRef:string;
-  methodVersion:typeof VIDEO_TOPIC_SYNTHESIS_METHOD_REVIEWED;
-}
-export const VIDEO_TOPIC_SYNTHESIS_PURPOSE = 'exploration_reading' as const;
 export type VideoTopicSynthesisChangeKind = 'initial' | 'recognition_changed' | 'basis_added' | 'format_only';
 export interface VideoTopicSynthesisBasisPointer {
   caseRef: VersionRef;
@@ -41,10 +35,3 @@ export const VideoTopicSynthesisMetadataValidator = z.strictObject({
     basis:z.array(z.strictObject({caseRef:VersionRefSchema,fieldPath:z.string().startsWith('/'),
       recordPointer:z.string()})).min(1).max(30)})).min(1).max(12),
 });
-export interface VideoTopicSynthesisCommand {
-  commandVersion: typeof VIDEO_TOPIC_SYNTHESIS_METHOD;
-  projectId: string;
-  buildId: string;
-  manifestHash: string;
-}
-export type VideoTopicSynthesisOutcome = 'changed' | 'maintained' | 'restricted' | 'failed' | 'unknown';
