@@ -96,6 +96,11 @@ Worker 的维护模式须显式开启，并提供确定的项目、空间、用�
 | `KNOWLEDGE_CLAUDE_LOCAL_COMMAND` | 命令的位置，默认 `claude`。 |
 | `KNOWLEDGE_CLAUDE_ROLES` | 同上表，但不含 `model_call`：通用模型调用只走 API。 |
 
+**从写简称的旧版升上来：**
+
+- 两处的模型名都要改成全名：API 的 `KNOWLEDGE_CLAUDE_LOCAL_MODELS`，和审阅进程的 `KNOWLEDGE_REVIEW_AGENT_CLAUDE_LOCAL_MODELS`。
+- 先让没做完的活做完，再升。模型名算在幂等键里，名字一换，拿旧键重试会报冲突，或者重做一遍。
+
 外发规则和遮名字的规则与 API 接法相同。审阅 agent 的同名设置加前缀 `KNOWLEDGE_REVIEW_AGENT_CLAUDE_LOCAL_`，这时不用填 `KNOWLEDGE_REVIEW_AGENT_SPEND_FILE`。
 
 命令在一个空的临时文件夹里跑，用完就删；进程被杀时，命令和它起的东西跟着停；没来得及删的文件夹，下次启动时清掉。资料只从标准输入进；系统提示词放在私有文件里，不写在命令行上。不给它任何工具，不读任何设置，也不把 `ANTHROPIC_API_KEY` 传给它。
