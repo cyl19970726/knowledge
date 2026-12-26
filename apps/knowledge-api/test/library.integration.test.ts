@@ -57,7 +57,7 @@ dbTest('an empty library opens on the day it is told, and only whoever started i
     const all=(extra={})=>({purpose:'exam',limit:50,...extra}),states=async(extra={})=>(await send('writer','questions',all(extra))).body.data.questions.map((item:any)=>item.state);
     const empty=await send('person','questions',all());
     assert.deepEqual([empty.status,empty.body.data.questions,empty.body.observedAt],[200,[],'2026-05-20T08:00:00.000Z']);
-    const made=(await send('person','putQuestion',{text:'合成：轻土够吗',parent:null,about:[],from:'person',why:'synthetic'})).body;
+    const made=(await send('person','putQuestion',{text:'合成：轻土够吗',parent:null,about:[],from:'person',why:'synthetic',wrongClaim:null})).body;
     assert.deepEqual([made.data.question.createdAt,made.data.question.proposedBy],['2026-05-20T08:00:00.000Z',{principalId:'library-person',kind:'human',model:null}]);
     assert.equal((await send('writer','takeQuestion',{taker:'synthetic',can:['find_sources'],leaseSeconds:3600})).body.data.assignment.lease.expiresAt,'2026-05-20T09:00:00.000Z');
     assert.deepEqual(await states(),['taken']);

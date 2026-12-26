@@ -50,7 +50,7 @@ dbTest('v2 routes: nothing without a grant, contract shapes, idempotent writes, 
         const response=await fetch(`${options.at??base}/api/v2/projects/${seed.projectId}/spaces/${options.space??seed.spaceId}/knowledge${V2_PORTS[name].path}`,{method:'POST',
           headers:{authorization:`Bearer ${tokens[who]}`,'content-type':'application/json',...options.key===undefined?{}:{'idempotency-key':options.key}},body:JSON.stringify(body)});
         return {status:response.status,body:response.headers.get('content-type')?.includes('json')?await response.json() as any:null};};
-      const draft=(text:string,from='unknown')=>({text,parent:null,about:[],from,why:'synthetic'}),list={purpose:'exploration_reading',limit:50},key=()=>randomUUID();
+      const draft=(text:string,from='unknown')=>({text,parent:null,about:[],from,why:'synthetic',wrongClaim:null}),list={purpose:'exploration_reading',limit:50},key=()=>randomUUID();
 
       for(const [name,body] of [['putQuestion',draft('无权的题')],['takeQuestion',want()],['questions',list]] as const){
         const refused=await send('nobody',name,body,{key:key()});assert.deepEqual([refused.status,refused.body.code],[403,'CAPABILITY_FORBIDDEN'],name);}
@@ -191,7 +191,7 @@ dbTest('a lease holds until it runs out, moves only with its own id, and an ende
     await assert.rejects(internal.park(context,question.id,hold),code('QUESTION_LEASE_INVALID'));
 
     assert.deepEqual([(await internal.put(context,seedOf('合成 租约'))).question.state,await take()],['answered',null],'the library asking again does not reopen it');
-    const reopened=await questions.putQuestion({...context,principal:{...context.principal,actor:{kind:'human',model:null}}},{...seedOf('合成 租约'),from:'person'},randomUUID());
+    const reopened=await questions.putQuestion({...context,principal:{...context.principal,actor:{kind:'human',model:null}}},{...seedOf('合成 租约'),from:'person',wrongClaim:null},randomUUID());
     assert.deepEqual(reopened,{merged:true,question:{...question,from:'person',lane:'person'}});
     const fifth=(await take())!;assert.equal((await internal.park(context,question.id,fifth.lease.id)).state,'parked');
     assert.equal(await take(),null);

@@ -67,6 +67,16 @@ test('a question only moves along the table',()=>{
   }
   assert.deepEqual(moved.sort(),['waiting>taken','taken>waiting','taken>taken','taken>digesting','taken>parked','digesting>waiting','digesting>answered','digesting>parked','answered>waiting','parked>waiting'].sort());
 });
+test('a claim that a person calls wrong goes first, and is not the same question as another claim called wrong',()=>{
+  const wrongClaim={id:randomUUID(),version:randomUUID()},seed={text:'合成：这句不对',parent:null,about:[],from:'person' as const,why:'synthetic'};
+  const made={id:randomUUID(),createdAt:'2026-11-20T00:00:00.000Z',proposedBy:{principalId:'synthetic',kind:'human' as const,model:null}};
+  const said=QuestionSchema.parse(newQuestion({...seed,wrongClaim},made));assert.deepEqual([said.lane,said.from,said.wrongClaim],['fix','person',wrongClaim]);
+  assert.deepEqual([newQuestion(seed,made).lane,newQuestion(seed,made).wrongClaim],['person',null]);
+  const scope=(claim:typeof wrongClaim|null)=>JSON.stringify(questionScope({...seed,wrongClaim:claim}));
+  assert.equal(scope(wrongClaim),scope({...wrongClaim}));assert.notEqual(scope(wrongClaim),scope({...wrongClaim,id:randomUUID()}));assert.notEqual(scope(wrongClaim),scope({...wrongClaim,version:randomUUID()}));
+  assert.equal(scope(null),JSON.stringify(questionScope(seed)),'the keys of all other questions stay what they were');
+  assert.deepEqual(askAgain({...said,state:'answered'},'person'),said);
+});
 test('a person asking again takes the question over and reopens it; the library only wondering again changes nothing',()=>{
   const own=make('unknown'),answered:Question={...own,state:'answered'},parked:Question={...make('person'),state:'parked'};
   assert.deepEqual(askAgain(own,'chat'),{...own,from:'chat',lane:'person'});

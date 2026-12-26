@@ -32,7 +32,7 @@ export const QUESTION_MOVES:Readonly<Record<State,readonly State[]>>={
 const KNOWN_CHARS=2000,MISSING_CHARS=1000;
 
 /** What the library may put on the ledger itself; the public port only takes the origins of `QuestionDraft`. */
-export type QuestionSeed=Omit<QuestionDraft,'from'>&{from:Origin}&Partial<Pick<Question,'pageRef'|'impact'|'uncertainty'|'costEstimate'>>;
+export type QuestionSeed=Omit<QuestionDraft,'from'|'wrongClaim'>&{from:Origin}&Partial<Pick<Question,'wrongClaim'|'pageRef'|'impact'|'uncertainty'|'costEstimate'>>;
 export interface QuestionPort {
   /** A null key is for callers inside the service: asking the same question twice merges anyway. */
   put(context:CapabilityContext,seed:QuestionSeed,key:string|null):Promise<Result<'putQuestion'>>;
@@ -48,7 +48,8 @@ export function moveQuestion(question:Question,to:State,lease:Question['lease']=
   return {...question,state:to,lease};
 }
 export function newQuestion(seed:QuestionSeed,made:Pick<Question,'id'|'createdAt'|'proposedBy'>):Question{
-  return {id:made.id,text:seed.text,parent:seed.parent,pageRef:seed.pageRef??null,about:seed.about,from:seed.from,lane:LANE_OF_ORIGIN[seed.from],
+  return {id:made.id,text:seed.text,parent:seed.parent,pageRef:seed.pageRef??null,about:seed.about,wrongClaim:seed.wrongClaim??null,from:seed.from,
+    lane:seed.wrongClaim?'fix':LANE_OF_ORIGIN[seed.from],
     impact:seed.impact??DEFAULT_IMPACT,uncertainty:seed.uncertainty??DEFAULT_UNCERTAINTY,costEstimate:seed.costEstimate??DEFAULT_COST_ESTIMATE,
     state:'waiting',why:seed.why,proposedBy:made.proposedBy,reviewedBy:null,lease:null,createdAt:made.createdAt};
 }
@@ -95,12 +96,12 @@ export function questionKey(text:string):string{
     return spaced(before)&&spaced(after)?' ':'';
   }).join('')||plain;
 }
-/** What a question hangs on. When starts work, asked about one plant and asked about another, are two questions. */
-export function questionScope(seed:Pick<QuestionSeed,'parent'|'about'|'pageRef'>):{parent:string|null;about:string[]}{
+/** What a question hangs on. When starts work, asked about one plant and asked about another, are two questions; so is "this is wrong" said of two claims. */
+export function questionScope(seed:Pick<QuestionSeed,'parent'|'about'|'pageRef'|'wrongClaim'>):{parent:string|null;about:string[];wrongClaim?:string}{
   const thing=({name,pageRef}:Endpoint)=>pageRef?`page:${pageRef.objectId}`:`name:${questionKey(name)}`;
   // Without a thing it is about, the page it was raised on is the only thing that tells it from the same words elsewhere.
   const about=seed.about.length?seed.about.map(thing):seed.pageRef?[`page:${seed.pageRef.objectId}`]:[];
-  return {parent:seed.parent,about:[...new Set(about)].sort()};
+  return {parent:seed.parent,about:[...new Set(about)].sort(),...seed.wrongClaim?{wrongClaim:`${seed.wrongClaim.id}/${seed.wrongClaim.version}`}:{}};
 }
 
 const excerpt=(text:string,max:number)=>text.slice(0,max).replace(/[\ud800-\udbff]$/,'').trim();
