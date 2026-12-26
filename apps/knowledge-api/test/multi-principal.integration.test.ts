@@ -35,7 +35,7 @@ dbTest('one API serves several principals: own tokens, own purposes, independent
   await admin.query(`CREATE SCHEMA "${schema}"`);const pool=new pg.Pool({connectionString:url!,max:10,options:`-c search_path=${schema}`});let server:Server|undefined;
   try{
     const seed=await seedKnowledgeSyntheticFixture(pool,`synthetic-${randomUUID()}`),purpose='exploration_reading',scope={projectId:seed.projectId,spaceId:seed.spaceId};
-    const compiler:WikiCompiler={id:'synthetic-compiler',model:'synthetic-no-model',methodVersion:'k5-fixture-v1',execution:'local_deterministic',async compile(input){
+    const compiler:WikiCompiler={id:'synthetic-compiler',model:'claude-haiku-5-5',methodVersion:'k5-fixture-v1',execution:'local_deterministic',async compile(input){
       const sources=input.evidence.filter(item=>item.kind==='source_content');
       return {proposal:{outcome:'proposed',drafts:[{targetEvidenceId:null,profile:input.profiles.find(item=>item.id==='synthesis')??input.profiles[0],identityKey:`claim:k5-${randomUUID()}`,
         title:'合成断言页',summary:'合成摘要，仅用于多主体审阅接线测试。',conditions:['claim_status:attributed'],counterexamples:[],unknowns:[],nextQuestions:[],
