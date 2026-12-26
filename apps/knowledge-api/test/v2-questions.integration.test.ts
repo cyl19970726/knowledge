@@ -220,9 +220,10 @@ dbTest('a question that is being digested when its worker dies comes back by its
 });
 
 dbTest('merging needs the same words about the same thing, keeps every reason, and lets a mistake reopen an answer',{timeout:90_000},async()=>{
-  await withLibrary(async({pool,context,questions:{internal}})=>{
+  await withLibrary(async({pool,clock,context,questions:{internal}})=>{
     const about=(name:string)=>({about:[{name,pageRef:null}]}),text='合成：哪天开工';
-    const first=await internal.put(context,seedOf(text,{...about('甲厂'),why:'合成理由一'})),other=await internal.put(context,seedOf(text,{...about('乙厂'),why:'合成理由一'}));
+    const first=await internal.put(context,seedOf(text,{...about('甲厂'),why:'合成理由一'}));clock.at+=1;
+    const other=await internal.put(context,seedOf(text,{...about('乙厂'),why:'合成理由一'}));
     assert.deepEqual([first.merged,other.merged,(await internal.put(context,seedOf(text,{...about('甲厂'),parent:other.question.id}))).merged],[false,false,false]);
     const reasons=async()=>(await pool.query<{asked_again:{from:string;why:string}|null}>('SELECT asked_again FROM ccl_knowledge_question_changes WHERE question_id=$1 ORDER BY seq',[first.question.id])).rows.flatMap(row=>row.asked_again?[`${row.asked_again.from} ${row.asked_again.why}`]:[]);
     for(const why of ['合成理由一','合成理由二','合成理由二'])assert.deepEqual(await internal.put(context,seedOf(text,{...about('甲厂'),why})),{question:first.question,merged:true});
