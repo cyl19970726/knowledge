@@ -1,6 +1,7 @@
-import type { Cite, HeardFrom, Source } from './schema.js';
+import type { Cite, HeardFrom, Passage, Source } from './schema.js';
 
-type CountedSource = Pick<Source, 'record' | 'features' | 'passages'>;
+/** Counting needs no `leanedOnBy`, so a caller without the claims at hand can count too. */
+export type CountedSource = Pick<Source, 'record' | 'features'> & { passages: readonly Passage[] };
 type Told = { source: CountedSource; from: HeardFrom };
 /** Where a passage leads. `key` tells one speaker from another; it is empty when the passage leads nowhere. */
 interface Origin { key: string; traced: boolean; firstHand: boolean }
