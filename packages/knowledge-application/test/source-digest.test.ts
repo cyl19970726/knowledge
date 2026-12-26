@@ -96,6 +96,15 @@ test('what speaks against a claim is found in both, and the old one is written a
   const shut=library({proposal:{claims:[fact()]}},{sources:[other],claims:[old],closed:[other]});await shut.run();
   assert.deepEqual([shut.asked.propose.desk.claims(),shut.asked.propose.desk.sources().length,shut.asked.review[0].claims[0].found],[[],1,['S1 p1']],'a source that may not be shared stays out, and so do the claims on it');
 });
+test('the writer is told the claims that rest nearby and what leans on them, and the reviewer sees what all of it rests on',async()=>{
+  const other=source(2,['海关说新吊机要等一年就到。','别的话。','不相干。'],'海关'),far=source(3,['毫不沾边'],'远处'),by={principalId:'writer',kind:'agent' as const,model:'claude-haiku-5-5'},times={happened:null,published:null,learned:'2026-05-20T08:00:00.000Z',due:null};
+  const on=(item:Source,passage:string,index:number,over:Partial<Claim>={})=>stored({text:`旧 ${index}`,kind:'fact',times,supports:[{sourceRef:item.record.ref,passage}],opposes:[],because:[],angles:[],scope:null,replaces:null,proposedBy:by},index,over);
+  const near=on(other,'p1',31),upper=on(other,'p3',32,{kind:'explanation',supports:[],because:[{id:near.id,version:near.version}]}),shaky=on(other,'p1',33,{state:'needs_review'}),away=on(far,'p1',34);
+  const {run,asked}=library({proposal:{claims:[explained({id:'n2',text:'另有说法',because:['C1']})]}},{sources:[other,far],claims:[away,near,upper,shaky]});await run();
+  assert.deepEqual(asked.propose.desk.claims().map((item:any)=>item.claim.text),['旧 31','旧 32'],'nothing new may lean on a claim that has to be looked at again');
+  assert.ok(asked.review[0].show.includes('S2 p1'),'the passage under the claim it leans on');assert.deepEqual(asked.review[0].claims[0].because,['C1']);
+  const looked=library({proposal:{claims:[fact({text:'毫不沾边'})]}},{sources:[far]});await looked.run();assert.deepEqual([looked.asked.review[0].claims[0].found,looked.asked.review[0].show.includes('S2 p1')],[['S2 p1'],true]);
+});
 test('the same claim from one more source is a new version of it; without anything new it is nothing',async()=>{
   const other=source(2,['海关也说新吊机要等两年。'],'海关'),words={text:'新吊机要等两年',kind:'fact' as const,times:{happened:null,published:'2026-05-02',learned:'2026-05-20T08:00:00.000Z',due:null},opposes:[],because:[],angles:[],scope:null,replaces:null,proposedBy:{principalId:'writer',kind:'agent' as const,model:'claude-haiku-5-5'}};
   const old=stored({...words,supports:[{sourceRef:other.record.ref,passage:'p1'}]},31),same=fact({old:{claim:'C1',how:'same'}});

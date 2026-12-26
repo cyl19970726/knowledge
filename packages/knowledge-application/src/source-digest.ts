@@ -187,8 +187,9 @@ export function createSourceDigest(options:SourceDigestOptions){
       notes.push({kind:'compared',text:'两个数是不是一种数法',detail:{claim:item.proposed.id,with:{id:old.id,version:old.version},...compared}});
       if(compared.same==='no'){item.clash.delete(label);const theirs=new Set(old.supports.map(key));item.draft={...item.draft,opposes:item.draft.opposes.filter(cite=>!theirs.has(key(cite)))};}
     }
+    // `check` puts bases first, and whatever leans on mended words was checked after them, so this is an order in which they can be stored.
     const submissions:NamedSubmission[]=[],out=new Set<string>();
-    for(const [id,{proposed,draft,searchedAgainst}] of [...passed].sort(([a],[b])=>order(a)-order(b))){
+    for(const [id,{proposed,draft,searchedAgainst}] of passed){
       if(proposed.because.some(label=>label.startsWith('n')&&!out.has(label))){notes.push({kind:'dropped',text:'它靠的那条没有过，它也不能进',detail:{claim:proposed}});continue;}
       out.add(id);submissions.push({id,made:refs.get(id)!,draft,searchedAgainst,reviewedBy:reviewer});
     }
@@ -201,11 +202,5 @@ export function createSourceDigest(options:SourceDigestOptions){
       if(draft)submissions.push({id:label,made:{id:old.id,version:randomUUID()},draft,searchedAgainst:old.searchedAgainst,reviewedBy:reviewer});
     }
     return {submissions,notes,unknowns:proposal.unknowns};
-
-    /** In the order in which they can be stored: a claim after everything it leans on. */
-    function order(id:string):number{
-      const depth=(at:string,seen:readonly string[]):number=>seen.includes(at)?0:1+Math.max(0,...(passed.get(at)?.proposed.because??[]).filter(label=>passed.has(label)).map(label=>depth(label,[...seen,at])));
-      return depth(id,[]);
-    }
   };
 }

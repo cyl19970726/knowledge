@@ -98,4 +98,6 @@ test('a claim the library has is told apart: the same with more behind it, the o
   const against=opposed(old,other.supports,{learned,proposedBy})!;
   assert.equal(saysTheSameAgainstMore(old,against),true);assert.equal(against.replaces!.why,'more_opposition');
   assert.equal(opposed({...old,opposes:other.supports},other.supports,{learned,proposedBy}),null);assert.equal(opposed(old,[],{learned,proposedBy}),null);
+  const theirs={...actor,principalId:'another'},guess={...old,kind:'forecast' as const,proposedBy:theirs};
+  assert.deepEqual([opposed(guess,other.supports,{learned,proposedBy})!.proposedBy,opposed({...old,proposedBy:theirs},other.supports,{learned,proposedBy})!.proposedBy],[theirs,actor],'a forecast stays with whoever made it');
 });

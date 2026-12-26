@@ -251,6 +251,18 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 - **太久没人看**：过了 `reviewAfterDays`，也变成 `needs_review`。
 - **读不到的**：判断引的原件里有一份读的人看不到，这条判断和靠着它的都不出现。
 
+#### 一段原件怎么变成判断（还没有接上口）
+
+写的和审的是两个型号。一次给一截原件，最多 8 次调用：填每段听谁说的、提判断、审、按毛病改一次再审，两个数打架时再比一次数法。
+
+- **程序先过一遍**：段号在不在、箭头写没写哪一段说的、解释靠着哪几条。过不了的不送审。
+- **审的人说的话要有出处**：每条要命的毛病、每支判“原文明说”的箭头，都要抄一截原文，写明哪一段。程序去那一段里找，只放过空格和全半角。找不到，那条不算数，写的人看不到，只记下来。
+- **不算数不等于过**：剩下的撑不起这个结论，就重审一次；再这样，停下等人看。
+- **“原文里没有”没话可抄**：引文空着，写明看了哪几段；一段都没看的，也不算数。
+- **漏掉的反话**：审的人指出来、原话对得上的，直接挂到这条判断上；旧判断和它说反了，旧的那条也挂上。只用它指的是哪一段，它的话不进库。
+- **改过的当新写的**，连靠着它的那几条一起再审。改一次还不行，就不要了。
+- **名字原文里要有**：“听谁说的”填了原文里找不到的名字，当作追不到头。改名要两个名字都在那一段里。
+
 ### 接入维护任务、周期 Lint 与判断端口
 
 宿主显式启用维护能力和 active writer grant，并授予 `maintenance:write` 才可调用 SDK 的 `collectMaintenance`、`lintWiki`、`cancelMaintenance`；`maintenance:read` 用于 `maintenanceTasks`、`maintenanceTask`、`maintenanceFindings`。收集按来源/知识事件流推进独立游标；Lint 按 `cycleKey`、`shardCount`、`shard`、`methodVersion` 与当前页头 UUID 游标推进。对下一页继续使用相同周期与分片输入，检查 collect 的 `hasMore` 或 pass 的 `complete`；不要把每页当成新 SDK 幂等写请求用同一个 header 键重放。HTTP/SDK 的字段与限额以共享 schema 为准。

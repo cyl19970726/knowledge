@@ -115,7 +115,7 @@ export function judgeVerdict(claim:Pick<ProposedClaim,'id'|'drives'|'supports'>,
     if(why)result.void.push({part:'arrow',what:'stated',at:quoted?.at??null,quote:quoted?.quote??'',why});else arrowHolds=true;
   }else if(arrow&&verdict.arrow!=='not_an_arrow'){
     // Nothing can be quoted for words that are not there, so the reviewer has to have read every passage that was said to state it.
-    if(looked.length&&(stated.length?stated:claim.supports).every(at=>looked.includes(at)))result.problems.push(verdict.arrow==='stitched'
+    if((stated.length?stated:claim.supports).every(at=>looked.includes(at)))result.problems.push(verdict.arrow==='stitched'
       ?{what:'箭头是拼的：两头原文都有，中间没有一段说谁推着谁、谁拦着谁',changeTo:'写成 moves_together，或者只写原文说了的那一头',at:null,quote:null}
       :{what:'箭头有一头，原文里没有',changeTo:'写成 number、fact 或 view',at:null,quote:null});
     else result.void.push({part:'arrow',what:verdict.arrow,at:null,quote:'',why:'looked_nowhere'});
