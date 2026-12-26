@@ -12,19 +12,22 @@ import {capabilityTransaction,installCapabilityWriterGuards} from './transaction
 export async function migrateSourceFeatures(pool:Pool):Promise<void>{await pool.query(`
  CREATE TABLE IF NOT EXISTS ccl_knowledge_source_features(project_id text NOT NULL,space_id text NOT NULL,object_id text NOT NULL,version_id text NOT NULL,
  features jsonb NOT NULL,proposed_by jsonb NOT NULL,PRIMARY KEY(project_id,space_id,object_id,version_id));
+ ALTER TABLE ccl_knowledge_source_features ADD COLUMN IF NOT EXISTS title text;
  CREATE TABLE IF NOT EXISTS ccl_knowledge_source_heard_from(project_id text NOT NULL,space_id text NOT NULL,object_id text NOT NULL,version_id text NOT NULL,
  passage integer NOT NULL,heard_from jsonb,model text,proposed_by text NOT NULL,PRIMARY KEY(project_id,space_id,object_id,version_id,passage));`);
  await installCapabilityWriterGuards(pool,['ccl_knowledge_source_features','ccl_knowledge_source_heard_from']);}
 
 const versionOf=(key:VersionKey)=>[key.projectId,key.spaceId,key.objectId,key.versionId];
-/** Caller holds the project writer transaction. Touches neither the epoch nor any invalidity. `proposedBy` maps a cell to a principal. */
-export async function storeSourceFeatures(client:PoolClient,key:VersionKey,features:SourceFeatures,proposedBy:Record<string,string>={}):Promise<void>{
-  await client.query(`INSERT INTO ccl_knowledge_source_features(project_id,space_id,object_id,version_id,features,proposed_by) VALUES($1,$2,$3,$4,$5,$6)
-    ON CONFLICT(project_id,space_id,object_id,version_id) DO UPDATE SET features=EXCLUDED.features,proposed_by=ccl_knowledge_source_features.proposed_by||EXCLUDED.proposed_by`,
-    [...versionOf(key),features,proposedBy]);
+/** Caller holds the project writer transaction. Touches neither the epoch nor any invalidity. `proposedBy` maps a cell to a principal; no title leaves the old one. */
+export async function storeSourceFeatures(client:PoolClient,key:VersionKey,features:SourceFeatures,proposedBy:Record<string,string>={},title:string|null=null):Promise<void>{
+  await client.query(`INSERT INTO ccl_knowledge_source_features(project_id,space_id,object_id,version_id,features,proposed_by,title) VALUES($1,$2,$3,$4,$5,$6,$7)
+    ON CONFLICT(project_id,space_id,object_id,version_id) DO UPDATE SET features=EXCLUDED.features,proposed_by=ccl_knowledge_source_features.proposed_by||EXCLUDED.proposed_by,
+      title=COALESCE(EXCLUDED.title,ccl_knowledge_source_features.title)`,
+    [...versionOf(key),features,proposedBy,title]);
 }
-const storedFeatures=async(db:Pick<PoolClient,'query'>,key:VersionKey)=>(await db.query<{features:SourceFeatures}>(`SELECT features FROM ccl_knowledge_source_features
-  WHERE project_id=$1 AND space_id=$2 AND object_id=$3 AND version_id=$4`,versionOf(key))).rows[0]?.features;
+export const storedFeatures=async(db:Pick<PoolClient,'query'>,key:VersionKey)=>(await db.query<{features:SourceFeatures;proposedBy:Record<string,string>;title:string|null}>(
+  `SELECT features,proposed_by AS "proposedBy",title FROM ccl_knowledge_source_features
+  WHERE project_id=$1 AND space_id=$2 AND object_id=$3 AND version_id=$4`,versionOf(key))).rows[0];
 
 function assertScope(ref:KnowledgeRef,{features,heardFrom}:FeatureProposal):void{
   const named=[...(features.mentions??[]).map(item=>item.pageRef),
@@ -41,7 +44,7 @@ export function createPgSourceFeatures(pool:Pool,options:{sources:SourceOwnerPor
       throw new KnowledgeError('FEATURE_MODEL_REQUIRED','Only a person may settle a feature without naming a model',403);
     return capabilityTransaction(pool,context,'sources:features',key,{ref,proposal:input},options.writerGrant,async client=>{
       const source=await readableSource(client,context,ref);
-      const {features,kept}=applyFeatures(await storedFeatures(client,ref)??programFeatures(source.payload,source.text),input.features,model);
+      const {features,kept}=applyFeatures((await storedFeatures(client,ref))?.features??programFeatures(source.payload,source.text),input.features,model===null?null:{model});
       const changed=Object.keys(input.features).filter(name=>!kept.includes(name));
       await storeSourceFeatures(client,ref,features,Object.fromEntries(changed.map(name=>[name,context.principal.id])));
       if(!input.heardFrom.length)return {features,kept};
@@ -64,10 +67,10 @@ export function createPgSourceFeatures(pool:Pool,options:{sources:SourceOwnerPor
     // The words come last: their read checks the rights, and without them nothing collected above leaves this function.
     const record=await options.sources.readRecord(context.scope,ref,context),passages=record&&await options.passages.passages(context,ref);
     if(!record||!passages)return null;
-    let features=saved;
+    let features=saved?.features;
     if(!features){const source=await readableSource(pool,context,ref);features=programFeatures(source.payload,source.text);}
     const from=new Map(heard.map(row=>[`p${row.passage}`,row.heard_from]));
-    return SourceSchema.parse({record,title:sourceTitle(passages[0]?.text??''),features,
+    return SourceSchema.parse({record,title:saved?.title??sourceTitle(passages[0]?.text??''),features,
       passages:passages.filter(item=>!only||only.includes(item.id)).map(({id,text})=>({id,text,heardFrom:from.get(id)??null}))});
   },
 };}

@@ -13,15 +13,17 @@ export interface SourceRegistryPort extends SourceOwnerPort {
   revoke(context:CapabilityContext,ref:KnowledgeRef,expectedGeneration:number,key:string):Promise<SourceRecord>;
   proof(context:ReadContext,ref:KnowledgeRef):Promise<SourceAccessProof>;
 }
+/** What every incoming source is checked for, whichever port it comes in by. */
+export function authorizeSourceWrite(context:CapabilityContext,input:unknown):SourceUpsert{
+  authorizeCapability(context,'sources:write');const parsed=SourceUpsertSchema.parse(input);
+  if(!context.authorization.adapterIds.includes(parsed.externalIdentity.adapterId)||!context.authorization.rightsPolicyIds.includes(parsed.rightsPolicyRef))
+    throw new KnowledgeError('SOURCE_RIGHTS_FORBIDDEN','Adapter or rights policy is not authorized',403);
+  if(parsed.actualCoverage.length)throw new KnowledgeError('SOURCE_COVERAGE_UNVERIFIED','Caller metadata cannot assert actual knowledge-service reads',422);
+  return parsed;
+}
 /** Source owner custody and rights stay explicit. Registration does not invent observation or independent support. */
 export function createSourceApplication(port:SourceRegistryPort){return{
-  async upsert(context:CapabilityContext,input:unknown,key:string){
-    authorizeCapability(context,'sources:write');const parsed=SourceUpsertSchema.parse(input);
-    if(!context.authorization.adapterIds.includes(parsed.externalIdentity.adapterId)||!context.authorization.rightsPolicyIds.includes(parsed.rightsPolicyRef))
-      throw new KnowledgeError('SOURCE_RIGHTS_FORBIDDEN','Adapter or rights policy is not authorized',403);
-    if(parsed.actualCoverage.length)throw new KnowledgeError('SOURCE_COVERAGE_UNVERIFIED','Caller metadata cannot assert actual knowledge-service reads',422);
-    return port.upsert(context,parsed,key);
-  },
+  async upsert(context:CapabilityContext,input:unknown,key:string){return port.upsert(context,authorizeSourceWrite(context,input),key);},
   async revoke(context:CapabilityContext,ref:KnowledgeRef,expectedGeneration:number,key:string){
     authorizeCapability(context,'sources:revoke');return port.revoke(context,ref,expectedGeneration,key);
   },

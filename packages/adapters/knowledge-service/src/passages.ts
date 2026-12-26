@@ -97,7 +97,7 @@ export function createPgSourcePassages(pool:Pool,options:{writerGrant?:Knowledge
         throw new KnowledgeError('PASSAGE_SEARCH_INPUT',`A query of 1..${MAX_QUERY} characters and a limit of 1..${MAX_HITS} are required`,422);
       const terms=termsOf(query);if(!terms.length)return [];
       // Grams only narrow the candidates down; the score decides what matches.
-      const rows=(await pool.query<{object_id:string;version_id:string;passage:number;text:string;score:number;digest:string;opening:string}>(`WITH hits AS (
+      const rows=(await pool.query<{object_id:string;version_id:string;passage:number;text:string;score:number;digest:string;given:string|null;opening:string}>(`WITH hits AS (
         SELECT p.object_id,p.version_id,p.passage,p.text,lex.score
         FROM ccl_knowledge_source_heads h JOIN ccl_knowledge_source_passages p
           ON p.project_id=h.project_id AND p.space_id=h.space_id AND p.object_id=h.object_id AND p.version_id=h.head_version
@@ -106,13 +106,14 @@ export function createPgSourcePassages(pool:Pool,options:{writerGrant?:Knowledge
         WHERE h.project_id=$1 AND h.space_id=$2 AND NOT h.revoked AND h.readers ? $3 AND lex.score>0
           AND ccl_source_passage_grams(p.text) && ARRAY(SELECT unnest(ccl_source_passage_grams(t.term)) FROM unnest($4::text[]) AS t(term))
         ORDER BY lex.score DESC,p.object_id,p.passage LIMIT $5)
-        SELECT hits.*,v.payload->>'contentDigest' AS digest,(SELECT left(p.text,600) FROM ccl_knowledge_source_passages p WHERE p.project_id=$1 AND p.space_id=$2
+        SELECT hits.*,v.payload->>'contentDigest' AS digest,f.title AS given,(SELECT left(p.text,600) FROM ccl_knowledge_source_passages p WHERE p.project_id=$1 AND p.space_id=$2
           AND p.object_id=hits.object_id AND p.version_id=hits.version_id AND p.passage=1) AS opening
         FROM hits JOIN ccl_knowledge_source_versions v ON v.project_id=$1 AND v.space_id=$2 AND v.object_id=hits.object_id AND v.version_id=hits.version_id
+          LEFT JOIN ccl_knowledge_source_features f ON f.project_id=$1 AND f.space_id=$2 AND f.object_id=hits.object_id AND f.version_id=hits.version_id
         ORDER BY hits.score DESC,hits.object_id,hits.passage`,
         [context.scope.projectId,context.scope.spaceId,context.principal.id,terms,limit])).rows;
       return rows.map(row=>({sourceRef:{...context.scope,domain:'source',objectId:row.object_id,versionId:row.version_id,contentDigest:row.digest},
-        title:sourceTitle(row.opening),passage:`p${row.passage}`,text:row.text,score:row.score}));
+        title:row.given??sourceTitle(row.opening),passage:`p${row.passage}`,text:row.text,score:row.score}));
     },
     async passage(context,ref,id){
       if(!/^p[1-9]\d{0,4}$/.test(id))throw new KnowledgeError('PASSAGE_ID_INVALID','Expected a passage id such as p3',422);
