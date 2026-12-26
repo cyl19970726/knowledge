@@ -3,19 +3,20 @@ import assert from 'node:assert/strict';
 import {appendFileSync,chmodSync,existsSync,mkdirSync,mkdtempSync,readFileSync,realpathSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {spawnSync} from 'node:child_process';
+import {spawn,spawnSync} from 'node:child_process';
 import {ProviderOutputError,type AskEvidence} from '@commerce/knowledge-application';
-import {createLocalClaudePorts,readLocalClaudeConfig,createClaudeWikiCompiler,createClaudeAnswerer,createClaudeSourcePlanner,createClaudeDecisionProvider,createRedactor,type ClaudeModelPort,type LocalClaudeConfig} from '../src/index.ts';
+import {CHECKED_COMMAND_VERSIONS,createLocalClaudePorts,readLocalClaudeConfig,createClaudeWikiCompiler,createClaudeAnswerer,createClaudeSourcePlanner,createClaudeDecisionProvider,createRedactor,type ClaudeModelPort,type LocalClaudeConfig} from '../src/index.ts';
 
 // A stand-in for the `claude` command. It never talks to a model: it writes down how it was called and prints a prepared reply.
 const FAKE=`#!${process.execPath}
 const fs=require('node:fs'),path=require('node:path'),here=path.dirname(fs.realpathSync(process.argv[1]));
 const args=process.argv.slice(2),system=args[args.indexOf('--system-prompt-file')+1];
-fs.appendFileSync(path.join(here,'seen.jsonl'),JSON.stringify({args,stdin:fs.readFileSync(0,'utf8'),cwd:process.cwd(),files:fs.readdirSync('.'),
+const plan=JSON.parse(fs.readFileSync(path.join(here,'plan.json'),'utf8')),version=plan.version??'${CHECKED_COMMAND_VERSIONS[0]}';
+if(args[0]==='--version'){process.stdout.write(version+' (Claude Code)\\n');return;}
+fs.appendFileSync(path.join(here,'seen.jsonl'),JSON.stringify({pid:process.pid,args,stdin:fs.readFileSync(0,'utf8'),cwd:process.cwd(),files:fs.readdirSync('.'),
   env:Object.keys(process.env),system:fs.readFileSync(system,'utf8'),systemFile:system,plugin:args[args.indexOf('--plugin-dir')+1]})+'\\n');
-const plan=JSON.parse(fs.readFileSync(path.join(here,'plan.json'),'utf8'));
 if(plan.hang){require('node:child_process').spawn('sleep',['30'],{stdio:'inherit'});setTimeout(()=>{},30000);}
-else{process.stdout.write(plan.raw??[{type:'system',subtype:'init',slash_commands:['login']},{type:'assistant'},plan.reply].map(event=>JSON.stringify(event)).join('\\n')+'\\n');process.stderr.write(plan.stderr??'');process.exitCode=plan.exit??0;}
+else{process.stdout.write(plan.raw??[{type:'system',subtype:'init',slash_commands:['login'],claude_code_version:plan.answeredBy??version},{type:'assistant'},plan.reply].map(event=>JSON.stringify(event)).join('\\n')+'\\n');process.stderr.write(plan.stderr??'');process.exitCode=plan.exit??0;}
 `;
 const usage={inputTokens:900,outputTokens:100,cacheReadInputTokens:20,cacheCreationInputTokens:30,costUSD:0.01};
 const good=(output:unknown,model='claude-haiku-5-5')=>({reply:{type:'result',subtype:'success',is_error:false,num_turns:2,result:'not this',structured_output:output,
@@ -123,6 +124,42 @@ test('what the real command reports as errors is told apart',async()=>{
   await assert.rejects(ports.forRole('ask').call(input),/not tried again before/);assert.equal(seen().length,3);
 });
 
+test('a version of the command that was not checked gets no material, and the message says what to do',async()=>{
+  const {ports,seen,say}=setup({...good({ok:true}),version:'99.0.1'});
+  const unchecked=(calls:number)=>(error:unknown)=>failure('MODEL_COMMAND_UNCHECKED',calls)(error)&&/99\.0\.1.*run its test first/.test(String(error));
+  await assert.rejects(ports.forRole('ask').call(input),unchecked(0));
+  assert.equal(seen().length,0,'only its version was asked');assert.equal(ports.ledger.calls()[0].state,'not_run');
+  say(good({ok:true}));await assert.rejects(ports.forRole('review_agent').call(input),/not tried again before/);
+
+  const changed=setup({...good({ok:true}),answeredBy:'99.0.1'});
+  await assert.rejects(changed.ports.forRole('ask').call(input),unchecked(1),'upgraded in between: the answer is refused and the call counts');
+  const silent=setup({raw:JSON.stringify(good({ok:true}).reply)});
+  await assert.rejects(silent.ports.forRole('ask').call(input),failure('MODEL_COMMAND_UNCHECKED',1),'an answer that does not say its version is refused too');
+  const trying=setup({...good({ok:true}),version:'99.0.1'},{},{checkedVersions:['99.0.1']});
+  assert.equal((await trying.ports.forRole('ask').call(input)).outcome,'completed','the test of a new version can run it');
+});
+
+test('when this process is killed, the command and everything it started end with it',async()=>{
+  const {config,seen}=setup({hang:true},{secondsPerCall:25}),source=new URL('../src/index.ts',import.meta.url).href;
+  const parent=spawn(process.execPath,['--import','tsx','--input-type=module','-e',`import {createLocalClaudePorts} from ${JSON.stringify(source)};
+    await createLocalClaudePorts({config:${JSON.stringify(config)}}).forRole('ask').call({role:'ask',operationId:'op-1',system:'s',prompt:'p',signal:new AbortController().signal});`],{stdio:['ignore','ignore','inherit']});
+  const until=async(done:()=>boolean,seconds:number,what:string)=>{for(const end=Date.now()+seconds*1000;!done();await new Promise(resolve=>setTimeout(resolve,50)))assert.ok(Date.now()<end,what);};
+  const group=(pid:number)=>spawnSync('ps',['-A','-o','pgid=,stat=,args='],{encoding:'utf8'}).stdout.split('\n').map(line=>line.trim().split(/\s+/)).filter(([id,state])=>Number(id)===pid&&!state.startsWith('Z'));
+  try{
+    await until(()=>seen().length===1,15,'the command started');
+    const command=seen()[0].pid,id=Number(spawnSync('ps',['-o','pgid=','-p',String(command)],{encoding:'utf8'}).stdout);
+    assert.ok(id>0&&id!==process.pid);await until(()=>group(id).some(([,,name])=>name==='sleep'),5,'it started something itself');
+    parent.kill('SIGKILL');
+    await until(()=>group(id).length===0,5,'nothing of it is left');
+  }finally{parent.kill('SIGKILL');}
+});
+
+test('a very long word does not hold up the search for addresses',async()=>{
+  const {ports}=setup(good({note:'a1'.repeat(150_000)})),began=Date.now();
+  assert.equal((await ports.forRole('ask').call(input)).outcome,'completed');
+  assert.ok(Date.now()-began<5000);
+});
+
 test('an answer with an email address that is not in the material is refused whole, and the address is written nowhere',async()=>{
   const {ports,config,say}=setup(good({note:'Written for Someone.Else@example.test'})),address=/someone\.else/i;
   const refused=(error:unknown)=>failure('MODEL_ADDED_ADDRESS',1)(error)&&!address.test(JSON.stringify(error)+String(error));
@@ -208,14 +245,17 @@ test('the page writer works through the command, and an open point that is not a
 });
 
 test('it is off by default, has the agreed limits, and refuses one model for both writing and reviewing',()=>{
-  assert.equal(readLocalClaudeConfig({}),undefined);
-  const base={KNOWLEDGE_CLAUDE_LOCAL_ENABLED:'1',KNOWLEDGE_CLAUDE_LOCAL_LEDGER_FILE:'/private/calls.jsonl'},value=readLocalClaudeConfig(base)!;
+  assert.equal(readLocalClaudeConfig({},['main']),undefined);
+  const base={KNOWLEDGE_CLAUDE_LOCAL_ENABLED:'1',KNOWLEDGE_CLAUDE_LOCAL_LEDGER_FILE:'/private/calls.jsonl'},value=readLocalClaudeConfig(base,['main'])!;
   assert.deepEqual([value.local.callsPerRound,value.local.callsPerDay,value.local.secondsPerCall],[40,200,180]);
   assert.deepEqual(value.local.models,{source_plan:'haiku',relation_judgment:'haiku',wiki_compile:'haiku',ask:'haiku',review_agent:'sonnet'});
-  assert.equal(readLocalClaudeConfig({...base,KNOWLEDGE_CLAUDE_LOCAL_MODELS:'ask=sonnet'})!.local.models.ask,'sonnet');
-  const bad=(change:object,pattern:RegExp)=>assert.throws(()=>readLocalClaudeConfig({...base,...change}),pattern);
+  assert.equal(readLocalClaudeConfig({...base,KNOWLEDGE_CLAUDE_LOCAL_MODELS:'ask=sonnet'},['main'])!.local.models.ask,'sonnet');
+  const bad=(change:object,pattern:RegExp)=>assert.throws(()=>readLocalClaudeConfig({...base,...change},['main']),pattern);
   bad({KNOWLEDGE_CLAUDE_LOCAL_MODELS:'review_agent=haiku'},/different models/);
-  assert.equal(readLocalClaudeConfig({...base,KNOWLEDGE_CLAUDE_LOCAL_MODELS:'review_agent=haiku',KNOWLEDGE_REVIEW_SAME_MODEL_SPACES:'trial'})!.local.models.review_agent,'haiku');
+  const oneModel={...base,KNOWLEDGE_CLAUDE_LOCAL_MODELS:'review_agent=haiku',KNOWLEDGE_REVIEW_SAME_MODEL_SPACES:'trial,exam'};
+  for(const spaces of [['trial'],['trial','exam']])assert.equal(readLocalClaudeConfig(oneModel,spaces)!.local.models.review_agent,'haiku');
+  assert.throws(()=>readLocalClaudeConfig(oneModel,['trial','main']),/does not name main$/,'a list that names one space opens no other');
+  assert.throws(()=>readLocalClaudeConfig(oneModel,[]),/different models/);
   bad({KNOWLEDGE_CLAUDE_LOCAL_MODELS:'ask=opus'},/not one of haiku, sonnet/);
   bad({KNOWLEDGE_CLAUDE_ROLES:'model_call'},/not one of/);
   bad({KNOWLEDGE_CLAUDE_ENABLED:'1'},/not both/);

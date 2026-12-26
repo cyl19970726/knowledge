@@ -7,7 +7,7 @@ import type {Message} from '@anthropic-ai/sdk/resources/messages/messages';
 import {readTestDatabase} from '../../../scripts/runtime/test-database.mjs';
 import {seedKnowledgeSyntheticFixture} from '../../../scripts/runtime/knowledge-synthetic-fixture.ts';
 import {createKnowledgeApi,tokenSha256,type ApiPrincipal} from '../src/index.ts';
-import {reviewAgentClient} from '../src/review-agent.ts';
+import {reviewAgentClient,reviewAgentEnv} from '../src/review-agent.ts';
 import {createKnowledgeClient} from '../../../packages/knowledge-client/src/index.ts';
 import type {WikiCompiler} from '../../../packages/knowledge-application/src/wiki-compile.ts';
 import {createReviewAgent,createClaudeModelPort,createMemorySpendLedger,type ClaudeTransport} from '../../../packages/adapters/knowledge-claude/src/index.ts';
@@ -15,6 +15,14 @@ import {createReviewAgent,createClaudeModelPort,createMemorySpendLedger,type Cla
 const url=readTestDatabase(),dbTest=url?test:test.skip;
 const zero={modelCalls:{state:'known' as const,value:0},tokens:{state:'known' as const,value:0},money:{state:'known' as const,amount:0,currency:'USD',source:'synthetic-local-fixture'}};
 const code=(value:string)=>(error:unknown)=>!!error&&typeof error==='object'&&'code'in error&&error.code===value;
+
+test('the review agent may use the writer\'s model only in a space that is named',()=>{
+  const env=(space:string)=>({KNOWLEDGE_REVIEW_AGENT_CLAUDE_LOCAL_ENABLED:'1',KNOWLEDGE_REVIEW_AGENT_CLAUDE_LOCAL_LEDGER_FILE:'/private/calls.jsonl',
+    KNOWLEDGE_REVIEW_AGENT_CLAUDE_LOCAL_MODELS:'review_agent=haiku',KNOWLEDGE_REVIEW_SAME_MODEL_SPACES:'trial',KNOWLEDGE_REVIEW_AGENT_API_URL:'http://127.0.0.1:1',
+    KNOWLEDGE_REVIEW_AGENT_TOKEN_FILE:'/private/token',KNOWLEDGE_API_PROJECT_ID:'p',KNOWLEDGE_REVIEW_AGENT_SPACE_ID:space});
+  assert.equal(reviewAgentEnv(env('trial')).local!.local.models.review_agent,'haiku');
+  assert.throws(()=>reviewAgentEnv(env('main')),/KNOWLEDGE_REVIEW_AGENT_CLAUDE_LOCAL_MODELS: .* does not name main$/);
+});
 
 dbTest('review agent over HTTP: decides supported candidates, escalates sensitive ones, never sees its own queue entries',{timeout:120_000},async()=>{
   const admin=new pg.Pool({connectionString:url!,max:2}),schema=`review_agent_${randomUUID().replaceAll('-','')}`;
