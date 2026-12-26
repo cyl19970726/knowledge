@@ -360,9 +360,10 @@ test('three ways in: the map stays home, and each list is one tap away', () => {
 
 test('questions stand in three lanes, the ones under way first, then the queue in the order the contract gives', () => {
   const questions = splitFrom(home);
-  assert.deepEqual(LANES.map(lane => laneOf(questions, lane).map(question => question.id)), [['seal-when', 'birds-still'], ['first-timers', 'gate-shut', 'roof-stuck'], ['water-who', 'roof-short', 'winter-money']]);
-  const waiting = [[3, 3, 9], [1, 1, 1], [3, 1, 1]].map(([impact, uncertainty, costEstimate], i) => ({ ...questions[1], id: `q${i}`, impact, uncertainty, costEstimate } as typeof questions[number]));
-  assert.deepEqual(laneOf(waiting, 'fix').map(question => question.id), ['q2', 'q0', 'q1'], 'impact × uncertainty ÷ cost');
+  assert.deepEqual(LANES.map(lane => laneOf(questions, lane).map(question => question.id)), [['seal-when', 'birds-still'], ['first-timers', 'roof-stuck', 'gate-shut'], ['water-who', 'roof-short', 'winter-money']]);
+  // In the order they were asked, with ids that run the other way.
+  const waiting = [[1, 3, 1], [1, 1, 3], [1, 2, 6], [2, 1, 4], [3, 1, 50], [2, 3, 4]].map(([impact, uncertainty, costEstimate], i) => ({ ...questions[1], state: 'waiting', lease: null, id: `q${6 - i}`, impact, uncertainty, costEstimate } as typeof questions[number]));
+  assert.deepEqual(laneOf(waiting, 'fix').map(question => question.id), ['q2', 'q1', 'q3', 'q6', 'q5', 'q4'], 'a cheap small question never goes before one that matters more, and of two alike the first asked goes first');
   assert.ok(!splitFrom({ ...home, questions: [...home.questions, { ...questions[0], id: 'elsewhere', parent: 'another-topic' }] }).some(question => question.id === 'elsewhere'));
 });
 
