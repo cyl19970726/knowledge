@@ -113,9 +113,10 @@ export const ViewSchema = z.strictObject({ saidBy: Text(300), saidIn: CiteSchema
 /**
  * `was_wrong`: the old one never held. `has_changed`: it held until the world moved on. `more_support`: it says the same with more behind it,
  * so whatever leans on the old one is judged by the new one, see `claimsToReview`. `more_opposition`: it says the same with more against it,
- * and whatever leans on it has to be looked at again.
+ * also when more speaks for it as well. `less_support`: it says the same, some of what supported it was taken back, and what is left still carries it.
+ * After either of the two, whatever leans on it has to be looked at again. Less against it is `has_changed`.
  */
-export const ReplacedWhySchema = z.enum(['was_wrong', 'has_changed', 'more_support', 'more_opposition']);
+export const ReplacedWhySchema = z.enum(['was_wrong', 'has_changed', 'more_support', 'more_opposition', 'less_support']);
 
 const claimBody = {
   text: Text(),
@@ -179,6 +180,10 @@ export const saysTheSame = (before: ClaimDraft, after: ClaimDraft): boolean => w
 /** For the gate only. What `more_opposition` needs: as `saysTheSame`, but with all the old opposition and at least one passage more. */
 export const saysTheSameAgainstMore = (before: ClaimDraft, after: ClaimDraft): boolean => wordsAndCells(before) === wordsAndCells(after)
   && holdsAll(after.supports, before.supports) && holdsAll(after.opposes, before.opposes) && !holdsAll(before.opposes, after.opposes);
+/** For the gate only. What `less_support` needs: the same words and cells, at least one passage fewer behind them and at least one left, none new, and the same opposition. */
+export const saysTheSameWithLess = (before: ClaimDraft, after: ClaimDraft): boolean => wordsAndCells(before) === wordsAndCells(after)
+  && after.supports.length > 0 && holdsAll(before.supports, after.supports) && !holdsAll(after.supports, before.supports)
+  && holdsAll(after.opposes, before.opposes) && holdsAll(before.opposes, after.opposes);
 
 export const ConfidenceSchema = z.enum(['low', 'medium', 'high']);
 /**
@@ -198,8 +203,8 @@ export const ClaimSchema = z.strictObject({
   /**
    * Independent originals behind `supports`; for an explanation or a forecast, also behind every claim in `because`, all the way down.
    * Each passage is followed from hand to hand to whoever said it first: when A has it from B, and B has it from C, both count as C.
-   * One fingerprint, or one speaker, counts once; two names of one thing are one. A cited report counts through the originals it
-   * cites, never as itself. Sources that cannot be traced count as one together. `countIndependent` is the one way to count.
+   * One text, one source in all its versions, or one speaker counts once; two names of one thing are one. A cited report counts through the
+   * originals it cites, never as itself. Whatever cannot be traced for certain adds one at most, all together. `countIndependent` is the one way to count.
    */
   independent: Int(1000),
   /** The search for the opposite: what was asked, which passages were read, and when. Without it nothing is `high`. */
@@ -482,9 +487,9 @@ export const MapRequestSchema = z.strictObject({ questionId: IdSchema, asOf: Tim
 export const RoundsRequestSchema = z.strictObject({ questionId: IdSchema, limit: z.int().min(1).max(100) });
 /**
  * The latest `limit` rounds, oldest first. Rounds are numbered for the whole space, one open at a time; `questionId` picks which `changes` are told, never which rounds.
- * The library has nothing in hand exactly when the latest round has ended, or there is none: no source left to judge, and no question it may
- * take now. What a stored source sets off belongs to a round like everything else, and that round is open before `put_back` answers. A round
- * that stops at a limit ends as well and leaves the rest in line; its `spent` beside `limits` shows that.
+ * The library has nothing in hand when the latest round has ended, or there is none, and no question is left that it may take now. A round that
+ * stops at a limit ends as well, but what it leaves in line is still work in hand; its `spent` beside `limits` shows that. What a stored source
+ * sets off belongs to a round like everything else, and that round is open before `put_back` answers.
  */
 export const RoundsResultSchema = z.strictObject({ rounds: List(RoundSchema, 100), limits: RulesSchema.shape.limits });
 
