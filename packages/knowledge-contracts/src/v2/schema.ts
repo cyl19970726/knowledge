@@ -277,6 +277,8 @@ export const QuestionOriginSchema = z.enum(['person', 'chat', 'unknown', 'disput
 export const LaneSchema = z.enum(['fix', 'person', 'self']);
 export const LeaseSchema = z.strictObject({ id: IdSchema, takenBy: Text(200), expiresAt: TimestampSchema });
 export type Lease = z.infer<typeof LeaseSchema>;
+/** Who holds a question and until when. The id of a lease goes only to whoever took it: with it anyone could hand the question back for them. */
+export const HeldSchema = LeaseSchema.omit({ id: true });
 export const QuestionSchema = z.strictObject({
   id: IdSchema, text: Text(), parent: IdSchema.nullable(), pageRef: PageRefSchema.nullable(),
   /** The things this question is about; the driver map hangs an unanswered question next to the first one it shows. */
@@ -289,7 +291,7 @@ export const QuestionSchema = z.strictObject({
   /** Expected model calls. Within a lane the greater impact goes first; among equals, the greater uncertainty ÷ costEstimate. */
   costEstimate: z.int().min(1).max(100_000),
   state: z.enum(['waiting', 'taken', 'digesting', 'answered', 'parked']),
-  why: Text(1000), proposedBy: ActorSchema, reviewedBy: ActorSchema.nullable(), lease: LeaseSchema.nullable(), createdAt: TimestampSchema,
+  why: Text(1000), proposedBy: ActorSchema, reviewedBy: ActorSchema.nullable(), lease: HeldSchema.nullable(), createdAt: TimestampSchema,
 }).superRefine((question, ctx) => {
   if ((question.state === 'taken') !== (question.lease !== null)) issue(ctx, ['lease'], 'A taken question, and only that, holds a lease');
   // A person who points out a mistake goes into the fix lane. The self lane is capped, so nothing a person asked may end up there.
