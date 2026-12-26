@@ -343,7 +343,9 @@ export async function createKnowledgeApi(config:KnowledgeApiConfig):Promise<Know
       String(req.header('Idempotency-Key')??''))};}));
   // Runs behind a started server and stops with it. Until a source is cut, reading it by passage id cuts it on the spot.
   const backfillPassages=async(signal:AbortSignal)=>{for(const projectId of new Set(principals.map(entry=>entry.principal.projectId)))
-    await passages.backfill(projectId,{signal}).catch(error=>process.stderr.write(`Passage backfill stopped; the next start resumes it: ${message(error)}\n`));};
+    await passages.backfill(projectId,{signal}).then(({skipped})=>{for(const item of skipped)
+      process.stderr.write(`Source ${item.objectId} version ${item.versionId} was not cut into passages and is skipped: ${item.reason}\n`);},
+      error=>process.stderr.write(`Passage backfill stopped; the next start resumes it: ${message(error)}\n`));};
   const v2:V2Host={app,now:config.now??(()=>new Date()),capabilities:id=>capabilitiesOf.get(id)??emptyCapabilities,warnings:config.syntheticFixture?['synthetic_engineering_fixture']:[]};
   if(config.writerGrant)await mountV2Questions(v2,{pool:config.pool,writerGrant:config.writerGrant,store,reader:service});
   mountV2Sources(v2,{pool:config.pool,writerGrant:config.writerGrant,sources:sourceRegistry,passages,readerIds:config.sourceReaderIds??principals.map(entry=>entry.principal.id)});
