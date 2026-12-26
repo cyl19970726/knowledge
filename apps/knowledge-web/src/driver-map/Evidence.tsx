@@ -1,10 +1,10 @@
 // What a claim stands on: how sure, how far it reaches, the passages for and against, and the claims it leans on.
 import type { Cite, Claim, Question } from '@commerce/knowledge-contracts/v2';
 import type { ReactNode } from 'react';
-import { useSource } from './sources.ts';
+import { refKey, useSource } from './sources.ts';
 import { AskGlyph, LineGlyph } from './stroke.tsx';
 import type { HomeData, ReadSource, Ref } from './types.ts';
-import { backingOf, CONFIDENCE, dayWord, IMPACT, maybeClaim, oddsWord, passageNo, periodWord, QUESTION_FROM, QUESTION_STATE, SOURCE_KIND, STATE } from './words.ts';
+import { backingOf, claimOf, CONFIDENCE, dayWord, IMPACT, oddsWord, passageNo, periodWord, QUESTION_FROM, QUESTION_STATE, SOURCE_KIND, STATE } from './words.ts';
 
 /** Opens a whole source, at one passage. */
 export type OpenSource = (source: Ref, passage: string) => void;
@@ -39,7 +39,7 @@ export function Quote({ readSource, onSource, cites, stance, now, outright = fal
   return <figure className="dm-quote" data-against={against}>
     <figcaption>{label}<strong>{publisher ?? '不知道谁发的'}</strong>{SOURCE_KIND[kind]}</figcaption>
     {cites.map(cite => <blockquote key={cite.passage}>{textOf(cite) ? `“${textOf(cite)}”` : '这一段看不到了。'}</blockquote>)}
-    <p>{dayWord(publishedAt, now)}，第 {cites.map(cite => passageNo(cite.passage)).join('、')} 段{outright && <em>原文明说</em>}<button type="button" className="dm-whole-source" onClick={() => onSource(cites[0].sourceRef, cites[0].passage)}>看原件</button></p>
+    <p>{dayWord(publishedAt, now)}，第 {cites.map(cite => passageNo(cite.passage)).join('、')} 段{outright && <em>原文明说</em>}<button type="button" className="dm-whole-source" data-focus={`source:${refKey(cites[0].sourceRef)}`} onClick={() => onSource(cites[0].sourceRef, cites[0].passage)}>看原件</button></p>
   </figure>;
 }
 /** Where a view was said comes first, then the passages that state it outright; two from one source are read as one. */
@@ -62,7 +62,7 @@ function Quotes({ readSource, onSource, data, claim }: Reads & { claim: Claim })
 const DEEPEST = 3;
 /** An explanation or a forecast stands on other claims; each opens to its own passages. */
 function Because({ readSource, onSource, data, claim, depth }: Reads & { claim: Claim; depth: number }) {
-  const pillars = claim.because.flatMap(ref => maybeClaim(data, ref) ?? []);
+  const pillars = claim.because.flatMap(ref => claimOf(data, ref) ?? []);
   return pillars.length > 0 && <section className="dm-because"><h3>{pillars.length > 1 ? `它靠这 ${pillars.length} 句` : '它靠这句'}</h3>
     {pillars.map((pillar, i) => <details key={keyOfClaim(pillar)} open={depth === 1 && i === 0}>
       <summary><span>{pillar.text} <Tagged claim={pillar} />{pillar.supports.length > 0 && <Backing claim={pillar} />}</span></summary>
@@ -74,7 +74,7 @@ const keyOfClaim = (claim: Claim) => `${claim.id}/${claim.version}`;
 
 /** Everything under the heading of a claim. */
 export function Evidence({ readSource, onSource, data, claim }: Reads & { claim: Claim }) {
-  const now = nowOf(data), before = maybeClaim(data, claim.replaces && claim.replaces.claim), graded = claim.kind !== 'forecast' && claim.kind !== 'view';
+  const now = nowOf(data), before = claimOf(data, claim.replaces && claim.replaces.claim), graded = claim.kind !== 'forecast' && claim.kind !== 'view';
   return <>
     {claim.forecast && <ForecastFacts {...{ data, claim }} />}
     {claim.number && <dl className="dm-question dm-table">

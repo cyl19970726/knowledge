@@ -8,7 +8,7 @@ export const DIRECTION = { pushes: '推着', holds_back: '拦着', moves_togethe
 export const IMPACT: Record<Weight, string> = { 1: '影响小', 2: '影响中等', 3: '影响大' };
 export const CONFIDENCE = { low: '低', medium: '中', high: '高' } as const;
 export const SOURCE_KIND: Record<Source['features']['kind'], string> = { original_document: '原始文件', report: '报道', commentary: '评论', conversation: '聊天', data: '数字', unknown: '没写明' };
-export const LAYER = ['你给的选题', '直接推它的', '推着它们的', '再往后的'] as const;
+export const LAYER = ['你给的选题', '直接影响它的', '影响它们的', '再往后的'] as const;
 export const STEP: Record<NonNullable<Round['step']>, string> = { split: '拆题', find: '找资料', ingest: '收资料', judge: '判断', write: '写页', next: '出下一题' };
 export const QUESTION_STATE = { waiting: '排着', taken: '在查', digesting: '在消化', answered: '有答案了', parked: '先放着' } as const;
 export const QUESTION_FROM = { person: '你出的', chat: '聊出来的', unknown: '页上写着还不知道', disputed: '两边说法打架', expired: '太久没复查', forecast_due: '预测到期', empty_cell: '该有人推着它，没人查过' } as const;
@@ -18,12 +18,26 @@ export const LANE: Record<Question['lane'], string> = { fix: '改错的', person
 /** Only the states worth a tag; the rest show in other ways. */
 export const STATE: Partial<Record<Claim['state'], string>> = { contested: '两种说法', needs_review: '待重看', withdrawn: '撤回了', came_true: '说中了', came_false: '没说中' };
 
-export const claimOf = (data: HomeData, ref: ClaimRef): Claim => data.claims.find(claim => claim.id === ref.id && claim.version === ref.version)!;
-/** A replaced version may no longer be in the data. */
-export const maybeClaim = (data: HomeData, ref: ClaimRef | null): Claim | undefined => ref === null ? undefined : data.claims.find(claim => claim.id === ref.id && claim.version === ref.version);
-/** Claims the map leaves out while they are being reviewed. */
-export const underReview = (data: HomeData): Claim[] => data.claims.filter(claim => claim.drives && claim.state === 'needs_review');
-export const questionOf = (data: HomeData, node: MapNode): Question => data.questions.find(question => question.id === node.questionId)!;
+/** The map, the claims and the questions are read apart, so the map can name one that the others do not have yet. */
+export const claimOf = (data: HomeData, ref: ClaimRef | null): Claim | undefined => ref === null ? undefined : data.claims.find(claim => claim.id === ref.id && claim.version === ref.version);
+export const questionOf = (data: HomeData, node: MapNode): Question | undefined => data.questions.find(question => question.id === node.questionId);
+export const JUST_CHANGED = '这条刚变了';
+/** The claims `map.underReview` counts: being looked at again, and leading to this topic if they were drawn. The space may hold other topics too. */
+export function underReview(data: HomeData): Claim[] {
+  const drives = data.claims.filter(claim => claim.kind === 'drives' && claim.drives && claim.supports.length > 0 && claim.replacedBy === null && (claim.state === 'standing' || claim.state === 'contested' || claim.state === 'needs_review'));
+  const topic = data.questions.find(question => question.id === data.now.question.id), named = new Map<string, string>();
+  for (const { name, pageRef } of drives.flatMap(claim => [claim.drives!.from, claim.drives!.to])) if (pageRef) named.set(name, pageRef.objectId);
+  const idOf = ({ name, pageRef }: Endpoint) => pageRef?.objectId ?? named.get(name) ?? name;
+  const reached = new Set([data.now.question.text, ...topic?.pageRef ? [topic.pageRef.objectId] : [], ...topic?.about.map(idOf) ?? []]);
+  for (let size = 0; size !== reached.size;) {
+    size = reached.size;
+    for (const { drives: { from, to, direction } } of drives as (Claim & { drives: NonNullable<Claim['drives']> })[]) {
+      if (reached.has(idOf(to))) reached.add(idOf(from));
+      if (direction === 'moves_together' && reached.has(idOf(from))) reached.add(idOf(to));
+    }
+  }
+  return drives.filter(claim => claim.state === 'needs_review' && reached.has(idOf(claim.drives!.to)));
+}
 export const passageNo = (passage: string): string => passage.replace(/^p/, '');
 export const PAGE_KIND: Record<PageKind, string> = { entity: '主体页', concept: '概念页', question: '题页', practice: '做法页', report: '报告页' };
 /** 0.6 is 六成, 0.65 is 六成五. */
@@ -55,10 +69,10 @@ export function relationIn(data: HomeData, { from, to, direction }: NonNullable<
   return relation(name(from), name(to), direction);
 }
 /** One sentence per line, enough for someone who cannot see the map. */
-export function sentenceOf(map: DriverMap, edge: MapEdge, claim: Claim): string {
+export function sentenceOf(map: DriverMap, edge: MapEdge, claim: Claim | undefined): string {
   const loop = loopsWith(map, edge).length > 0 ? '在自己推自己的圈里。' : '';
   const weight = edge.direction === 'comes_before' ? '' : `${IMPACT[edge.weight]}。`;
-  const text = /[。？！]$/.test(claim.text) ? claim.text : `${claim.text}。`;
+  const said = claim?.text ?? JUST_CHANGED, text = /[。？！]$/.test(said) ? said : `${said}。`;
   return `${relationOf(map, edge)}。${text}${weight}${edge.solid ? '' : '还没坐实。'}${loop}${edge.changed ? '这一圈新变的。' : ''}`;
 }
 export function nodeSentence(map: DriverMap, node: MapNode): string {
@@ -108,9 +122,17 @@ export const linesInto = (map: DriverMap, id: string): MapEdge[] => map.edges.fi
 export const linesOut = (map: DriverMap, id: string): MapEdge[] => map.edges.filter(edge => edge.from === id).sort(heavierFirst);
 export const asksOf = (map: DriverMap, id: string): MapNode[] => map.nodes.filter(node => node.near === id);
 
-/** The strongest direct drivers of the topic. */
-export function heaviest(map: DriverMap): string[] {
-  const direct = linesInto(map, topicOf(map).id).filter(edge => edge.direction === 'pushes');
-  return direct.filter(edge => edge.weight === direct[0].weight).map(edge => nameIn(map, edge.from));
+const topOf = (edges: MapEdge[]): MapEdge[] => edges.filter(edge => edge.weight === edges[0].weight);
+/** What weighs most on the topic, whether it pushes or holds back. What merely came before has no weight to compare. */
+export const heaviest = (map: DriverMap): MapEdge[] => topOf(linesInto(map, topicOf(map).id).filter(edge => edge.direction !== 'comes_before'));
+/** What holds a thing back hardest. */
+export const holding = (map: DriverMap, id: string): MapEdge[] => topOf(linesInto(map, id).filter(edge => edge.direction === 'holds_back'));
+/** 甲、乙和丙. */
+export const listed = (names: string[]): string => names.length < 2 ? names.join('') : `${names.slice(0, -1).join('、')}和${names.at(-1)}`;
+/** The way from a thing to the topic, nearest to the topic first: one step closer each time, by the heaviest line. */
+export function wayTo(map: DriverMap, id: string): string[] {
+  const layer = (at: string) => map.nodes.find(node => node.id === at)?.layer ?? 0, way: string[] = [];
+  for (let at: string | undefined = id; at !== undefined && layer(at) > 0; at = linesOut(map, at).find(edge => layer(edge.to) < layer(at!))?.to) way.unshift(at);
+  return way;
 }
 export const topicOf = (map: DriverMap): MapNode => map.nodes.find(node => node.kind === 'topic')!;

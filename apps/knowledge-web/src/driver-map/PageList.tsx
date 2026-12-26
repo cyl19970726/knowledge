@@ -18,7 +18,7 @@ export function PageList({ data, listPages, by, only, onView, onPage }: Props) {
     { id: 'name', name: '按名字', groupsOf: rows => grouped([...rows].sort((a, b) => byName(a.title, b.title)), row => letterOf(row.title)) },
   ];
   return <Catalogue label="页" rows={reading.result} {...{ ways, by, only, onView }} kinds={PAGE_KIND} kindOf={row => row.kind} keyOf={row => row.pageRef.objectId}>{row =>
-    <button type="button" className="dm-entry" onClick={() => onPage(row.pageRef)}>
+    <button type="button" className="dm-entry" data-focus={`page:${row.pageRef.objectId}`} onClick={() => onPage(row.pageRef)}>
       <span className="dm-ask-text"><strong>{row.title}{row.needsReview > 0 && <> <b className="dm-mark dm-stale">{row.needsReview} 句待重看</b></>}</strong>{row.now && <span>{row.now}</span>}</span>
       <Rounds rounds={row.changedIn} now={now} />
     </button>}

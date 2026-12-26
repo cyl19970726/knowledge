@@ -23,4 +23,11 @@ export type ReadMap = Read<{ questionId: string; asOf?: string }, DriverMap>;
 export type ReadSource = Read<{ sourceRef: Ref; passages?: string[] }, Source>;
 /** The contract's `read_page`: the page as it is, or as it was on a day. */
 export type ReadPage = Read<{ pageId: string; asOf?: string }, Page>;
-export type Reads = { readMap: ReadMap; readPage: ReadPage; readSource: ReadSource; listPages: () => PageRow[] | Promise<PageRow[]>; listSources: () => SourceRow[] | Promise<SourceRow[]> };
+export type Reads = {
+  /** The current map with the claims, questions and rounds beside it, read again. */
+  readHome: () => HomeData | Promise<HomeData>;
+  readMap: ReadMap; readPage: ReadPage; readSource: ReadSource;
+  listPages: () => PageRow[] | Promise<PageRow[]>;
+  /** What leans on each source as it is, or as it was on a day. */
+  listSources: Read<{ asOf?: string }, SourceRow[]>;
+};

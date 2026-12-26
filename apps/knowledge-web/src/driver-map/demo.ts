@@ -1,40 +1,48 @@
 // SYNTHETIC. Answers the reads from the contract's made-up library, held in memory, until the server does.
 import { createDemo, type Demo } from '@commerce/knowledge-contracts/v2/demo';
-import type { Claim, DriverMap, Page, Question, Round, Source } from '@commerce/knowledge-contracts/v2';
+import type { Cite, Claim, DriverMap, Page, Question, Round, Source } from '@commerce/knowledge-contracts/v2';
 import { lineId } from './layout.ts';
 import type { HomeData, Lean, PageRow, Reads, SourceRow } from './types.ts';
 
 export type Library = {
   /** The map of every day it changed, then the current one. */
   maps: DriverMap[];
-  claims: Claim[]; questions: Question[]; rounds: Round[]; limits: HomeData['limits']; sources: Source[];
+  claims: Claim[]; /** The claims in force on a day. */ claimsAt: (asOf?: string) => Claim[];
+  questions: Question[]; rounds: Round[]; limits: HomeData['limits']; sources: Source[];
   pageIds: string[]; pageAt: (pageId: string, asOf?: string) => Page;
 };
 export type Served = { data: HomeData } & Reads;
 
 const time = (date: string) => Date.parse(date);
 const upTo = <T extends { asOf: string }>(items: T[], asOf: string | undefined): T => (asOf === undefined ? undefined : items.filter(item => time(item.asOf) <= time(asOf)).at(-1)) ?? items.at(-1)!;
-export function serve({ maps, claims, questions, rounds, limits, sources, pageIds, pageAt }: Library): Served {
-  const now = maps.at(-1)!, pages = pageIds.map(id => pageAt(id));
+export function serve({ maps, claims, claimsAt, questions, rounds, limits, sources, pageIds, pageAt }: Library): Served {
+  const now = maps.at(-1)!, data: HomeData = { synthetic: true, now, claims, questions, rounds, limits };
+  // Early on, some pages were not there yet.
+  const pagesAt = (asOf?: string): Page[] => pageIds.flatMap(id => { try { return [pageAt(id, asOf)]; } catch { return []; } });
   return {
-    data: { synthetic: true, now, claims, questions, rounds, limits },
+    data, readHome: () => data,
     readMap: ({ asOf }) => upTo(maps, asOf),
     readPage: ({ pageId, asOf }) => pageAt(pageId, asOf),
     readSource: ({ sourceRef, passages }) => {
       const source = sources.find(({ record: { ref } }) => ref.objectId === sourceRef.objectId && ref.versionId === sourceRef.versionId)!;
       return passages ? { ...source, passages: source.passages.filter(passage => passages.includes(passage.id)) } : source;
     },
-    listPages: () => pages.map((page): PageRow => ({ pageRef: page.pageRef, kind: page.kind, title: page.title, now: page.sentences.find(sentence => sentence.id === page.now[0])?.text ?? null, needsReview: page.needsReview.length, changedIn: changedIn(page, claims, now) })),
-    listSources: () => { const leans = leansOf(claims, pages); return sources.map(({ record: { ref }, title, features }): SourceRow => ({ ref, title, features, leans: leans.filter(lean => lean.source === ref.objectId).map(({ source: _, ...lean }) => lean) })); },
+    listPages: () => pagesAt().map((page): PageRow => ({ pageRef: page.pageRef, kind: page.kind, title: page.title, now: page.sentences.find(sentence => sentence.id === page.now[0])?.text ?? null, needsReview: page.needsReview.length, changedIn: changedIn(page, claims, now) })),
+    listSources: ({ asOf }) => { const leans = leansOf(claims, claimsAt(asOf), pagesAt(asOf)); return sources.map(({ record: { ref }, title, features }): SourceRow => ({ ref, title, features, leans: leans.filter(lean => lean.source === ref.objectId).map(({ source: _, ...lean }) => lean) })); },
   };
 }
-/** What stands on each passage today: claims in force, then plain sentences that quote it directly. */
-function leansOf(claims: Claim[], pages: Page[]): (Lean & { source: string })[] {
-  const on = (page: Page) => ({ ref: page.pageRef, title: page.title });
+/** What stands on each passage: the claims in force or stated on a page, whatever those lean on, then plain sentences that quote it directly. */
+function leansOf(claims: Claim[], inForce: Claim[], pages: Page[]): (Lean & { source: string })[] {
+  const on = (page: Page) => ({ ref: page.pageRef, title: page.title }), byKey = new Map(claims.map(claim => [lineId({ claim }), claim]));
+  const stated = [...pages].reverse().flatMap(page => page.sentences.flatMap(({ claim }) => claim ? [[lineId({ claim }), page] as const] : [])), pageOf = new Map(stated);
+  // An explanation may lean on wording that has since been replaced. It is found on the page of the explanation.
+  const reached = new Map<string, string>();
+  const reach = (key: string, from: string) => { const claim = byKey.get(key); if (!claim || reached.has(key)) return; reached.set(key, pageOf.has(key) ? key : from); for (const ref of claim.because) reach(lineId({ claim: ref }), reached.get(key)!); };
+  for (const key of [...inForce.filter(claim => claim.state !== 'withdrawn').map(claim => lineId({ claim })), ...pageOf.keys()]) reach(key, key);
   return [
-    ...claims.filter(claim => claim.replacedBy === null && claim.state !== 'withdrawn').flatMap(claim => {
-      const said = lineId({ claim }), page = pages.find(item => item.sentences.some(sentence => sentence.claim && lineId({ claim: sentence.claim }) === said));
-      const { view } = claim, spoken = view && !claim.supports.some(cite => cite.sourceRef.objectId === view.saidIn.sourceRef.objectId && cite.passage === view.saidIn.passage) ? [view.saidIn] : [];
+    ...[...reached].flatMap(([key, said]) => {
+      const claim = byKey.get(key)!, page = pageOf.get(said), { view } = claim, same = (a: Cite, b: Cite) => a.sourceRef.objectId === b.sourceRef.objectId && a.passage === b.passage;
+      const spoken = view && !claim.supports.some(cite => same(cite, view.saidIn)) ? [view.saidIn] : [];
       return [...[...claim.supports, ...spoken].map(cite => ({ cite, against: false })), ...claim.opposes.map(cite => ({ cite, against: true }))]
         .map(({ cite, against }) => ({ source: cite.sourceRef.objectId, passage: cite.passage, text: claim.text, against, claim: { id: claim.id, version: claim.version }, page: page ? on(page) : null, said }));
     }),
@@ -72,7 +80,7 @@ function pageFrom(demo: Demo, pageId: string, asOf?: string): Page {
 export function demoHome(): Served {
   const demo = createDemo(), named = demo.claims.filter(claim => claim.replacedBy === null).flatMap(claim => claim.drives ? [claim.drives.from, claim.drives.to] : []);
   return serve({
-    maps: demo.moments.map(moment => moment.map), claims: demo.claims, questions: demo.questions, rounds: demo.rounds, limits: demo.rules.limits, sources: demo.sources,
+    maps: demo.moments.map(moment => moment.map), claims: demo.claims, claimsAt: asOf => upTo(demo.moments, asOf).claims, questions: demo.questions, rounds: demo.rounds, limits: demo.rules.limits, sources: demo.sources,
     pageIds: [...new Set([...demo.pages.map(page => page.pageRef), ...named.flatMap(end => end.pageRef ?? [])].map(ref => ref.objectId))], pageAt: (pageId, asOf) => pageFrom(demo, pageId, asOf),
   });
 }

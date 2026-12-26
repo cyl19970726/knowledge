@@ -36,11 +36,13 @@ There are three ways in:
 
 Nothing asks for typing: things are found by tapping an index or a kind. Past maps are read when the timeline stops on them, together with the day on either side.
 
-A node opens its page: one row per sentence, each backed by a claim or by passages, with those passages beside it. Going back in time offers only the days in the map's `goBackTo`, and a page opened there is read as of that day.
+A node opens its page: one row per sentence, each backed by a claim or by passages, with those passages beside it. Going back in time offers only the days in the map's `goBackTo`, and a page or a source opened there is read as of that day. The days passed while dragging add nothing to the browser history; the day it is let go on adds one step.
+
+The map, the claims and the questions are read apart, so the map can name one the lists do not have yet. It is still drawn; opening it reads the home page again. A part of the page that breaks is replaced by a button to try again, and the rest goes on.
 
 Each visual property says one thing: column is the distance from the topic, colour and line end are push, hold back, move together or come before, thickness is impact, a dash is not yet confirmed, and a band is a loop that drives itself.
 
-The layout tries the orders within each column and keeps the one with the fewest crossings and the shortest lines. `test/driver-map-samples/` holds three more synthetic samples: on them it draws 0, 0 and 1 crossings, where a spring layout (`test/driver-map-spring.ts`, kept for comparison only) draws 8, 10 and 1 with longer lines in all three. On the contract's demo neither has a crossing.
+The layout tries the orders within each column and keeps the one with the fewest crossings and the shortest lines. `test/driver-map-samples/` holds three more synthetic samples: on them it draws 0, 0 and 1 crossings, where a spring layout (`test/driver-map-spring.ts`, kept for comparison only) draws 8, 10 and 1 with longer lines in all three. On the contract's demo neither has a crossing. The number of orders tried is capped: 40 lines take under 0.1 s, and the map is not laid out again while the separator is being dragged.
 
 ## Separate worktree
 

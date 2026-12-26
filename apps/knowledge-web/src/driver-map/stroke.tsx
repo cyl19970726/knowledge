@@ -1,14 +1,14 @@
-// How a line looks, all in one place: colour and end say push or hold back, thickness says impact, a dash says not yet confirmed.
+// How a line looks, all in one place: colour and end say push or hold back, an open end says one merely came before the other, thickness says impact, a dash says not yet confirmed.
 import type { Claim, MapEdge, Weight } from '@commerce/knowledge-contracts/v2';
 import type { ReactNode } from 'react';
 import { Flag, Hash, MessageCircle, Split } from 'lucide-react';
 import type { Point, Side } from './route.ts';
 
-export const INK = '#1b2230', RED = '#c0301b', SLATE = '#4a5a70', GREY = '#8792a3';
-export const COLOUR: Record<MapEdge['direction'], string> = { pushes: INK, holds_back: RED, moves_together: SLATE, comes_before: GREY };
+export const INK = '#1b2230', RED = '#c0301b', SLATE = '#4a5a70';
+export const COLOUR: Record<MapEdge['direction'], string> = { pushes: INK, holds_back: RED, moves_together: SLATE, comes_before: INK };
 const WIDTH: Record<Weight, number> = { 1: 2, 2: 4.5, 3: 8 };
 export type Look = Pick<MapEdge, 'direction' | 'weight' | 'solid'>;
-export const widthOf = (look: Look) => look.direction === 'comes_before' ? 1.5 : look.direction === 'moves_together' ? 6 : WIDTH[look.weight];
+export const widthOf = (look: Look) => look.direction === 'comes_before' ? 2.5 : look.direction === 'moves_together' ? 6 : WIDTH[look.weight];
 export const dashOf = (look: Look) => look.solid || look.direction === 'comes_before' ? undefined : `${4 + widthOf(look) * 1.6} ${4 + widthOf(look) * 1.1}`;
 
 /** The line stops where the arrowhead starts. */
@@ -20,7 +20,7 @@ export function Head({ look, end, enters }: { look: Look; end: Point; enters: Si
   const place = (along: number, across: number) => `${(end.x + dx * along - dy * across).toFixed(1)} ${(end.y + dy * along + dx * across).toFixed(1)}`;
   if (look.direction === 'pushes') return <path d={`M${place(0, 0)}L${place(-back, half)}L${place(-back, -half)}Z`} fill={INK} />;
   if (look.direction === 'holds_back') return <path d={`M${place(-3.5, 5.5 + width * 0.6)}L${place(-3.5, -5.5 - width * 0.6)}`} stroke={RED} strokeWidth={5} strokeLinecap="round" fill="none" />;
-  if (look.direction === 'comes_before') return <path d={`M${place(-8, 5)}L${place(-1, 0)}L${place(-8, -5)}`} stroke={GREY} strokeWidth={1.5} fill="none" strokeLinecap="round" strokeLinejoin="round" />;
+  if (look.direction === 'comes_before') return <path d={`M${place(-12, 9)}L${place(-1.5, 0)}L${place(-12, -9)}`} stroke={INK} strokeWidth={2.5} fill="none" strokeLinecap="round" strokeLinejoin="round" />;
   return null;
 }
 /** Cuts the part covered by the arrowhead off the end of the line. */

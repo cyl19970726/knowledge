@@ -90,40 +90,58 @@ function pullsOf(seats: Seats, index: Map<string, number>): Pulls {
 }
 
 const CROSS = 1000, SKIP = 260, LONG = 40, STRAY = 6;
-/** The part of the cost that changes when column k is reordered: the gaps on both sides and the column itself. seat is the position, spot is that position from 0 to 1. */
-function columnCost(k: number, column: number[], pulls: Pulls, seat: number[], spot: number[], near: (number | undefined)[]): number {
-  let cost = 0;
-  for (const lines of [pulls.across[k], pulls.across[k + 1]]) for (let i = 0; i < lines.length; i += 1) {
-    const [a, b, weight] = lines[i];
-    cost += LONG * weight * Math.abs(spot[a] - spot[b]);
-    for (let j = i + 1; j < lines.length; j += 1) if ((seat[a] - seat[lines[j][0]]) * (seat[b] - seat[lines[j][1]]) < 0) cost += CROSS;
-  }
-  const arcs = pulls.within[k].map(([a, b]) => seat[a] < seat[b] ? [seat[a], seat[b]] : [seat[b], seat[a]]);
-  arcs.forEach(([low, high], i) => {
-    if (high - low > 1) {
-      // Going round the boxes in between crosses every line that ends on that side, so take the quieter side.
-      const passed = (id: number) => seat[id] > low && seat[id] < high;
-      const right = pulls.across[k].filter(([a]) => passed(a)).length, left = pulls.across[k + 1].filter(([, b]) => passed(b)).length;
-      cost += SKIP * (high - low - 1) + CROSS * Math.min(left, right);
+/**
+ * The part of the cost that changes when column k is reordered: the gaps on both sides and the column itself. What two boxes cost each
+ * other and what each costs in each place is worked out once, so trying an order takes the same time however many lines there are.
+ */
+function columnCost(column: number[], k: number, pulls: Pulls, seat: number[], spot: number[], near: (number | undefined)[]): (order: number[]) => number {
+  const n = column.length, at = new Map(column.map((id, i) => [id, i])), places = column.map((_, i) => (i + 0.5) / n);
+  // Each line as [the box here, the seat and the spot of the box on the other side, the weight].
+  const sides = [pulls.across[k].map(([a, b, w]) => [at.get(a)!, seat[b], spot[b], w]), pulls.across[k + 1].map(([a, b, w]) => [at.get(b)!, seat[a], spot[a], w])];
+  const above = column.map(() => new Float64Array(n)), here = column.map((id, i) => places.map(place =>
+    sides.flat().reduce((sum, [mine, , far, w]) => mine === i ? sum + LONG * w * Math.abs(place - far) : sum, near[id] === undefined ? 0 : STRAY * Math.abs(place - near[id]!))));
+  // Two lines cross when the box above here has its other end below there.
+  for (const lines of sides) for (const [a, there] of lines) for (const [b, other] of lines) if (a !== b && there > other) above[a][b] += CROSS;
+  // Lines that stay in the column. Several between the same two boxes are one arc that counts several times.
+  const arcs = new Map<string, [a: number, b: number, times: number]>();
+  for (const [a, b] of pulls.within[k]) { const [x, y] = [at.get(a)!, at.get(b)!].sort((p, q) => p - q), arc = arcs.get(`${x} ${y}`); if (arc) arc[2] += 1; else arcs.set(`${x} ${y}`, [x, y, 1]); }
+  const inside = [...arcs.values()], right = column.map((_, i) => sides[0].filter(([mine]) => mine === i).length), left = column.map((_, i) => sides[1].filter(([mine]) => mine === i).length), seats = new Int32Array(n);
+  return order => {
+    let cost = 0;
+    for (let i = 0; i < n; i += 1) { const id = order[i]; seats[id] = i; cost += here[id][i]; for (let j = i + 1; j < n; j += 1) cost += above[id][order[j]]; }
+    for (let i = 0; i < inside.length; i += 1) {
+      const [a, b, times] = inside[i], low = Math.min(seats[a], seats[b]), high = Math.max(seats[a], seats[b]);
+      if (high - low > 1) {
+        // Going round the boxes in between crosses every line that ends on that side, so take the quieter side.
+        let onRight = 0, onLeft = 0;
+        for (let j = low + 1; j < high; j += 1) { onRight += right[order[j]]; onLeft += left[order[j]]; }
+        cost += times * (SKIP * (high - low - 1) + CROSS * Math.min(onLeft, onRight));
+      }
+      for (let j = i + 1; j < inside.length; j += 1) {
+        const [c, d, more] = inside[j], lo = Math.min(seats[c], seats[d]), hi = Math.max(seats[c], seats[d]);
+        if ((low < lo && lo < high && high < hi) || (lo < low && low < hi && hi < high)) cost += times * more * CROSS;
+      }
     }
-    for (const [lo, hi] of arcs.slice(i + 1)) if ((low < lo && lo < high && high < hi) || (lo < low && low < hi && hi < high)) cost += CROSS;
-  });
-  for (const id of column) if (near[id] !== undefined) cost += STRAY * Math.abs(spot[id] - near[id]!);
-  return cost;
+    return cost;
+  };
 }
 
-function* permutations(list: number[]): Generator<number[]> {
-  if (list.length <= 1) { yield list; return; }
-  for (let i = 0; i < list.length; i += 1) for (const rest of permutations([...list.slice(0, i), ...list.slice(i + 1)])) yield [list[i], ...rest];
+function permutations(count: number): number[][] {
+  if (count < 2) return [Array.from({ length: count }, (_, i) => i)];
+  return permutations(count - 1).flatMap(rest => Array.from({ length: count }, (_, i) => [...rest.slice(0, i), count - 1, ...rest.slice(i)]));
 }
-const EXHAUST = 7;
-function bestColumn(column: number[], cost: (column: number[]) => number): number[] {
-  let best = column, lowest = cost(column);
-  const consider = (next: number[]) => { const value = cost(next); if (value < lowest - 1e-9) { best = next; lowest = value; return true; } return false; };
-  if (column.length <= EXHAUST) { for (const next of permutations(column)) consider(next); return best; }
-  for (let better = true; better;) {
+const EXHAUST = 7, everyOrder: number[][][] = [];
+/** How many orders one map may try. The first start always gets one full pass; past the limit, the best found so far is kept. */
+const TRIES = 200_000;
+type Budget = { left: number };
+/** The cheapest order of a column, as places in the one given. Of equal ones, the one given wins, then the first found. */
+function bestOrder(count: number, cost: (order: number[]) => number, budget: Budget): number[] {
+  let best = Array.from({ length: count }, (_, i) => i), lowest = cost(best);
+  const consider = (next: number[]) => { budget.left -= 1; const value = cost(next); if (value < lowest - 1e-9) { best = next; lowest = value; return true; } return false; };
+  if (count <= EXHAUST) { for (const next of everyOrder[count] ??= permutations(count)) consider(next); return best; }
+  for (let better = true; better && budget.left > 0;) {
     better = false;
-    for (const id of column) {
+    for (let id = 0; id < count; id += 1) {
       const rest = best.filter(other => other !== id);
       for (let i = 0; i <= rest.length; i += 1) if (consider([...rest.slice(0, i), id, ...rest.slice(i)])) better = true;
     }
@@ -144,17 +162,18 @@ function candidateOrders(seats: Seats, near?: Placed): string[][][] {
   }
   const starts = [plain, plain.map(column => [...column].reverse()), followed];
   if (near) starts.unshift(plain.map(column => [...column].sort((a, b) => (anchors[a] ?? 0.5) - (anchors[b] ?? 0.5) || a - b)));
-  const found = new Map<string, string[][]>();
+  const found = new Map<string, string[][]>(), budget: Budget = { left: TRIES };
   for (const start of starts) for (const inward of [false, true]) {
+    if (found.size && budget.left <= 0) break;
     const order = start.map(column => [...column]), seat: number[] = [], spot: number[] = [];
     const sit = (column: number[]) => column.forEach((id, i) => { seat[id] = i; spot[id] = (i + 0.5) / column.length; });
     order.forEach(sit);
     const turns = order.map((_, k) => k).filter(k => order[k].length > 1);
     if (inward) turns.reverse();
-    for (let round = 0, changed = true; changed && round < 12; round += 1) {
+    for (let round = 0, changed = true; changed && round < 12 && (round === 0 || budget.left > 0); round += 1) {
       changed = false;
       for (const k of turns) {
-        const next = bestColumn(order[k], column => { sit(column); return columnCost(k, column, pulls, seat, spot, anchors); });
+        const next = bestOrder(order[k].length, columnCost(order[k], k, pulls, seat, spot, anchors), budget).map(i => order[k][i]);
         if (next.join() !== order[k].join()) changed = true;
         order[k] = next; sit(next);
       }

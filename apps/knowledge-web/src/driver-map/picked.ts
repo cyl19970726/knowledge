@@ -1,5 +1,9 @@
 // The selection, the date, the open list and whatever is open on top of it live in the address, so the browser's back button works.
-export type Picked = { kind: 'line' | 'node' | 'loop'; id: string } | { kind: 'changes' } | { kind: 'review' } | null;
+import type { DriverMap } from '@commerce/knowledge-contracts/v2';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { lineId } from './layout.ts';
+
+export type Picked = { kind: 'line' | 'node' | 'loop'; id: string } | { kind: 'changes' | 'review' | 'asks' } | null;
 /**
  * A page or a source being read. `said` is what is picked in it: on a page a sentence, or a claim (opening a page from a line lands
  * on the sentence that states it); in a source a passage.
@@ -17,6 +21,13 @@ export type View = {
 };
 export const HOME: View = { at: null, picked: null, trail: [], list: null, by: null, only: null, open: [] };
 
+/** Reading the home page again may draw a line from a newer version of its claim. The one picked is then the newer one. */
+export function followed(map: DriverMap, picked: Picked): Picked {
+  if (picked?.kind !== 'line' || map.edges.some(edge => lineId(edge) === picked.id)) return picked;
+  const next = map.edges.find(edge => picked.id.startsWith(`${edge.claim.id}/`));
+  return next ? { kind: 'line', id: lineId(next) } : picked;
+}
+
 const DEEPEST = 6;
 /** Opening something that is already open underneath goes back to it instead of piling up. */
 export function opened(open: Open[], next: Open): Open[] {
@@ -24,6 +35,7 @@ export function opened(open: Open[], next: Open): Open[] {
   return [...(under < 0 ? open : open.slice(0, under)), next].slice(-DEEPEST);
 }
 
+const PLAIN = ['changes', 'review', 'asks'] as const;
 const isList = (value: string | null): value is ListName => value === 'questions' || value === 'pages' || value === 'sources';
 export function readView(hash: string): View {
   const query = new URLSearchParams(hash.replace(/^#/, '')), open: Open[] = [], list = query.get('list');
@@ -35,7 +47,7 @@ export function readView(hash: string): View {
   const of = (kind: 'line' | 'node' | 'loop'): Picked => query.has(kind) ? { kind, id: query.get(kind)! } : null;
   return {
     at: query.get('at'), list: isList(list) ? list : null, by: query.get('by'), only: query.get('only'), open: open.slice(-DEEPEST),
-    picked: of('line') ?? of('node') ?? of('loop') ?? (query.has('changes') ? { kind: 'changes' } : query.has('review') ? { kind: 'review' } : null),
+    picked: of('line') ?? of('node') ?? of('loop') ?? PLAIN.filter(kind => query.has(kind)).map(kind => ({ kind }))[0] ?? null,
     trail: query.get('trail')?.split('~').filter(Boolean) ?? [],
   };
 }
@@ -43,8 +55,31 @@ export function writeView(view: View): string {
   const query = new URLSearchParams();
   for (const key of ['at', 'list', 'by', 'only'] as const) if (view[key]) query.set(key, view[key]);
   if (view.trail.length) query.set('trail', view.trail.join('~'));
-  if (view.picked?.kind === 'changes' || view.picked?.kind === 'review') query.set(view.picked.kind, '1');
-  else if (view.picked) query.set(view.picked.kind, view.picked.id);
+  if (view.picked) query.set(view.picked.kind, 'id' in view.picked ? view.picked.id : '1');
   for (const { kind, id, said } of view.open) { query.append(kind, id); if (said) query.append('said', said); }
   return query.size ? `#${query}` : '';
+}
+
+const DOWN = ['pointerdown', 'touchstart', 'keydown'] as const, UP = ['pointerup', 'pointercancel', 'touchend', 'touchcancel', 'keyup', 'blur'] as const;
+/** True from the first day a drag or a held key passes until it is let go. A screen reader moves the slider with neither, and is done at once. */
+export function useHeld(): [held: boolean, hold: () => void] {
+  const [held, setHeld] = useState(false), down = useRef(false);
+  useEffect(() => {
+    const press = () => { down.current = true; }, release = () => { down.current = false; setHeld(false); }, settled = () => { if (!down.current) setHeld(false); };
+    // Capturing, so that nothing on the page can keep the release from arriving.
+    for (const name of DOWN) addEventListener(name, press, true);
+    for (const name of UP) addEventListener(name, release, true);
+    addEventListener('change', settled);
+    return () => { for (const name of DOWN) removeEventListener(name, press, true); for (const name of UP) removeEventListener(name, release, true); removeEventListener('change', settled); };
+  }, []);
+  return [held, useCallback(() => setHeld(true), [])];
+}
+/** The address to add to the browser history, so back returns to what was there. The days passed while dragging add none; the day it is let go on does. */
+export function nextStep(view: View, held: boolean, here: string): string | null {
+  const next = writeView(view);
+  return held || next === here ? null : next;
+}
+export function useAddress(view: View, held: boolean, onBack: (view: View) => void): void {
+  useEffect(() => { const back = () => onBack(readView(location.hash)); addEventListener('popstate', back); return () => removeEventListener('popstate', back); }, [onBack]);
+  useEffect(() => { const next = nextStep(view, held, location.hash); if (next !== null) history.pushState(null, '', next || location.pathname + location.search); }, [view, held]);
 }

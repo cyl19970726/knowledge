@@ -14,15 +14,16 @@ export function useDay(readMap: ReadMap, now: DriverMap, stops: Stop[], index: n
   const read = (asOf: string) => readMap({ questionId: now.question.id, asOf }), asOf = stops[index].asOf;
   const [days, setDays] = useState<ReadonlyMap<string, DriverMap>>(() => {
     const first = asOf === now.asOf ? now : read(asOf);
-    return new Map([[now.asOf, now], ...(first instanceof Promise ? [] : [[asOf, first] as const])]);
+    return new Map(first instanceof Promise ? [] : [[asOf, first]]);
   });
   const [failed, setFailed] = useState<string | null>(null), [attempt, setAttempt] = useState(0);
-  const here = days.get(asOf);
+  // The current map comes with the home page, which may be read again.
+  const here = asOf === now.asOf ? now : days.get(asOf);
   useEffect(() => {
     let wanted = true;
     setFailed(null);
     const timer = setTimeout(() => {
-      for (const day of wantedDays(stops, index)) if (!days.has(day)) Promise.resolve(read(day)).then(
+      for (const day of wantedDays(stops, index)) if (day !== now.asOf && !days.has(day)) Promise.resolve(read(day)).then(
         map => setDays(before => before.has(day) ? before : new Map(before).set(day, map)),
         () => { if (wanted && day === asOf) setFailed(day); });
     }, here ? 0 : REST);

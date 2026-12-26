@@ -2,6 +2,7 @@ import type { Claim, DriverMap, Page, Sentence } from '@commerce/knowledge-contr
 import { useEffect, useRef } from 'react';
 import { Backing, Evidence, LineKind, Odds, QuestionDetail, Quote, Tagged, type OpenSource } from './Evidence.tsx';
 import type { OpenPage } from './DetailPanel.tsx';
+import { JustChanged } from './Guard.tsx';
 import { lineId } from './layout.ts';
 import { stopsOf } from './past.ts';
 import type { Picked } from './picked.ts';
@@ -10,10 +11,10 @@ import { Sheet } from './Sheet.tsx';
 import { usePage, useSource } from './sources.ts';
 import { KIND_WORD, KindGlyph } from './stroke.tsx';
 import type { HomeData, ReadPage, ReadSource, Ref } from './types.ts';
-import { dayOf, dayWord, loopsWith, maybeClaim, momentWord, PAGE_KIND, QUESTION_STATE, relationIn, relationOf } from './words.ts';
+import { claimOf, dayOf, dayWord, loopsWith, momentWord, PAGE_KIND, QUESTION_STATE, relationIn, relationOf } from './words.ts';
 
 type Props = { data: HomeData; map: DriverMap; /** The date the page is read as of; null is now. */ at: string | null; pageId: string; said: string | null; wide: boolean; back: string;
-  readPage: ReadPage; readSource: ReadSource; onSay: (said: string | null) => void; onPage: OpenPage; onSource: OpenSource; onBack: () => void; onPick: (picked: Picked) => void };
+  readPage: ReadPage; readSource: ReadSource; onSay: (said: string | null) => void; onPage: OpenPage; onSource: OpenSource; onBack: () => void; onPick: (picked: Picked) => void; onAgain: () => Promise<void> };
 type Mark = '改了' | '新加';
 
 /** A page, sentence by sentence. Picking a sentence shows the passages it stands on. */
@@ -26,7 +27,7 @@ export function PageView(props: Props) {
   </>}>{page && <PageBody {...props} page={page} past={past} />}</Reader>;
 }
 
-const claimIn = (data: HomeData, sentence: Sentence) => maybeClaim(data, sentence.claim);
+const claimIn = (data: HomeData, sentence: Sentence) => claimOf(data, sentence.claim);
 /** What this round did to a sentence, as the round reports it. */
 export function markOf(data: HomeData, sentence: Sentence): Mark | null {
   const change = sentence.claim && data.rounds.at(-1)?.changes.find(item => item.claim && lineId({ claim: item.claim }) === lineId({ claim: sentence.claim! }));
@@ -64,7 +65,7 @@ function PageBody(props: Props & { page: Page; past: boolean }) {
   const panel = spotted ? <SentenceDetail {...props} sentence={spotted} /> : question ? <QuestionDetail question={question} /> : null;
   return <div className="dm-page-body">
     <div className="dm-paper" ref={body}>
-      {linked.length > 0 && <nav className="dm-linked" aria-label="连着的页"><b>连着</b>{linked.map(({ name, pageRef }) => <button key={pageRef.objectId} type="button" onClick={() => onPage(pageRef)}>{name}</button>)}</nav>}
+      {linked.length > 0 && <nav className="dm-linked" aria-label="连着的页"><b>连着</b>{linked.map(({ name, pageRef }) => <button key={pageRef.objectId} type="button" data-focus={`page:${pageRef.objectId}`} onClick={() => onPage(pageRef)}>{name}</button>)}</nav>}
       {page.legacy && <div className="dm-legacy">{page.legacy.body}</div>}
       {lead.length > 0 && <ul className="dm-says dm-lead" aria-label="现在的看法">{lead.map(row)}</ul>}
       {rest.length > 0 && <ul className="dm-says">{rest.map(row)}</ul>}
@@ -103,8 +104,9 @@ function Origin({ readSource, cite, more, now }: { readSource: ReadSource; cite:
   return <span className="dm-origin">{publisher ?? '不知道谁发的'}{publishedAt && `，${dayWord(publishedAt, now)}`}{more > 0 && `，另有 ${more} 处`}</span>;
 }
 
-function SentenceDetail({ data, map, sentence, readSource, onSource, onPick }: Props & { sentence: Sentence }) {
+function SentenceDetail({ data, map, sentence, readSource, onSource, onPick, onAgain }: Props & { sentence: Sentence }) {
   const claim = claimIn(data, sentence), now = data.now.asOf, edge = claim && map.edges.find(item => lineId(item) === lineId({ claim }));
+  if (sentence.claim && !claim) return <><h2>{sentence.text}</h2><JustChanged key={sentence.id} onAgain={onAgain} /></>;
   if (!claim) return <><h2>{sentence.text}</h2><div className="dm-quotes">{sentence.cites.map(cite => <Quote key={`${cite.sourceRef.objectId}#${cite.passage}`} {...{ readSource, onSource, now }} cites={[cite]} stance="cited" />)}</div></>;
   return <>
     <h2>{claim.text}</h2>

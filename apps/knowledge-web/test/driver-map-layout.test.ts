@@ -126,3 +126,33 @@ test('loop labels cover neither boxes nor each other', () => {
     spots.forEach((a, i) => spots.slice(i + 1).forEach(b => assert.ok(Math.abs(a.x - b.x) >= 104 || Math.abs(a.y - b.y) >= 30)));
   }
 });
+
+/** Fourteen boxes in the given columns, joined by as many lines as asked for. */
+function crowdedMap(lines: number, seed: number): DriverMap {
+  const roll = dice(seed), layers = [0, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3];
+  const nodes: MapNode[] = layers.map((layer, i) => ({ id: `n${i}`, name: `点${i}`, pageRef: null, layer: layer as MapNode['layer'], kind: i === 0 ? 'topic' : 'thing', questionId: null, near: null, changed: false })), edges: MapEdge[] = [];
+  const join = (from: number, to: number) => edges.push({ claim: { id: `c${edges.length}`, version: 'v1' }, from: `n${from}`, to: `n${to}`, direction: 'pushes', weight: 1 + roll(3) as 1 | 2 | 3, solid: true, changed: false });
+  for (let i = 1; i < nodes.length; i += 1) { const nearer = layers.flatMap((layer, to) => layer === layers[i] - 1 ? [to] : []); join(i, nearer[roll(nearer.length)]); }
+  while (edges.length < lines) { const from = 1 + roll(13), to = roll(14); if (from !== to && layers[from] <= layers[to] + 1) join(from, to); }
+  return { question: { id: 'q', text: '题' }, asOf: '2026-01-01', round: 1, nodes, edges, loops: [], hidden: 0, underReview: 0, goBackTo: [] };
+}
+
+test('40 lines are laid out within 0.1 s, and 150 lines do not hold up the page', () => {
+  const took = (lines: number) => Math.min(...[1, 2, 3].map(seed => { const map = crowdedMap(lines, seed), start = performance.now(); assertTidy(layoutMap(map, SIZE), `${lines} lines`); return performance.now() - start; }));
+  took(40);
+  const few = took(40), many = took(150);
+  assert.ok(few < 100, `40 lines took ${few.toFixed(0)} ms`);
+  assert.ok(many < 1000, `150 lines took ${many.toFixed(0)} ms`);
+});
+
+test('what changed since stands beside its line, not on it', () => {
+  for (const { name, home, map } of every) {
+    const layout = layoutMap(map, SIZE, { frames: framesOf(home, map) });
+    for (const route of layout.routes.filter(route => map.edges.some(edge => lineId(edge) === route.id))) {
+      const tag = { key: 'since', lines: [route.id], w: 76, h: 26, beside: true }, at = placeTags(layout, [tag]).get('since');
+      assert.ok(at, `${name} ${route.id}`);
+      const covered = route.points.some(point => Math.abs(point.x - at.x) < tag.w / 2 && Math.abs(point.y - at.y) < tag.h / 2);
+      assert.ok(!covered, `${name}: the tag covers ${route.id}`);
+    }
+  }
+});

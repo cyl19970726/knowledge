@@ -53,7 +53,7 @@ export function buildHome(script: Script): Sample {
     lease: question.state === 'taken' ? { id: question.id, takenBy: writer.principalId, expiresAt: script.now } : null }))];
   const { modelCalls, ...round } = script.round, unknown = { state: 'unknown' as const, reason: 'synthetic' };
   return { maps, ...serve({
-    maps, claims, questions, sources, limits: { modelCallsPerDay: script.modelCallsPerDay }, pageIds: pageNames(script, claims), pageAt: (name, asOf) => pageOf(script, claims, name, asOf ?? script.now),
+    maps, claims, claimsAt: (asOf = script.now) => claims.filter(claim => claim.times.learned <= asOf && (claim.replacedBy === null || claims.find(next => next.id === claim.replacedBy!.id)!.times.learned > asOf)), questions, sources, limits: { modelCallsPerDay: script.modelCallsPerDay }, pageIds: pageNames(script, claims), pageAt: (name, asOf) => pageOf(script, claims, name, asOf ?? script.now),
     rounds: [{ ...round, round: maps.at(-1)!.round, endedAt: null, spent: { modelCalls: { state: 'known', value: modelCalls }, tokens: unknown, money: unknown } }],
   }) };
 }

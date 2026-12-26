@@ -14,8 +14,8 @@ export function Top({ data, topic, wide, then, reading, side, asks, onSide, on, 
     <h1 className="dm-unseen">谁在推着「{topic}」</h1>
     {round && <p className="dm-round"><StepRing step={step} /><strong>第 {then ?? round.round} 圈</strong>{step && <span>走到{STEP[step]}</span>}</p>}
     {side && asks > 0 && <Switch label="题" options={[{ id: 'map', name: '图' }, { id: 'questions', name: `小题 ${asks}` }]} on={side} onPick={onSide} />}
-    {wide && <Calls data={data} />}
-    {then === null && !reading && round && round.changes.length > 0 && <button type="button" className="dm-changes" aria-pressed={on} onClick={onChanges}><b className="dm-new" aria-hidden="true">变</b>这一圈变了 {round.changes.length} 处</button>}
+    {wide && then === null && <Calls data={data} />}
+    {then === null && !reading && round && round.changes.length > 0 && <button type="button" className="dm-changes" data-focus="changes" aria-pressed={on} onClick={onChanges}><b className="dm-new" aria-hidden="true">变</b>这一圈变了 {round.changes.length} 处</button>}
     {data.synthetic && <span className="dm-synthetic">示例，内容是编的</span>}
   </header>;
 }
