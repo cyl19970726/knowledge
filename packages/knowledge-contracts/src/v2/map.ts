@@ -18,7 +18,8 @@ export interface DriverMapInput {
 
 /** Code-unit order: the same on every machine, unlike localeCompare. */
 const order = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
-const nameKey = (name: string) => name.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLowerCase();
+/** One name, however it is spaced, cased or set in full width. */
+export const nameKey = (name: string) => name.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLowerCase();
 const version = (claim: Claim) => `${claim.id}/${claim.version}`;
 type Drive = Claim & { drives: NonNullable<Claim['drives']> };
 

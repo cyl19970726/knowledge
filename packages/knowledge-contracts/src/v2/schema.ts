@@ -432,7 +432,7 @@ export const PutBackResultSchema = z.discriminatedUnion('what', [
 ]);
 export type PutBackResult = z.infer<typeof PutBackResultSchema>;
 
-/** `merged` means the library already had this question, and `question` is that one. */
+/** `merged` means the library already had this question, and `question` is that one. The words are the same but for full or half width, spaces, and `?`, `.` or `!` at the end. */
 export const PutQuestionResultSchema = z.strictObject({ question: QuestionSchema, merged: z.boolean() });
 export const TakeQuestionRequestSchema = z.strictObject({ taker: Text(200), can: z.array(z.enum(['find_sources', 'write_report', 'try_it'])).min(1).max(3), leaseSeconds: z.int().min(60).max(86_400) });
 export const AssignmentSchema = z.strictObject({
