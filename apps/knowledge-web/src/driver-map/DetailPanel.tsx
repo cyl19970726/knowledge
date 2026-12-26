@@ -68,6 +68,11 @@ export const verdictThen = (map: DriverMap, latest: DriverMap): string => {
   const [was, is] = [map, latest].map(each => endsOf(heaviest(each)).map(id => nameIn(each, id))), then = isWhich(was), now = isWhich(is);
   if (!was.length) return is.length ? `那时还没看到谁在影响它，现在看影响最大的${now}。` : '那时还没看到谁在影响它。';
   if (was.length === is.length && was.every(name => is.includes(name))) return `影响最大的，那时候就${was.length > NAMED ? `有这 ${was.length} 样` : then}。`;
+  if (was.length > NAMED && is.length > NAMED) {
+    // Two counts would not tell what is different.
+    const gone = was.filter(name => !is.includes(name)).length, more = is.length - was.length + gone;
+    return `影响最大的，那时有 ${was.length} 样，${[gone === was.length ? '现在都不算了' : gone && `其中 ${gone} 样现在不算了`, more && `${gone ? '又' : '现在又'}多了 ${more} 样`].filter(Boolean).join('，')}。`;
+  }
   return is.length ? `那时以为影响最大的${then}，现在看${now}。` : `那时以为影响最大的${then}，现在不算了。`;
 };
 function Overview({ data, map, onPick }: PanelProps) {

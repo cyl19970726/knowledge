@@ -1,9 +1,9 @@
 // A button that was pressed may be gone once it has done its work, and the focus with it. This puts the focus where the reader now is.
 import { useEffect, useRef } from 'react';
-import type { Picked, View } from './picked.ts';
+import { pickedKey, type View } from './picked.ts';
 
-export const pickedKey = (picked: NonNullable<Picked>): string => 'id' in picked ? `${picked.kind}:${picked.id}` : picked.kind;
-const isOther = (was: Picked, is: Picked) => (was && pickedKey(was)) !== (is && pickedKey(is));
+/** Picked just now, be it the same thing again. */
+const isPicked = (was: View, is: View) => is.picked !== null && is.picked !== was.picked;
 /** A fixed part of the page, or the button that carries this key. A key holds names people wrote, so it is compared and never made part of a selector. */
 export type Place = { css: string } | { key: string };
 const TITLE: Place = { css: '.dm-page-head h2' }, SAID: Place = { css: '.dm-page-body [aria-pressed="true"]' }, PANEL: Place = { css: '.dm-detail > h2' }, MAP: Place = { css: '[data-spot][tabindex="0"], .dm-focus' };
@@ -12,12 +12,17 @@ const TITLE: Place = { css: '.dm-page-head h2' }, SAID: Place = { css: '.dm-page
 export function landing(was: View, is: View): Place[] {
   const left = was.open.at(-1);
   if (is.open.length > was.open.length) return [TITLE];
-  // On a phone the button that opened it may be in a sheet that is down by now; what it was about is still marked.
-  if (left && is.open.length < was.open.length) return [{ key: `${left.kind}:${left.id}` }, ...is.open.length ? [SAID, TITLE] : [PANEL, MAP]];
+  if (left && is.open.length < was.open.length) {
+    const opener = { key: `${left.kind}:${left.id}` };
+    // On a phone the button that opened it may be in a sheet that is down by now; what it was about is still marked.
+    if (is.open.length) return [opener, SAID, TITLE];
+    // Seeing a line on the map closes the page as well, but it is no way back.
+    return isPicked(was, is) ? [PANEL] : [opener, PANEL, MAP];
+  }
   if (is.open.length) return is.open.at(-1)!.id === left?.id ? [] : [TITLE];
   if (is.list !== was.list) return [];
   if (was.picked && !is.picked) return [{ key: pickedKey(was.picked) }, MAP];
-  if (is.picked && isOther(was.picked, is.picked)) return [PANEL];
+  if (isPicked(was, is)) return [PANEL];
   if (is.trail.length < was.trail.length) return [{ key: `further:${was.trail.at(-1)}` }, MAP];
   return is.trail.length > was.trail.length ? [MAP] : [];
 }
@@ -27,7 +32,7 @@ export function landing(was: View, is: View): Place[] {
  */
 export function follows(was: View, is: View, byKey: boolean, inSheet: boolean): boolean {
   if (is.open.length < was.open.length) return inSheet;
-  return byKey && is.open.length === 0 && is.list === was.list && is.picked !== null && isOther(was.picked, is.picked);
+  return byKey && is.open.length === 0 && is.list === was.list && isPicked(was, is);
 }
 /** A key, or a screen reader, whose press arrives as a click that no pointer made. */
 export const byKey = (event: { type: string; detail?: number }, before: boolean): boolean => event.type === 'keydown' || (event.type === 'click' && (before || event.detail === 0));

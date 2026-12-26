@@ -11,7 +11,7 @@ export type Picked = { kind: 'line' | 'node' | 'loop'; id: string } | { kind: 'c
 export type Open = { kind: 'page' | 'source'; id: string; said: string | null };
 export type ListName = 'questions' | 'pages' | 'sources';
 export type View = {
-  at: string | null; picked: Picked; trail: string[];
+  at: string | null; /** Picking makes a new one, even of what is picked already. Everything else keeps the one there is, so it shows whether the reader has just picked. */ picked: Picked; trail: string[];
   /** Null is the map. */
   list: ListName | null;
   /** How the list is grouped, and the one kind it is narrowed to. */
@@ -25,8 +25,11 @@ export const HOME: View = { at: null, picked: null, trail: [], list: null, by: n
 
 /** Every change lowers the sheet, but for the tap that raises it. */
 export const changed = (view: View, change: Partial<View>): View => ({ ...view, raised: false, ...change });
-/** Picks something in the page or source in front. */
-export const tapped = (view: View, said: string): View => changed(view, { open: view.open.map((item, i) => i === view.open.length - 1 ? { ...item, said } : item), raised: true });
+/** Picks something in the page or source in front. A wide screen shows it beside the page and has no sheet to raise. */
+export const tapped = (view: View, said: string, wide: boolean): View => changed(view, { open: view.open.map((item, i) => i === view.open.length - 1 ? { ...item, said } : item), raised: !wide });
+export const pickedKey = (picked: NonNullable<Picked>): string => 'id' in picked ? `${picked.kind}:${picked.id}` : picked.kind;
+/** The view an address asks for. What was picked already is not picked again. */
+export const returned = (before: View, view: View): View => before.picked && view.picked && pickedKey(before.picked) === pickedKey(view.picked) ? { ...view, picked: before.picked } : view;
 
 /** Reading the home page again may draw a line from a newer version of its claim. The one picked is then the newer one. */
 export function followed(map: DriverMap, picked: Picked): Picked {
@@ -93,4 +96,17 @@ export function nextStep(view: View, held: boolean, here: string): { how: 'push'
 export function useAddress(view: View, held: boolean, onBack: (view: View) => void): void {
   useEffect(() => { const back = () => onBack(readView(location.hash)); addEventListener('popstate', back); return () => removeEventListener('popstate', back); }, [onBack]);
   useEffect(() => { const next = nextStep(view, held, location.hash); if (next) history[`${next.how}State`](null, '', next.hash || location.pathname + location.search); }, [view, held]);
+}
+
+type Change = Partial<View> | ((before: View) => Partial<View>);
+/** What is shown, kept in the address, and the ways to change it. */
+export function useView(wide: boolean, initial?: Partial<View>) {
+  const [view, setView] = useState<View>(() => ({ ...readView(typeof location === 'undefined' ? '' : location.hash), ...initial })), [held, onHold] = useHeld();
+  // A sheet belongs to the narrow page it was raised on. When the window turns wide or narrow it goes down.
+  const [width, setWidth] = useState(wide);
+  if (width !== wide) { setWidth(wide); setView(changed(view, {})); }
+  useAddress(view, held, useCallback(next => setView(before => returned(before, next)), []));
+  const go = useCallback((change: Change) => setView(before => changed(before, typeof change === 'function' ? change(before) : change)), []);
+  const onSay = useCallback((said: string) => setView(before => tapped(before, said, wide)), [wide]);
+  return { view, onHold, go, onSay };
 }

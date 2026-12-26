@@ -2,14 +2,14 @@ import type { Cite, Claim, ClaimRef, DriverMap, Page, Source } from '@commerce/k
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { isValidElement } from 'react';
+import { isValidElement, useState } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { DriverMapHome } from '../src/driver-map/DriverMapHome.tsx';
 import { layoutMap, lineId } from '../src/driver-map/layout.ts';
 import { changeWord, sinceThen, stopsOf } from '../src/driver-map/past.ts';
-import { changed, followed, HOME, nextStep, opened, readView, tapped, writeView, type View } from '../src/driver-map/picked.ts';
+import { changed, followed, HOME, nextStep, opened, pickedKey, readView, returned, tapped, useView, writeView, type View } from '../src/driver-map/picked.ts';
 import { wantedDays } from '../src/driver-map/days.ts';
-import { byKey, find, follows, landing, pickedKey, settle, type Place } from '../src/driver-map/focus.ts';
+import { byKey, find, follows, landing, settle, type Place } from '../src/driver-map/focus.ts';
 import { Guard } from '../src/driver-map/Guard.tsx';
 import { demoHome } from '../src/driver-map/demo.ts';
 import { letterOf } from '../src/driver-map/letters.ts';
@@ -208,7 +208,7 @@ test('on a phone, arriving at a sentence or a passage marks it, and only a tap r
     const arrived = viewOf(shown), said = arrived.open[0].said!;
     assert.doesNotMatch(draw(shown, false), /<dialog/, 'opening it from a card');
     assert.match(draw(shown, false), marked);
-    const raised = tapped(arrived, said), other = tapped(arrived, 's2');
+    const raised = tapped(arrived, said, false), other = tapped(arrived, 's2', false);
     assert.match(draw(raised, false), /<dialog/, 'tapping it');
     assert.match(draw(raised, false), marked);
     assert.equal(nextStep(raised, false, writeView(arrived)), null, 'raising a sheet is no step');
@@ -221,6 +221,25 @@ test('on a phone, arriving at a sentence or a passage marks it, and only a tap r
     const deeper = changed(raised, { open: opened(raised.open, { kind: 'page', id: '收成', said: null }) });
     assert.equal(changed(deeper, { open: deeper.open.slice(0, -1) }).raised, false, 'coming back from something opened in the sheet');
   }
+});
+
+test('a tap on a wide screen raises nothing, and a sheet goes down when the window turns wide or narrow', () => {
+  // What is on the screen after each step, once it has settled. A server renders again as long as something changes, so no browser is needed.
+  const walk = (steps: ((view: ReturnType<typeof useView>, setWide: (wide: boolean) => void) => void)[], start: boolean) => {
+    const seen: boolean[] = [];
+    const Steps = () => {
+      const [wide, setWide] = useState(start), [turn, setTurn] = useState(0), shown = useView(wide, viewOf({ page: '防水层' })), at = Math.floor(turn / 3);
+      if (turn % 3 === 1) seen.push(shown.view.raised);
+      if (turn % 3 === 2 && at < steps.length) steps[at](shown, setWide);
+      if (at <= steps.length) setTurn(turn + 1);
+      return null;
+    };
+    renderToStaticMarkup(<Steps />);
+    return seen;
+  };
+  assert.deepEqual(walk([({ onSay }) => onSay('s2'), (_, setWide) => setWide(false)], true), [false, false, false], 'picked on a wide screen, then made narrow');
+  assert.deepEqual(walk([({ onSay }) => onSay('s2'), (_, setWide) => setWide(true), (_, setWide) => setWide(false)], false), [false, true, false, false], 'raised on a phone, turned on its side and back');
+  assert.deepEqual(walk([({ onSay }) => onSay('s2'), ({ go }) => go({})], false), [false, true, false], 'closed');
 });
 
 test('an explanation and a forecast open the claims they lean on', () => {
@@ -514,6 +533,11 @@ test('the focus goes where the reader now is', () => {
   const deeper = { ...reading, open: [page, { kind: 'source', id: 'a-notice-1014/v1', said: 'p3' }] } as View;
   assert.deepEqual(landing(deeper, reading), [{ key: 'source:a-notice-1014/v1' }, { css: '.dm-page-body [aria-pressed="true"]' }, { css: '.dm-page-head h2' }], 'or to the sentence whose sheet held that button');
   assert.deepEqual(landing(HOME, { ...HOME, at: '2025-06-05' }), [], 'moving through the days leaves the focus on the slider');
+  // From the sheet of a sentence, "see this line on the map" closes the page too. Often it is the very line the page was opened from.
+  for (const id of ['seal-roof-2/v1', 'growers-money/v1']) assert.deepEqual(landing(reading, { ...HOME, picked: { kind: 'line', id } }), [{ css: '.dm-detail > h2' }], 'picking a line in a page is no way back');
+  const back = returned(reading, readView(writeView(picked)));
+  assert.deepEqual(back, picked);
+  assert.deepEqual(landing(reading, back)[0], { key: 'page:防水层' }, 'the back button of the browser is');
   // The places named above are on the page.
   const markup = draw(picked);
   for (const text of ['data-spot="line:seal-roof-2/v1"', 'data-focus="page:防水层"', 'class="dm-pane dm-detail"']) assert.ok(markup.includes(text), text);
@@ -535,12 +559,21 @@ test('a key that opens something takes the focus into the panel, and a pointer l
     const { page, go } = stand(), onMap = page.put('g', 'map', { spot: 'line:seal-roof-2/v1' }), title = page.put('H2', '.dm-detail > h2');
     onMap.focus(); go(HOME, picked, key);
     assert.equal(page.activeElement, key ? title : onMap, key ? 'Enter on a line' : 'a click on a line');
+    if (!key) {
+      go(picked, { ...picked, picked: { ...line } }, false);
+      assert.equal(page.activeElement, onMap, 'a click on it again');
+      go(picked, { ...picked, picked: { ...line } }, true);
+      assert.equal(page.activeElement, title, 'Enter on a line that was clicked before');
+    }
     page.activeElement = page.body; go(picked, HOME, key);
     assert.equal(page.activeElement, onMap, 'closing the panel');
   }
   const sheet = stand(), close = sheet.page.put('BUTTON', 'close'), opener = sheet.page.put('BUTTON', 'sheet', { focus: 'page:防水层' });
   close.focus(); sheet.go(reading, picked, false, true);
   assert.equal(sheet.page.activeElement, opener, 'the sheet that came back focused its close button; the one that was used gets it');
+  const card = stand(), shut = card.page.put('BUTTON', 'close'), heading = card.page.put('H2', '.dm-detail > h2'); card.page.put('BUTTON', 'sheet', { focus: 'page:防水层' });
+  shut.focus(); card.go(reading, { ...HOME, picked: { ...line } }, false, true);
+  assert.equal(card.page.activeElement, heading, 'a line seen on the map from a page starts at the title of its card');
   const bar = stand(), tab = bar.page.put('BUTTON', 'bar'); bar.page.put('BUTTON', 'row', { focus: 'page:防水层' });
   tab.focus(); bar.go(reading, { ...HOME, list: 'pages' }, true);
   assert.equal(bar.page.activeElement, tab, 'going somewhere else from the bar leaves the focus on the bar');
@@ -622,8 +655,8 @@ test('the headline says what weighs most and what holds that back, and a day wit
 test('the headline names each thing once, and counts them when there are more than three', () => {
   const topic = topicOf(now), base = now.edges[0], thing = now.nodes.find(node => node.kind === 'thing')!;
   /** Two lines from every cause to the topic, and `held` more things holding the first one back. */
-  const crowd = (causes: number, held: number, prefix = ''): DriverMap => {
-    const node = (id: string, layer: number) => ({ ...thing, id: `${prefix}${id}`, name: `第 ${id} 样`, pageRef: null, layer: layer as 1 }), ids = Array.from({ length: causes }, (_, i) => String(i + 1)), holds = Array.from({ length: held }, (_, i) => String(i + 11));
+  const crowd = (causes: number, held: number, prefix = '', first = 1): DriverMap => {
+    const node = (id: string, layer: number) => ({ ...thing, id: `${prefix}${id}`, name: `第 ${id} 样`, pageRef: null, layer: layer as 1 }), ids = Array.from({ length: causes }, (_, i) => String(i + first)), holds = Array.from({ length: held }, (_, i) => String(i + 11));
     const edge = (from: string, to: string, direction: 'pushes' | 'holds_back', i: number) => ({ ...base, claim: { id: `c${from}-${i}`, version: 'v1' }, from: `${prefix}${from}`, to, direction, weight: 3 as const });
     return { ...now, nodes: [topic, ...ids.map(id => node(id, 1)), ...holds.map(id => node(id, 2))], edges: [...ids.flatMap(id => [edge(id, topic.id, 'pushes', 0), edge(id, topic.id, 'pushes', 1)]), ...holds.flatMap((id, i) => [edge(id, `${prefix}1`, 'holds_back', i), edge(id, `${prefix}1`, 'holds_back', i + 50)])], loops: [] };
   };
@@ -634,6 +667,11 @@ test('the headline names each thing once, and counts them when there are more th
   assert.equal(verdictThen(crowd(6, 0), crowd(1, 0)), '那时以为影响最大的有 6 样，现在看是第 1 样。');
   assert.equal(verdictThen(crowd(2, 0), crowd(5, 0)), '那时以为影响最大的是第 1 样和第 2 样，现在看有 5 样。');
   assert.equal(verdictThen(crowd(6, 0), crowd(6, 0, 'page:')), '影响最大的，那时候就有这 6 样。', 'the same things, though they have pages by now');
+  // Six and six, but not the same six.
+  assert.equal(verdictThen(crowd(6, 0), crowd(6, 0, '', 3)), '影响最大的，那时有 6 样，其中 2 样现在不算了，又多了 2 样。');
+  assert.equal(verdictThen(crowd(6, 0), crowd(4, 0)), '影响最大的，那时有 6 样，其中 2 样现在不算了。');
+  assert.equal(verdictThen(crowd(4, 0), crowd(6, 0)), '影响最大的，那时有 4 样，现在又多了 2 样。');
+  assert.equal(verdictThen(crowd(4, 0), crowd(5, 0, '', 5)), '影响最大的，那时有 4 样，现在都不算了，又多了 5 样。');
   // The rows below still name every line.
   const many = crowd(6, 0), markup = asideOf(draw({}, true, { ...sample, data: { ...home, now: many } }));
   assert.match(markup, /影响最大的有 6 样。/);

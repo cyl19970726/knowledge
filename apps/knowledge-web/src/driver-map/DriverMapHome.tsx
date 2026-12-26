@@ -13,7 +13,7 @@ import { PageList } from './PageList.tsx';
 import { PageView } from './PageView.tsx';
 import { stopsOf } from './past.ts';
 import { PhoneMap } from './PhoneMap.tsx';
-import { changed, followed, HOME, opened, readView, tapped, useAddress, useHeld, type Picked, type View } from './picked.ts';
+import { followed, HOME, opened, useView, type Picked, type View } from './picked.ts';
 import { QuestionList } from './QuestionList.tsx';
 import { splitFrom } from './questions.ts';
 import { Waiting } from './Reader.tsx';
@@ -38,10 +38,8 @@ function Home({ data: first, readHome, readMap, readPage, readSource, listPages,
   const [again, setAgain] = useState<HomeData | null>(null), data = again ?? first;
   const onAgain = useCallback(async () => setAgain(await readHome()), [readHome]);
   const screenWide = useSyncExternalStore(watchWidth, () => matchMedia(WIDE).matches, () => true), wide = fixedWide ?? screenWide;
-  const [view, setView] = useState<View>(() => ({ ...readView(typeof location === 'undefined' ? '' : location.hash), ...initial })), [held, onHold] = useHeld();
-  useAddress(view, held, setView);
+  const { view, onHold, go, onSay } = useView(wide, initial);
   useFocusBack(view);
-  const go = useCallback((change: Partial<View>) => setView(before => changed(before, change)), []);
 
   const stops = useMemo(() => stopsOf(data.now), [data.now]), found = stops.findIndex(stop => stop.asOf === view.at), index = found < 0 ? stops.length - 1 : found, past = index < stops.length - 1, at = past ? stops[index].asOf : null;
   const day = useDay(readMap, data.now, stops, index), { map, waiting } = day, asks = useMemo(() => splitFrom(data).length, [data]);
@@ -51,10 +49,10 @@ function Home({ data: first, readHome, readMap, readPage, readSource, listPages,
 
   // Picking something on the map leaves whatever was open on top of it.
   const onPick = useCallback((next: Picked) => go({ picked: next, list: null, open: [] }), [go]);
-  const onPage = useCallback<OpenPage>((page, said) => setView(before => changed(before, { open: opened(before.open, { kind: 'page', id: page.objectId, said: said ?? null }) })), []);
+  const onPage = useCallback<OpenPage>((page, said) => go(({ open }) => ({ open: opened(open, { kind: 'page', id: page.objectId, said: said ?? null }) })), [go]);
   const known = useRef(new Map<string, Ref>());
-  const onSource = useCallback<OpenSource>((source, passage) => { known.current.set(refKey(source), source); setView(before => changed(before, { open: opened(before.open, { kind: 'source', id: refKey(source), said: passage || null }) })); }, []);
-  const reading = { data, at, wide, back: BACK[under?.kind ?? view.list ?? 'map'], raised: view.raised, onSay: (said: string) => setView(before => tapped(before, said)), onLower: () => go({}), onPage, onBack: () => setView(before => changed(before, { open: before.open.slice(0, -1) })) };
+  const onSource = useCallback<OpenSource>((source, passage) => { known.current.set(refKey(source), source); go(({ open }) => ({ open: opened(open, { kind: 'source', id: refKey(source), said: passage || null }) })); }, [go]);
+  const reading = { data, at, wide, back: BACK[under?.kind ?? view.list ?? 'map'], raised: view.raised, onSay, onLower: () => go({}), onPage, onBack: () => go(({ open }) => ({ open: open.slice(0, -1) })) };
   const list = { data, by: view.by, only: view.only, onView: go };
   const onMap = !front && view.list === null, turn = useMemo(() => ({}), [view, data, map]);
   const panel = <Guard what="点中的" resets={turn}><DetailPanel {...{ readSource, data, map, picked, onPick, onPage, onSource, onAgain }} /></Guard>;
