@@ -35,6 +35,7 @@ test('publisher and day stand under the name of whoever sent the source, and wha
   assert.deepEqual([better.kept,better.features.publisher],[[],'合成船务局'],'what an agent got wrong can be put right');
   const person=sent(null);assert.deepEqual([person.publisher,person.by.publisher],['合成船务',undefined]);
   assert.deepEqual(applyFeatures(person,{publisher:'合成别家',publishedAt:'2026-01-01'},{model:'model-b'}).kept,['publisher','publishedAt'],'what a person said stays');
+  const service=sent('program'),other={publisher:'合成别家'};assert.deepEqual([service.by.publisher,applyFeatures(service,other,{model:'model-b'}).kept,applyFeatures(service,other,null).features.publisher],['program',['publisher'],'合成别家'],'what a service sent, only a person changes');
   assert.deepEqual(applyFeatures(sent(UNDECLARED),{publisher:'合成别家'},{model:'model-b'}).kept,[],'nobody vouches for a sender without a name');
   for(const sender of [null,UNDECLARED]){
     const empty=sent(sender,{publisher:null,publishedAt:null});
