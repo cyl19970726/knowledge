@@ -204,7 +204,7 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 
 | 口 | 做什么 | 权限动作 | 要幂等键 |
 | --- | --- | --- | --- |
-| `/put-question` | 放一道题。问的是同一样东西、上一级也相同、只差空格、标点、大小写、全半角的，并成一道 | `questions:write` | 要 |
+| `/put-question` | 放一道题。问的是同一样东西、上一级也相同、只差空格、标点、大小写、全半角的，并成一道；会变意思的不并，像 GB 和 Gb、1.5 和 15、-5 和 5 | `questions:write` | 要 |
 | `/take-question` | 领一道题，带一张有期限的租约 | `questions:take` | 要 |
 | `/questions` | 按放进来的先后翻整本账，也能看早先某一刻的样子 | `questions:read` | 不要 |
 
