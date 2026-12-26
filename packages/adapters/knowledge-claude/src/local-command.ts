@@ -7,7 +7,7 @@ import {z} from 'zod';
 import {ProviderOutputError} from '@commerce/knowledge-application';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {CHECKED_COMMAND_VERSIONS} from './command-versions.ts';
-import {spendDay} from './ledger.ts';
+import {assertPersonShare,isOtherLane,limitReached,spendDay,type SpendLane} from './ledger.ts';
 import {knowledgeCost,type ClaudeModelPort,type ModelCallResult} from './model-port.ts';
 import type {LocalClaudeConfig,LocalModel,LocalRole} from './config.ts';
 import type {TokenUsage} from './pricing.ts';
@@ -22,7 +22,9 @@ export interface LocalCall {id:string;at:string;day:string;round:string|null;rol
   state:'started'|'done'|'failed'|'not_run';
   seconds:number|null;modelReturned:string|null;usage:TokenUsage|null;
   /** The command's own list-price estimate, kept for comparison. It is not a bill and it limits nothing. */
-  listPriceUsd:number|null;redactions:number;reason:string|null}
+  listPriceUsd:number|null;redactions:number;reason:string|null;
+  /** What the call was made for. Absent in older lines, which count toward the day's total only. */
+  spaceId?:string|null;lane?:SpendLane|null}
 
 const parsed=(line:string):unknown=>{try{return JSON.parse(line);}catch{return undefined;}};
 /**
@@ -48,15 +50,17 @@ export function createLocalCallLedger(file:string){
     return [...rows.values()];
   }
   return {calls,
-    /** Returns the call, or the limit it would pass. */
-    start(input:Pick<LocalCall,'round'|'role'|'operationId'|'model'>,limits:Pick<LocalClaudeConfig,'callsPerRound'|'callsPerDay'>,now:Date):{call:LocalCall;over:string|null}{
+    /** Returns the call, or the limit it would pass; `laneFull` when only the other lanes are used up. */
+    start(input:Pick<LocalCall,'round'|'role'|'operationId'|'model'|'spaceId'|'lane'>,limits:Pick<LocalClaudeConfig,'callsPerRound'|'callsPerDay'|'personShare'>,now:Date):{call:LocalCall;over:string|null;laneFull:boolean}{
       const call:LocalCall={id:randomUUID(),at:now.toISOString(),day:spendDay(now),...input,state:'started',seconds:null,modelReturned:null,usage:null,listPriceUsd:null,redactions:0,reason:null};
       calls();write(call);
       const rows=calls(),counted=rows.slice(0,rows.findIndex(row=>row.id===call.id)+1).filter(row=>row.state!=='not_run');
-      const over=counted.filter(row=>row.day===call.day).length>limits.callsPerDay?`${limits.callsPerDay} calls a day`:
+      const earlier=counted.filter(row=>row.day===call.day&&row.id!==call.id);
+      const reached=limitReached({used:earlier.length,usedByOthers:earlier.filter(row=>isOtherLane(row.lane)).length,amount:1,cap:limits.callsPerDay,lane:call.lane,personShare:limits.personShare});
+      const over=reached==='day'?`${limits.callsPerDay} calls a day`:reached==='lane'?`the ${call.lane} lane (${limits.personShare} of ${limits.callsPerDay} calls a day is kept for people)`:
         call.round!==null&&counted.filter(row=>row.round===call.round).length>limits.callsPerRound?`${limits.callsPerRound} calls a round`:null;
       if(over)write({...call,state:'not_run',reason:`limit: ${over}`});
-      return {call,over};
+      return {call,over,laneFull:reached==='lane'};
     },
     finish:(call:LocalCall,change:Partial<LocalCall>)=>write({...call,...change})};
 }
@@ -65,6 +69,8 @@ const EFFORT='medium';
 const MAX_REPLY_CHARS=10_000_000;
 const PAUSE_MS=10*60_000;
 const MARGIN_SECONDS=2;
+/** Saying its version takes the command no model and no network, so it gets far less time than a call. */
+const VERSION_SECONDS=15;
 /** The command can expand file references in what it is given. `client_composed` below turns that off; this rule holds if it ever stops working. */
 const READ_NOTHING=JSON.stringify({permissions:{deny:['Read','Read(//**)']}});
 /** The command puts the signed-in account's email address before the material. This add-on, in its documented form, leaves only the date there. */
@@ -159,9 +165,11 @@ const NO_TOKENS:TokenUsage={inputTokens:0,outputTokens:0,cacheCreationInputToken
 export function createLocalClaudePorts(options:{config:LocalClaudeConfig;redactor?:Redactor;
   onRedaction?:(event:{role:string;operationId:string;count:number})=>void;now?:()=>Date;
   /** Only for the test that checks a new version of the command. */
-  checkedVersions?:readonly string[]}){
-  const {config,redactor,checkedVersions=CHECKED_COMMAND_VERSIONS}=options,ledger=createLocalCallLedger(config.ledgerFile),now=()=>options.now?.()??new Date();
-  removeLeftFolders();
+  checkedVersions?:readonly string[];
+  /** Only for tests, which cannot wait that long. */
+  versionSeconds?:number}){
+  const {config,redactor,checkedVersions=CHECKED_COMMAND_VERSIONS,versionSeconds=VERSION_SECONDS}=options,ledger=createLocalCallLedger(config.ledgerFile),now=()=>options.now?.()??new Date();
+  assertPersonShare(config.personShare);removeLeftFolders();
   let paused:{until:number;code:StopCode;message:string}|null=null;
   const stopped=(code:StopCode,message:string,ran:{usage:TokenUsage|null;modelReturned:string|null}|null=null)=>{
     const cost=knowledgeCost(free(ran?.usage??NO_TOKENS));
@@ -180,10 +188,10 @@ export function createLocalClaudePorts(options:{config:LocalClaudeConfig;redacto
           const left=input.deadline?(Date.parse(input.deadline)-now().getTime())/1000-MARGIN_SECONDS:Infinity,seconds=Math.min(config.secondsPerCall,left);
           if(left<MARGIN_SECONDS)throw stopped('MODEL_CALL_STOPPED','The job has too little time left for a model call');
           let started:ReturnType<typeof ledger.start>;
-          try{started=ledger.start({round,role,operationId:input.operationId,model},config,now());}
+          try{started=ledger.start({round,role,operationId:input.operationId,model,spaceId:input.spaceId??null,lane:input.lane??null},config,now());}
           catch(error){throw error instanceof KnowledgeError?stopped('MODEL_LEDGER_DAMAGED',error.message):stopped('MODEL_UNAVAILABLE','The model call ledger cannot be written');}
-          const {call,over}=started;
-          if(over)throw stopped('MODEL_CALL_LIMIT_REACHED',`The limit of ${over} is reached`);
+          const {call,over,laneFull}=started;
+          if(over)throw stopped(laneFull?'MODEL_LANE_BUDGET_EXCEEDED':'MODEL_CALL_LIMIT_REACHED',`The limit of ${over} is reached`);
           // If this fails, the line written at the start stands and still counts.
           const record=(change:Partial<LocalCall>)=>{try{ledger.finish(call,{...change,reason:change.reason?.replace(ADDRESS,'[address]')??null});}catch{/* see above */}};
           const began=Date.now(),material=[input.cachedPrefix,input.prompt].filter(Boolean).join('\n\n');
@@ -196,7 +204,7 @@ export function createLocalClaudePorts(options:{config:LocalClaudeConfig;redacto
             // A file, not an argument: other programs can read arguments, and the redaction rule names the protected names.
             writeFileSync(systemFile,redactor?`${input.system}\n\n${redactor.instruction}`:input.system,{mode:0o600});
             // Asked every time, because the command may be upgraded while this process runs. This sends nothing anywhere.
-            ran=await run(config.command,['--version'],{stdin:'',cwd:empty,seconds,signal:input.signal});version=versionIn(ran.stdout);
+            ran=await run(config.command,['--version'],{stdin:'',cwd:empty,seconds:Math.min(seconds,versionSeconds),signal:input.signal});version=versionIn(ran.stdout);
             asked=ran.ended==='exit'&&checkedVersions.includes(version);
             if(asked)ran=await run(config.command,['-p','--model',model,'--effort',EFFORT,'--tools','','--strict-mcp-config','--setting-sources','','--restricted',
               '--disable-slash-commands','--settings',READ_NOTHING,'--plugin-dir',plugin,'--no-session-persistence','--system-prompt-file',systemFile,
@@ -217,6 +225,8 @@ export function createLocalClaudePorts(options:{config:LocalClaudeConfig;redacto
           const pause=(code:StopCode,message:string,reason:string,counted=false)=>{paused={until:now().getTime()+PAUSE_MS,code,message};return fail(code,message,reason,counted);};
           const unchecked=(found:string)=>pause('MODEL_COMMAND_UNCHECKED',`The claude command is version ${found}, which has not been checked: run its test first, then add the version (docs/knowledge/operations.md)`,`version ${found}`,asked);
           if(ran.ended==='not_started')throw pause('MODEL_UNAVAILABLE','The claude command could not be started','not started');
+          // The command hangs before it has seen anything, so the work waits in its queue. Short of that time it was the job that ran out.
+          if(!asked&&ran.ended==='timeout'&&seconds>=versionSeconds)throw pause('MODEL_UNAVAILABLE',`The claude command did not say its version within ${versionSeconds} seconds`,'no version in time');
           if(ran.ended!=='exit'){
             const why=ran.ended==='timeout'?`after ${Math.round(seconds)} seconds`:ran.ended==='aborted'?'by its caller':'because its reply was too large';
             throw fail('MODEL_CALL_STOPPED',`The model call was stopped ${why}`,why,asked);
