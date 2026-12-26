@@ -7,9 +7,9 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { DriverMapHome } from '../src/driver-map/DriverMapHome.tsx';
 import { layoutMap, lineId } from '../src/driver-map/layout.ts';
 import { changeWord, sinceThen, stopsOf } from '../src/driver-map/past.ts';
-import { followed, HOME, nextStep, opened, readView, writeView, type View } from '../src/driver-map/picked.ts';
+import { changed, followed, HOME, nextStep, opened, readView, tapped, writeView, type View } from '../src/driver-map/picked.ts';
 import { wantedDays } from '../src/driver-map/days.ts';
-import { find, landing, pickedKey, type Place } from '../src/driver-map/focus.ts';
+import { byKey, find, follows, landing, pickedKey, settle, type Place } from '../src/driver-map/focus.ts';
 import { Guard } from '../src/driver-map/Guard.tsx';
 import { demoHome } from '../src/driver-map/demo.ts';
 import { letterOf } from '../src/driver-map/letters.ts';
@@ -199,7 +199,28 @@ test('a page reads sentence by sentence, and the picked one shows its passages',
   assert.match(draw({ page: '防水层', said: 'crew-march/v1' }), /<aside[\s\S]*新工队已经跟着干了两个月，还是说三月开工。[\s\S]*新工队的材料还没订到，开工要拖到明年夏天。/);
   assert.match(draw({ page: '防水层', said: 's3' }), /<aside[\s\S]*新开的活，多数是几户凑钱先付了定金。/);
   assert.doesNotMatch(draw({ page: '防水层' }, false), /<dialog|<aside/);
-  assert.match(draw({ page: '防水层', said: 's3' }, false), /<dialog[\s\S]*新开的活，多数是几户凑钱先付了定金。/);
+  assert.match(draw({ page: '防水层', said: 's3', raised: true }, false), /<dialog[\s\S]*新开的活，多数是几户凑钱先付了定金。/);
+});
+
+test('on a phone, arriving at a sentence or a passage marks it, and only a tap raises its sheet', () => {
+  const arrivals = [[{ page: '防水层', said: 'seal-roof-2/v1' }, /aria-pressed="true"[\s\S]{0,400}防水排不上，拦着屋顶开工。/], [{ source: 'a-notice-1014', said: 'p3' }, /data-leaned="true" aria-pressed="true"><span class="dm-no">3</]] as const;
+  for (const [shown, marked] of arrivals) {
+    const arrived = viewOf(shown), said = arrived.open[0].said!;
+    assert.doesNotMatch(draw(shown, false), /<dialog/, 'opening it from a card');
+    assert.match(draw(shown, false), marked);
+    const raised = tapped(arrived, said), other = tapped(arrived, 's2');
+    assert.match(draw(raised, false), /<dialog/, 'tapping it');
+    assert.match(draw(raised, false), marked);
+    assert.equal(nextStep(raised, false, writeView(arrived)), null, 'raising a sheet is no step');
+    const lowered = changed(raised, {});
+    assert.doesNotMatch(draw(lowered, false), /<dialog/, 'closing the sheet');
+    assert.match(draw(lowered, false), marked, 'what was picked stays marked');
+    assert.equal(nextStep(lowered, false, writeView(raised)), null, 'closing a sheet is no step');
+    // Going back and forward, reloading and following a link all read the address.
+    for (const view of [arrived, raised, other]) assert.doesNotMatch(draw(readView(writeView(view)), false), /<dialog/, writeView(view));
+    const deeper = changed(raised, { open: opened(raised.open, { kind: 'page', id: '收成', said: null }) });
+    assert.equal(changed(deeper, { open: deeper.open.slice(0, -1) }).raised, false, 'coming back from something opened in the sheet');
+  }
 });
 
 test('an explanation and a forecast open the claims they lean on', () => {
@@ -490,11 +511,47 @@ test('the focus goes where the reader now is', () => {
   assert.deepEqual(landing(HOME, picked), [{ css: '.dm-detail > h2' }]);
   assert.deepEqual(landing(picked, reading), [{ css: '.dm-page-head h2' }], 'an opened page starts at its title');
   assert.deepEqual(landing(reading, picked)[0], { key: 'page:防水层' }, 'going back returns to the button that opened it');
+  const deeper = { ...reading, open: [page, { kind: 'source', id: 'a-notice-1014/v1', said: 'p3' }] } as View;
+  assert.deepEqual(landing(deeper, reading), [{ key: 'source:a-notice-1014/v1' }, { css: '.dm-page-body [aria-pressed="true"]' }, { css: '.dm-page-head h2' }], 'or to the sentence whose sheet held that button');
   assert.deepEqual(landing(HOME, { ...HOME, at: '2025-06-05' }), [], 'moving through the days leaves the focus on the slider');
   // The places named above are on the page.
   const markup = draw(picked);
   for (const text of ['data-spot="line:seal-roof-2/v1"', 'data-focus="page:防水层"', 'class="dm-pane dm-detail"']) assert.ok(markup.includes(text), text);
   assert.match(draw(reading), /<header class="dm-page-head">[\s\S]*<h2>防水层<\/h2>/);
+});
+
+test('a key that opens something takes the focus into the panel, and a pointer leaves it on the map', () => {
+  const line = { kind: 'line', id: 'seal-roof-2/v1' } as const, picked: View = { ...HOME, picked: line }, reading: View = { ...picked, open: [{ kind: 'page', id: '防水层', said: null }] };
+  // A page just large enough: what is on it, and where the focus is. Focusing an element moves it there.
+  const stand = () => {
+    const body = { tagName: 'BODY' }, all: { at: string; tagName: string; dataset: Record<string, string>; tabIndex: number; focus: () => void }[] = [], page = { body, activeElement: body as unknown, waiting: [] as (() => void)[],
+      put: (tagName: string, at: string, dataset: Record<string, string> = {}) => { const item = { tagName, at, dataset, tabIndex: 0, focus: () => { page.activeElement = item; } }; all.push(item); return item; },
+      wait: (times: number) => { for (let i = 0; i < times; i += 1) page.waiting.splice(0).forEach(run => run()); },
+      querySelector: (css: string) => all.find(item => item.at === css) ?? null, querySelectorAll: (css: string) => all.filter(item => css.slice(6, -1) in item.dataset) };
+    const go = (was: View, is: View, key: boolean, inSheet = false) => settle(page as unknown as Document, landing(was, is), follows(was, is, key, inSheet), run => { page.waiting.push(run); });
+    return { page, go };
+  };
+  for (const key of [true, false]) {
+    const { page, go } = stand(), onMap = page.put('g', 'map', { spot: 'line:seal-roof-2/v1' }), title = page.put('H2', '.dm-detail > h2');
+    onMap.focus(); go(HOME, picked, key);
+    assert.equal(page.activeElement, key ? title : onMap, key ? 'Enter on a line' : 'a click on a line');
+    page.activeElement = page.body; go(picked, HOME, key);
+    assert.equal(page.activeElement, onMap, 'closing the panel');
+  }
+  const sheet = stand(), close = sheet.page.put('BUTTON', 'close'), opener = sheet.page.put('BUTTON', 'sheet', { focus: 'page:防水层' });
+  close.focus(); sheet.go(reading, picked, false, true);
+  assert.equal(sheet.page.activeElement, opener, 'the sheet that came back focused its close button; the one that was used gets it');
+  const bar = stand(), tab = bar.page.put('BUTTON', 'bar'); bar.page.put('BUTTON', 'row', { focus: 'page:防水层' });
+  tab.focus(); bar.go(reading, { ...HOME, list: 'pages' }, true);
+  assert.equal(bar.page.activeElement, tab, 'going somewhere else from the bar leaves the focus on the bar');
+  const slider = stand(), day = slider.page.put('INPUT', 'day'); slider.page.put('g', 'map', { spot: 'line:seal-roof-2/v1' });
+  day.focus(); slider.go(picked, { ...HOME, at: '2025-06-05' }, true);
+  assert.equal(slider.page.activeElement, day, 'moving through the days with the arrow keys keeps the slider');
+  const slow = stand(), marked = slow.page.put('BUTTON', '.dm-page-body [aria-pressed="true"]');
+  slow.go({ ...reading, open: [...reading.open, { kind: 'source', id: 'x/v1', said: null }] }, reading, false); slow.page.wait(3);
+  assert.equal(slow.page.activeElement, slow.page.body, 'the button may still be on its way');
+  slow.page.wait(12); assert.equal(slow.page.activeElement, marked);
+  assert.deepEqual([byKey({ type: 'keydown' }, false), byKey({ type: 'click', detail: 0 }, true), byKey({ type: 'click', detail: 0 }, false), byKey({ type: 'pointerdown', detail: 0 }, true), byKey({ type: 'click', detail: 1 }, false)], [true, true, true, false, false]);
 });
 
 /** The marked elements of drawn markup, enough of a page to look a place up in. Like a browser, it refuses a selector it cannot read. */
@@ -560,6 +617,27 @@ test('the headline says what weighs most and what holds that back, and a day wit
   assert.equal(verdictThen(now, bare), '那时以为影响最大的是能用的屋顶，现在不算了。');
   assert.equal(verdictThen(now, now), '影响最大的，那时候就是能用的屋顶。');
   for (const text of [draw(), draw({}, false)]) assert.doesNotMatch(text, /推得最重|直接推它的/);
+});
+
+test('the headline names each thing once, and counts them when there are more than three', () => {
+  const topic = topicOf(now), base = now.edges[0], thing = now.nodes.find(node => node.kind === 'thing')!;
+  /** Two lines from every cause to the topic, and `held` more things holding the first one back. */
+  const crowd = (causes: number, held: number, prefix = ''): DriverMap => {
+    const node = (id: string, layer: number) => ({ ...thing, id: `${prefix}${id}`, name: `第 ${id} 样`, pageRef: null, layer: layer as 1 }), ids = Array.from({ length: causes }, (_, i) => String(i + 1)), holds = Array.from({ length: held }, (_, i) => String(i + 11));
+    const edge = (from: string, to: string, direction: 'pushes' | 'holds_back', i: number) => ({ ...base, claim: { id: `c${from}-${i}`, version: 'v1' }, from: `${prefix}${from}`, to, direction, weight: 3 as const });
+    return { ...now, nodes: [topic, ...ids.map(id => node(id, 1)), ...holds.map(id => node(id, 2))], edges: [...ids.flatMap(id => [edge(id, topic.id, 'pushes', 0), edge(id, topic.id, 'pushes', 1)]), ...holds.flatMap((id, i) => [edge(id, `${prefix}1`, 'holds_back', i), edge(id, `${prefix}1`, 'holds_back', i + 50)])], loops: [] };
+  };
+  assert.deepEqual(verdict(crowd(1, 1)), ['影响最大的是第 1 样。', '它眼下被第 11 样拦着。']);
+  assert.deepEqual(verdict(crowd(3, 2)), ['影响最大的是第 1 样、第 2 样和第 3 样。', '第 1 样眼下被第 11 样和第 12 样拦着。']);
+  assert.deepEqual(verdict(crowd(6, 2)), ['影响最大的有 6 样。'], 'what holds them back is only said for three or fewer');
+  assert.deepEqual(verdict(crowd(1, 4)), ['影响最大的是第 1 样。', '它眼下被 4 样拦着。']);
+  assert.equal(verdictThen(crowd(6, 0), crowd(1, 0)), '那时以为影响最大的有 6 样，现在看是第 1 样。');
+  assert.equal(verdictThen(crowd(2, 0), crowd(5, 0)), '那时以为影响最大的是第 1 样和第 2 样，现在看有 5 样。');
+  assert.equal(verdictThen(crowd(6, 0), crowd(6, 0, 'page:')), '影响最大的，那时候就有这 6 样。', 'the same things, though they have pages by now');
+  // The rows below still name every line.
+  const many = crowd(6, 0), markup = asideOf(draw({}, true, { ...sample, data: { ...home, now: many } }));
+  assert.match(markup, /影响最大的有 6 样。/);
+  assert.equal(markup.match(/<strong>第 \d 样<\/strong>/g)?.length, 12);
 });
 
 test('on the phone the first screen shows where nobody has looked, and the legend is one tap away', () => {

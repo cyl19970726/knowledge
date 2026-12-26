@@ -46,20 +46,29 @@ function Rows({ title, children }: { title: string; children: ReactNode }) {
   return <section className="dm-section"><h3>{title}</h3><ul className="dm-rows">{children}</ul></section>;
 }
 
-const namesOf = (map: DriverMap, edges: MapEdge[]) => listed(edges.map(edge => nameIn(map, edge.from)));
-/** Two sentences to read at a glance: what weighs most on the topic, and what is holding that back. */
+/** Each thing once, however many lines it has. */
+const endsOf = (edges: MapEdge[]) => [...new Set(edges.map(edge => edge.from))];
+/** More than this many names are too long to read at a glance. How many there are is said instead; the rows below name them all. */
+const NAMED = 3;
+const isWhich = (names: string[]) => names.length > NAMED ? `有 ${names.length} 样` : `是${listed(names)}`;
+/** Sentences to read at a glance: what weighs most on the topic, and what is holding that back. */
 export function verdict(map: DriverMap): string[] {
-  const top = heaviest(map), against = top.length > 0 && top.every(edge => edge.direction === 'holds_back'), held = top.map(edge => ({ name: nameIn(map, edge.from), by: namesOf(map, holding(map, edge.from)) })).filter(item => item.by);
-  return [...top.length ? [`影响最大的是${namesOf(map, top)}${against ? '，在拦着它' : ''}。`] : [], ...held.map(({ name, by }) => `${top.length > 1 ? name : '它'}眼下被${by}拦着。`)];
+  const edges = heaviest(map), top = endsOf(edges), many = top.length > NAMED;
+  if (!top.length) return [];
+  const against = edges.every(edge => edge.direction === 'holds_back') ? '，在拦着它' : '';
+  const held = many ? [] : top.flatMap(id => { const by = endsOf(holding(map, id)); return by.length ? [`${top.length > 1 ? nameIn(map, id) : '它'}眼下被${by.length > NAMED ? ` ${by.length} 样` : listed(by.map(end => nameIn(map, end)))}拦着。`] : []; });
+  return [`影响最大的${isWhich(top.map(id => nameIn(map, id)))}${against}。`, ...held];
 }
 export const Verdict = ({ map }: { map: DriverMap }) => <>{verdict(map).map(text => <span key={text}>{text}</span>)}</>;
 const held = (edges: MapEdge[]) => edges.some(edge => edge.direction === 'holds_back');
 export const intoTitle = (edges: MapEdge[]) => held(edges) ? '谁在推它，谁在拦它' : '谁在推它';
 export const outTitle = (edges: MapEdge[]) => !held(edges) ? '它推着谁' : edges.every(edge => edge.direction === 'holds_back') ? '它拦着谁' : '它推着谁，拦着谁';
 export const verdictThen = (map: DriverMap, latest: DriverMap): string => {
-  const was = namesOf(map, heaviest(map)), is = namesOf(latest, heaviest(latest));
-  if (!was) return is ? `那时还没看到谁在影响它，现在看影响最大的是${is}。` : '那时还没看到谁在影响它。';
-  return was === is ? `影响最大的，那时候就是${was}。` : is ? `那时以为影响最大的是${was}，现在看是${is}。` : `那时以为影响最大的是${was}，现在不算了。`;
+  // By name: a thing may have got its page, and with it another id, since then.
+  const [was, is] = [map, latest].map(each => endsOf(heaviest(each)).map(id => nameIn(each, id))), then = isWhich(was), now = isWhich(is);
+  if (!was.length) return is.length ? `那时还没看到谁在影响它，现在看影响最大的${now}。` : '那时还没看到谁在影响它。';
+  if (was.length === is.length && was.every(name => is.includes(name))) return `影响最大的，那时候就${was.length > NAMED ? `有这 ${was.length} 样` : then}。`;
+  return is.length ? `那时以为影响最大的${then}，现在看${now}。` : `那时以为影响最大的${then}，现在不算了。`;
 };
 function Overview({ data, map, onPick }: PanelProps) {
   const latest = data.now, into = linesInto(map, topicOf(map).id);

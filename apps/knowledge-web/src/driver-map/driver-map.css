@@ -322,7 +322,7 @@ blockquote.dm-quote { font-size: 17px; }
 .dm:not([data-wide]) .dm-page { padding-bottom: 32px; }
 .dm:not([data-wide]) .dm-page-head h2 { width: 100%; font-size: 26px; line-height: 36px; }
 .dm:not([data-wide]) .dm-says { margin: 0 -6px; }
-.dm:not([data-wide]) .dm-sentence { grid-template-columns: 46px minmax(0, 1fr); padding: 10px 8px; }
+.dm:not([data-wide]) .dm-sentence { grid-template-columns: 46px minmax(0, 1fr); padding: 10px 8px; scroll-margin: 12px 0 74px; }
 .dm:not([data-wide]) .dm-foot { grid-column: 2; }
 .dm:not([data-wide]) .dm-lead .dm-text { font-size: 19px; line-height: 29px; }
 .dm:not([data-wide]) .dm-linked button { min-height: 44px; }

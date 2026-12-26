@@ -2,6 +2,7 @@ import type { Claim, DriverMap, Page, Sentence } from '@commerce/knowledge-contr
 import { useEffect, useRef } from 'react';
 import { Backing, Evidence, LineKind, Odds, QuestionDetail, Quote, Tagged, type OpenSource } from './Evidence.tsx';
 import type { OpenPage } from './DetailPanel.tsx';
+import { showPicked } from './focus.ts';
 import { JustChanged } from './Guard.tsx';
 import { lineId } from './layout.ts';
 import { stopsOf } from './past.ts';
@@ -13,8 +14,8 @@ import { KIND_WORD, KindGlyph } from './stroke.tsx';
 import type { HomeData, ReadPage, ReadSource, Ref } from './types.ts';
 import { claimOf, dayOf, dayWord, loopsWith, momentWord, PAGE_KIND, QUESTION_STATE, relationIn, relationOf } from './words.ts';
 
-type Props = { data: HomeData; map: DriverMap; /** The date the page is read as of; null is now. */ at: string | null; pageId: string; said: string | null; wide: boolean; back: string;
-  readPage: ReadPage; readSource: ReadSource; onSay: (said: string | null) => void; onPage: OpenPage; onSource: OpenSource; onBack: () => void; onPick: (picked: Picked) => void; onAgain: () => Promise<void> };
+type Props = { data: HomeData; map: DriverMap; /** The date the page is read as of; null is now. */ at: string | null; pageId: string; said: string | null; /** Whether a tap here has raised the sheet on a phone. */ raised: boolean; wide: boolean; back: string;
+  readPage: ReadPage; readSource: ReadSource; onSay: (said: string) => void; onLower: () => void; onPage: OpenPage; onSource: OpenSource; onBack: () => void; onPick: (picked: Picked) => void; onAgain: () => Promise<void> };
 type Mark = '改了' | '新加';
 
 /** A page, sentence by sentence. Picking a sentence shows the passages it stands on. */
@@ -54,12 +55,14 @@ export function spotOf(page: Page, said: string | null, wide: boolean): string |
 }
 
 function PageBody(props: Props & { page: Page; past: boolean }) {
-  const { data, page, past, said, wide, readSource, onSay, onPage } = props, spot = spotOf(page, said, wide), now = data.now.asOf;
+  const { data, page, past, said, raised, wide, readSource, onLower, onPage } = props, spot = spotOf(page, said, wide), now = data.now.asOf;
+  // The address may name the picked sentence by its claim. Tapping it again changes nothing there.
+  const onSay = (id: string) => props.onSay(id === spot && said ? said : id);
   const lead = page.sentences.filter(sentence => page.now.includes(sentence.id)), rest = page.sentences.filter(sentence => !page.now.includes(sentence.id));
   const forecasts = page.sentences.flatMap(sentence => { const claim = claimIn(data, sentence); return claim?.forecast ? [{ sentence, claim }] : []; }), linked = linkedPages(data, page);
   const body = useRef<HTMLDivElement>(null);
   // Arriving from a line on the map, the sentence may be further down.
-  useEffect(() => { if (said) body.current?.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: 'nearest' }); }, [page]);
+  useEffect(() => { if (said) showPicked(body.current); }, [page]);
   const row = (sentence: Sentence) => <SentenceRow key={sentence.id} {...{ sentence, readSource, now }} claim={claimIn(data, sentence)} on={spot === sentence.id} mark={past ? null : markOf(data, sentence)} stale={page.needsReview.includes(sentence.id)} onSay={onSay} />;
   const spotted = page.sentences.find(sentence => sentence.id === spot), asked = spot?.startsWith('u') ? page.unknowns[Number(spot.slice(1))] : undefined, question = asked && data.questions.find(item => item.id === asked.questionId);
   const panel = spotted ? <SentenceDetail {...props} sentence={spotted} /> : question ? <QuestionDetail question={question} /> : null;
@@ -72,9 +75,8 @@ function PageBody(props: Props & { page: Page; past: boolean }) {
       {page.unknowns.length > 0 && <section className="dm-section"><h3>还不知道</h3><ul className="dm-says">{page.unknowns.map((unknown, i) => <UnknownRow key={unknown.text} text={unknown.text} state={data.questions.find(item => item.id === unknown.questionId)?.state} on={spot === `u${i}`} onSay={() => onSay(`u${i}`)} />)}</ul></section>}
       {forecasts.length > 0 && <section className="dm-section"><h3>到时候对一对</h3><div className="dm-dues">{forecasts.map(({ sentence, claim }) => <DueCard key={sentence.id} claim={claim} />)}</div></section>}
     </div>
-    {wide ? panel && <aside className="dm-pane dm-detail" aria-label="这句靠的原文" aria-live="polite">{panel}</aside> : panel && <Sheet key={spot} onClose={() => onSay(null)}>{panel}</Sheet>}
+    {wide ? panel && <aside className="dm-pane dm-detail" aria-label="这句靠的原文" aria-live="polite">{panel}</aside> : raised && panel && <Sheet key={spot} onClose={onLower}>{panel}</Sheet>}
   </div>;
-
 }
 
 function UnknownRow({ text, state, on, onSay }: { text: string; state: keyof typeof QUESTION_STATE | undefined; on: boolean; onSay: () => void }) {

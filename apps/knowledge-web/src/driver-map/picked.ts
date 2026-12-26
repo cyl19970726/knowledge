@@ -18,8 +18,15 @@ export type View = {
   by: string | null; only: string | null;
   /** What is open on top of the map or the list, the last one in front. Going back closes one. */
   open: Open[];
+  /** On a phone, whether what is picked in the front page shows its sheet. It is not in the address: only a tap there raises it, never arriving, going back or reloading. */
+  raised: boolean;
 };
-export const HOME: View = { at: null, picked: null, trail: [], list: null, by: null, only: null, open: [] };
+export const HOME: View = { at: null, picked: null, trail: [], list: null, by: null, only: null, open: [], raised: false };
+
+/** Every change lowers the sheet, but for the tap that raises it. */
+export const changed = (view: View, change: Partial<View>): View => ({ ...view, raised: false, ...change });
+/** Picks something in the page or source in front. */
+export const tapped = (view: View, said: string): View => changed(view, { open: view.open.map((item, i) => i === view.open.length - 1 ? { ...item, said } : item), raised: true });
 
 /** Reading the home page again may draw a line from a newer version of its claim. The one picked is then the newer one. */
 export function followed(map: DriverMap, picked: Picked): Picked {
@@ -48,7 +55,7 @@ export function readView(hash: string): View {
   return {
     at: query.get('at'), list: isList(list) ? list : null, by: query.get('by'), only: query.get('only'), open: open.slice(-DEEPEST),
     picked: of('line') ?? of('node') ?? of('loop') ?? PLAIN.filter(kind => query.has(kind)).map(kind => ({ kind }))[0] ?? null,
-    trail: query.getAll('trail').filter(Boolean),
+    trail: query.getAll('trail').filter(Boolean), raised: false,
   };
 }
 export function writeView(view: View): string {

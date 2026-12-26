@@ -13,7 +13,7 @@ import { PageList } from './PageList.tsx';
 import { PageView } from './PageView.tsx';
 import { stopsOf } from './past.ts';
 import { PhoneMap } from './PhoneMap.tsx';
-import { followed, HOME, opened, readView, useAddress, useHeld, type Picked, type View } from './picked.ts';
+import { changed, followed, HOME, opened, readView, tapped, useAddress, useHeld, type Picked, type View } from './picked.ts';
 import { QuestionList } from './QuestionList.tsx';
 import { splitFrom } from './questions.ts';
 import { Waiting } from './Reader.tsx';
@@ -41,7 +41,7 @@ function Home({ data: first, readHome, readMap, readPage, readSource, listPages,
   const [view, setView] = useState<View>(() => ({ ...readView(typeof location === 'undefined' ? '' : location.hash), ...initial })), [held, onHold] = useHeld();
   useAddress(view, held, setView);
   useFocusBack(view);
-  const go = useCallback((change: Partial<View>) => setView(before => ({ ...before, ...change })), []);
+  const go = useCallback((change: Partial<View>) => setView(before => changed(before, change)), []);
 
   const stops = useMemo(() => stopsOf(data.now), [data.now]), found = stops.findIndex(stop => stop.asOf === view.at), index = found < 0 ? stops.length - 1 : found, past = index < stops.length - 1, at = past ? stops[index].asOf : null;
   const day = useDay(readMap, data.now, stops, index), { map, waiting } = day, asks = useMemo(() => splitFrom(data).length, [data]);
@@ -51,11 +51,10 @@ function Home({ data: first, readHome, readMap, readPage, readSource, listPages,
 
   // Picking something on the map leaves whatever was open on top of it.
   const onPick = useCallback((next: Picked) => go({ picked: next, list: null, open: [] }), [go]);
-  const onPage = useCallback<OpenPage>((page, said) => setView(before => ({ ...before, open: opened(before.open, { kind: 'page', id: page.objectId, said: said ?? null }) })), []);
+  const onPage = useCallback<OpenPage>((page, said) => setView(before => changed(before, { open: opened(before.open, { kind: 'page', id: page.objectId, said: said ?? null }) })), []);
   const known = useRef(new Map<string, Ref>());
-  const onSource = useCallback<OpenSource>((source, passage) => { known.current.set(refKey(source), source); setView(before => ({ ...before, open: opened(before.open, { kind: 'source', id: refKey(source), said: passage || null }) })); }, []);
-  const onSay = (said: string | null) => setView(before => ({ ...before, open: before.open.map((item, i) => i === before.open.length - 1 ? { ...item, said } : item) }));
-  const reading = { data, at, wide, back: BACK[under?.kind ?? view.list ?? 'map'], onSay, onPage, onBack: () => setView(before => ({ ...before, open: before.open.slice(0, -1) })) };
+  const onSource = useCallback<OpenSource>((source, passage) => { known.current.set(refKey(source), source); setView(before => changed(before, { open: opened(before.open, { kind: 'source', id: refKey(source), said: passage || null }) })); }, []);
+  const reading = { data, at, wide, back: BACK[under?.kind ?? view.list ?? 'map'], raised: view.raised, onSay: (said: string) => setView(before => tapped(before, said)), onLower: () => go({}), onPage, onBack: () => setView(before => changed(before, { open: before.open.slice(0, -1) })) };
   const list = { data, by: view.by, only: view.only, onView: go };
   const onMap = !front && view.list === null, turn = useMemo(() => ({}), [view, data, map]);
   const panel = <Guard what="点中的" resets={turn}><DetailPanel {...{ readSource, data, map, picked, onPick, onPage, onSource, onAgain }} /></Guard>;
@@ -77,7 +76,7 @@ function Home({ data: first, readHome, readMap, readPage, readSource, listPages,
               <button type="button" className="dm-icon dm-expand" aria-label={split.expanded ? '图和原文一起看' : '只看图'} onClick={() => split.setExpanded(value => !value)}>{split.expanded ? <Minimize2 size={20} /> : <Maximize2 size={20} />}</button>
             </section>
             <div className="dm-separator" hidden={split.expanded} {...separatorProps} onPointerDown={event => { separatorProps.onPointerDown(event); setSliding(event.button === 0); }} onLostPointerCapture={() => { separatorProps.onLostPointerCapture(); setSliding(false); }} />
-            <aside id="driver-detail" className="dm-pane dm-detail" hidden={split.expanded} aria-label="点中的" aria-live="polite">
+            <aside id="driver-detail" className="dm-pane dm-detail" hidden={split.expanded} aria-label="点中的" aria-live="polite" onKeyDown={event => { if (event.key === 'Escape' && picked) { event.preventDefault(); onPick(null); } }}>
               {picked && <button type="button" className="dm-icon dm-close" aria-label="收起" onClick={() => onPick(null)}><X size={20} /></button>}{panel}
             </aside>
           </div> : <Guard what="图" resets={turn}><PhoneMap {...{ data, map, onPick, onPage }} trail={view.trail} onTrail={trail => go({ trail })} /></Guard>}</div>

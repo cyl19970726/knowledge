@@ -1,6 +1,7 @@
 import type { Source } from '@commerce/knowledge-contracts/v2';
 import { useEffect, useRef } from 'react';
 import type { OpenPage } from './DetailPanel.tsx';
+import { showPicked } from './focus.ts';
 import { stopsOf } from './past.ts';
 import { Reader } from './Reader.tsx';
 import { Sheet } from './Sheet.tsx';
@@ -11,7 +12,7 @@ import type { HomeData, Lean, Reads, ReadSource, Ref, SourceRow } from './types.
 import { claimOf, dayWord, momentWord, passageNo, SOURCE_KIND } from './words.ts';
 
 type Props = { data: HomeData; readSource: ReadSource; listSources: Reads['listSources'];
-  /** The day it was opened on; null is now. What leans on it is read as of then. */ at: string | null; /** Sources opened by a tap, so their full reference is known. */ known: ReadonlyMap<string, Ref>; id: string; said: string | null; wide: boolean; back: string; onSay: (said: string | null) => void; onPage: OpenPage; onBack: () => void };
+  /** The day it was opened on; null is now. What leans on it is read as of then. */ at: string | null; /** Sources opened by a tap, so their full reference is known. */ known: ReadonlyMap<string, Ref>; id: string; said: string | null; /** Whether a tap here has raised the sheet on a phone. */ raised: boolean; wide: boolean; back: string; onSay: (said: string) => void; onLower: () => void; onPage: OpenPage; onBack: () => void };
 /** The address holds only which source it is; the full reference comes from the tap that opened it, from a claim that quotes it, or from the list. */
 export function refOf(data: HomeData, rows: SourceRow[], id: string, known: ReadonlyMap<string, Ref> = new Map()): Ref | null {
   return known.get(id) ?? data.claims.flatMap(claim => [...claim.supports, ...claim.opposes, ...claim.view ? [claim.view.saidIn] : []]).find(cite => refKey(cite.sourceRef) === id)?.sourceRef ?? rows.find(row => refKey(row.ref) === id)?.ref ?? null;
@@ -38,10 +39,10 @@ function Whole(props: WholeProps) {
 export const passageOf = (source: Source, leans: Lean[], said: string | null, wide: boolean): string | null =>
   source.passages.find(passage => passage.id === said)?.id ?? (wide ? source.passages.find(passage => leans.some(lean => lean.passage === passage.id))?.id ?? null : null);
 
-function Passages({ data, source, leans, said, wide, onSay, onPage }: WholeProps & { source: Source }) {
+function Passages({ data, source, leans, said, raised, wide, onSay, onLower, onPage }: WholeProps & { source: Source }) {
   const on = passageOf(source, leans, said, wide), picked = source.passages.find(passage => passage.id === on), body = useRef<HTMLDivElement>(null), here = leans.filter(lean => lean.passage === on);
   // Arriving from a quotation, the passage may be further down.
-  useEffect(() => { if (said) body.current?.querySelector('[aria-pressed="true"], [aria-current]')?.scrollIntoView({ block: 'nearest' }); }, [source]);
+  useEffect(() => { if (said) showPicked(body.current); }, [source]);
   const panel = picked && here.length > 0 && <>
     <h2>{here.every(lean => lean.against) ? `第 ${passageNo(picked.id)} 段反对谁` : `谁靠着第 ${passageNo(picked.id)} 段`}</h2>
     <blockquote className="dm-quote">“{picked.text}”</blockquote>
@@ -52,7 +53,7 @@ function Passages({ data, source, leans, said, wide, onSay, onPage }: WholeProps
       const leaning = leans.filter(lean => lean.passage === id), inside = <><span className="dm-no">{passageNo(id)}</span><span className="dm-text">{text}</span>{leaning.length > 0 && <span className="dm-foot"><LeanCount leans={leaning} /></span>}</>;
       return <li key={id}>{leaning.length > 0 ? <button type="button" className="dm-sentence" data-leaned aria-pressed={on === id} onClick={() => onSay(id)}>{inside}</button> : <div className="dm-sentence" aria-current={on === id || undefined}>{inside}</div>}</li>;
     })}</ol></div>
-    {wide ? panel && <aside className="dm-pane dm-detail" aria-label="靠着这一段的话" aria-live="polite">{panel}</aside> : panel && <Sheet key={on} onClose={() => onSay(null)}>{panel}</Sheet>}
+    {wide ? panel && <aside className="dm-pane dm-detail" aria-label="靠着这一段的话" aria-live="polite">{panel}</aside> : raised && panel && <Sheet key={on} onClose={onLower}>{panel}</Sheet>}
   </div>;
 }
 function LeanRow({ data, lean, onPage }: { data: HomeData; lean: Lean; onPage: OpenPage }) {
