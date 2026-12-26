@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CONTRACT_VERSION } from '../src/index.js';
-import { AnswerSchema, CONTRACT_VERSION_V2, ClaimDraftSchema, ClaimSchema, DEFAULT_RULES, DriverMapSchema, EnvelopeV2Schema, PageDraftSchema, PageSchema, PutBackRequestSchema, QuestionSchema, RoundSchema, PutBackResultSchema, ReadDraftResultSchema, ReadSourceRequestSchema, RulesSchema, SearchResultSchema, SourceSchema, StateChangeSchema, V2_PORTS, claimsToReview, confidenceOf, driveIsBacked, isComparable, latestSame, saysTheSame, saysTheSameAgainstMore, uncertaintyOf, type Backing, type Claim, type PageDraft } from '../src/v2/index.js';
+import { AnswerSchema, CONTRACT_VERSION_V2, ClaimDraftSchema, ClaimSchema, DEFAULT_RULES, DriverMapSchema, EnvelopeV2Schema, PageDraftSchema, PageSchema, PutBackRequestSchema, QuestionDraftSchema, QuestionSchema, RoundSchema, PutBackResultSchema, ReadDraftResultSchema, ReadSourceRequestSchema, RulesSchema, SearchResultSchema, SourceSchema, StateChangeSchema, V2_PORTS, claimsToReview, confidenceOf, driveIsBacked, isComparable, latestSame, saysTheSame, saysTheSameAgainstMore, uncertaintyOf, type Backing, type Claim, type PageDraft } from '../src/v2/index.js';
 import { SYNTHETIC_NOTICE, createDemo } from '../src/v2/demo.js';
 
 const demo = createDemo();
@@ -266,6 +266,32 @@ test('what a person asked goes into the person or the fix lane, and nothing else
   assert.equal(ok(QuestionSchema, { ...grown, state: 'taken' }), false, 'taken needs a lease');
 });
 
+test('a person can say which claim is wrong, and that goes into the fix lane', () => {
+  const [asked, grown] = demo.questions, { id, version } = demo.claims[0]!, wrongClaim = { id, version };
+  const said = { text: 'q', parent: null, about: [], from: 'person', why: 'w', wrongClaim };
+  for (const from of ['person', 'chat']) assert.equal(ok(QuestionDraftSchema, { ...said, from }), true, from);
+  assert.equal(ok(QuestionDraftSchema, { ...said, from: 'unknown' }), false, 'what the library doubts by itself comes in another way');
+  assert.equal(ok(QuestionDraftSchema, { ...said, from: 'unknown', wrongClaim: null }), true);
+  assert.equal(ok(QuestionDraftSchema, { ...said, wrongClaim: { id } }), false, 'one exact version');
+  assert.deepEqual(['fix', 'person'].map(lane => ok(QuestionSchema, { ...asked, wrongClaim, lane })), [true, false]);
+  assert.equal(ok(QuestionSchema, { ...grown, wrongClaim, lane: 'self' }), false);
+});
+
+test('a source says what leans on it, and pages and sources can be listed', () => {
+  const leaning = new Map(demo.sources.flatMap(source => source.passages.map(item => [`${source.record.ref.versionId}#${item.id}`, item.leanedOnBy.map(ref => `${ref.id}/${ref.version}`)] as const)));
+  for (const item of demo.claims) for (const cite of item.supports) assert.equal(leaning.get(`${cite.sourceRef.versionId}#${cite.passage}`)!.includes(`${item.id}/${item.version}`), item.state !== 'replaced', item.text);
+  assert.ok(demo.claims.some(item => item.state === 'replaced' && item.supports.length) && [...leaning.values()].some(refs => refs.length > 1));
+  const source = demo.sources.find(item => item.passages.some(passage => passage.leanedOnBy.length))!, passage = source.passages.find(item => item.leanedOnBy.length)!;
+  assert.equal(ok(SourceSchema, { ...source, passages: [{ ...passage, leanedOnBy: [passage.leanedOnBy[0], passage.leanedOnBy[0]] }] }), false, 'a claim is named once');
+  const page = demo.pages[0]!, line = { pageRef: page.pageRef, title: page.title, kind: page.kind, changedInRound: 4, publishedAt: page.publishedAt };
+  const pages = (change: object) => ok(V2_PORTS.pages.result, { pages: [{ ...line, ...change }], nextCursor: null });
+  assert.deepEqual([pages({}), pages({ changedInRound: null }), pages({ changedInRound: 0 }), pages({ pageRef: source.record.ref })], [true, true, false, false]);
+  const { publisher, kind, publishedAt } = source.features, row = { sourceRef: source.record.ref, title: null, publisher, kind, publishedAt, leaningClaims: 0 };
+  const sources = (change: object) => ok(V2_PORTS.sources.result, { sources: [{ ...row, ...change }], nextCursor: 'c' });
+  assert.deepEqual([sources({}), sources({ publisher: null, publishedAt: null }), sources({ sourceRef: page.pageRef }), sources({ leaningClaims: -1 })], [true, true, false, false]);
+  for (const port of [V2_PORTS.pages, V2_PORTS.sources]) assert.deepEqual([ok(port.request, { purpose: 'p', limit: 50 }), ok(port.request, { limit: 50 })], [true, false], port.tool);
+});
+
 test('only a report comes back as a page, a source can be taken back out, and a short answer says what is missing', () => {
   assert.equal(ok(PutBackRequestSchema, { what: 'report', report: draft, questionId: null, leaseId: null }), true);
   assert.equal(ok(PutBackRequestSchema, { what: 'report', report: { ...draft, kind: 'entity' }, questionId: null, leaseId: null }), false);
@@ -305,6 +331,6 @@ test('whatever points at a page is called pageRef', () => {
 
 test('every port has its own path and tool name', () => {
   const ports = Object.values(V2_PORTS);
-  assert.deepEqual(ports.map(port => port.tool), ['ask', 'read_page', 'put_back', 'put_question', 'take_question', 'read_source', 'search', 'read_draft', 'map', 'rounds', 'claims', 'questions', 'changes']);
+  assert.deepEqual(ports.map(port => port.tool), ['ask', 'read_page', 'put_back', 'put_question', 'take_question', 'read_source', 'search', 'read_draft', 'map', 'rounds', 'claims', 'questions', 'changes', 'pages', 'sources']);
   assert.equal(new Set(ports.map(port => port.path)).size, ports.length);
 });

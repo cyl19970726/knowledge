@@ -7,6 +7,7 @@ import express from 'express';
 import {readPrincipalsFile} from './principals-file.ts';
 import {mountV2Questions} from './v2-questions.ts';
 import {mountV2Claims} from './v2-claims.ts';
+import {mountV2Sources} from './v2-sources.ts';
 import type {V2Host} from './v2-route.ts';
 import {libraryIdentities,readLibraryConfig,type LibraryConfig} from './library.ts';
 import type {Express} from 'express';
@@ -343,10 +344,13 @@ export async function createKnowledgeApi(config:KnowledgeApiConfig):Promise<Know
       String(req.header('Idempotency-Key')??''))};}));
   // Runs behind a started server and stops with it. Until a source is cut, reading it by passage id cuts it on the spot.
   const backfillPassages=async(signal:AbortSignal)=>{for(const projectId of new Set(principals.map(entry=>entry.principal.projectId)))
-    await passages.backfill(projectId,{signal}).catch(error=>process.stderr.write(`Passage backfill stopped; the next start resumes it: ${message(error)}\n`));};
+    await passages.backfill(projectId,{signal}).then(({skipped})=>{for(const item of skipped)
+      process.stderr.write(`Source ${item.objectId} version ${item.versionId} was not cut into passages and is skipped: ${item.reason}\n`);},
+      error=>process.stderr.write(`Passage backfill stopped; the next start resumes it: ${message(error)}\n`));};
   const v2:V2Host={app,now:config.now??(()=>new Date()),capabilities:id=>capabilitiesOf.get(id)??emptyCapabilities,warnings:config.syntheticFixture?['synthetic_engineering_fixture']:[]};
-  if(config.writerGrant)await mountV2Questions(v2,{pool:config.pool,writerGrant:config.writerGrant,store,reader:service});
   if(config.writerGrant)await mountV2Claims(v2,{pool:config.pool,writerGrant:config.writerGrant});
+  if(config.writerGrant)await mountV2Questions(v2,{pool:config.pool,writerGrant:config.writerGrant,store,reader:service});
+  mountV2Sources(v2,{pool:config.pool,writerGrant:config.writerGrant,sources:sourceRegistry,passages,readerIds:config.sourceReaderIds??principals.map(entry=>entry.principal.id)});
   return {app,service,research,coordination,listen:()=>new Promise<ReturnType<typeof createHttpServer>>((resolve,reject)=>{const server=createHttpServer(app);
     if(config.writerGrant){const stop=new AbortController();server.once('close',()=>stop.abort());server.once('listening',()=>void backfillPassages(stop.signal));}
     server.once('error',reject);server.listen(config.port??4311,config.host??'127.0.0.1',()=>resolve(server));})};

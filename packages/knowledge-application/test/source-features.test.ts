@@ -27,19 +27,30 @@ test('the fingerprint survives another layout, width, case and punctuation, and 
 
 test('a model fills the gaps, and never what a program knew or a person settled',()=>{
   const start=programFeatures({publisher:'合成船务',publishedAt:null},CHINESE);
-  const guessed=applyFeatures(start,{publisher:'合成别家',publishedAt:'2026-11-20',kind:'report',side:null},'model-a');
+  const guessed=applyFeatures(start,{publisher:'合成别家',publishedAt:'2026-11-20',kind:'report',side:null},{model:'model-a'});
   assert.deepEqual(guessed.kept,['publisher']);
   assert.equal(guessed.features.publisher,'合成船务');assert.equal(guessed.features.by.publisher,'program');
   assert.equal(guessed.features.publishedAt,'2026-11-20');assert.equal(guessed.features.kind,'report');
   assert.deepEqual([guessed.features.by.kind,guessed.features.by.side],[{model:'model-a'},{model:'model-a'}]);
   assert.equal(start.kind,'unknown','the features handed in stay as they were');
-  const better=applyFeatures(guessed.features,{kind:'commentary'},'model-b');
+  const better=applyFeatures(guessed.features,{kind:'commentary'},{model:'model-b'});
   assert.deepEqual(better.kept,[]);assert.equal(better.features.kind,'commentary');assert.deepEqual(better.features.by.kind,{model:'model-b'});
   const settled=applyFeatures(better.features,{kind:'data',publisher:'合成船务局',side:null},null);
   assert.deepEqual(settled.kept,[]);assert.equal(settled.features.publisher,'合成船务局');
   for(const name of ['kind','publisher','side'] as const)assert.equal(settled.features.by[name],undefined);
-  const late=applyFeatures(settled.features,{kind:'report',side:'合成的立场'},'model-a');
+  const late=applyFeatures(settled.features,{kind:'report',side:'合成的立场'},{model:'model-a'});
   assert.deepEqual(late.kept,['kind','side']);assert.deepEqual(late.features,settled.features);
+});
+
+test('a program that knows goes before a model, and one that does not know empties nothing',()=>{
+  const guessed=applyFeatures(programFeatures({publisher:'合成船务',publishedAt:null},CHINESE),{kind:'report'},{model:'model-a'}).features;
+  const known=applyFeatures(guessed,{kind:'data',publisher:'合成船务局',side:null},'program');
+  assert.deepEqual(known.kept,[]);assert.deepEqual([known.features.kind,known.features.publisher],['data','合成船务局']);
+  for(const name of ['kind','publisher','side'] as const)assert.equal(known.features.by[name],'program');
+  const blank=applyFeatures(known.features,{kind:'unknown',publisher:null,mentions:[]},'program');
+  assert.deepEqual(blank.kept,['kind','publisher']);assert.deepEqual(blank.features,known.features);
+  const settled=applyFeatures(known.features,{kind:'original_document',side:null},null).features;
+  assert.deepEqual(applyFeatures(settled,{kind:'data',side:'合成的立场'},'program'),{features:settled,kept:['kind','side']});
 });
 
 test('a proposal cannot carry a fingerprint, its own authorship, or one passage twice',()=>{

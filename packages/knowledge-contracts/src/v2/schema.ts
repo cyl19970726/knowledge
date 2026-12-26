@@ -70,9 +70,12 @@ export const SourceFeaturesSchema = z.strictObject({
 export type SourceFeatures = z.infer<typeof SourceFeaturesSchema>;
 /** Null for a source that was stored without one. */
 const SourceTitleSchema = Text(500).nullable();
-export const SourceSchema = z.strictObject({ record: SourceRecordSchema, title: SourceTitleSchema, features: SourceFeaturesSchema, passages: List(PassageSchema, 5000) })
+/** `leanedOnBy` names the claims that have this passage in `supports`, leaving out those replaced or withdrawn. Only claims the caller may read. */
+export const ReadPassageSchema = PassageSchema.extend({ leanedOnBy: List(ClaimRefSchema, 1000) });
+export const SourceSchema = z.strictObject({ record: SourceRecordSchema, title: SourceTitleSchema, features: SourceFeaturesSchema, passages: List(ReadPassageSchema, 5000) })
   .superRefine((source, ctx) => {
     if (!distinct(source.passages.map(item => item.id))) issue(ctx, ['passages'], 'Passage ids must be distinct');
+    source.passages.forEach((passage, index) => { if (!distinct(passage.leanedOnBy.map(claimKey))) issue(ctx, ['passages', index, 'leanedOnBy'], 'Claims must be distinct'); });
   });
 export type Source = z.infer<typeof SourceSchema>;
 
@@ -277,10 +280,14 @@ export const QuestionOriginSchema = z.enum(['person', 'chat', 'unknown', 'disput
 export const LaneSchema = z.enum(['fix', 'person', 'self']);
 export const LeaseSchema = z.strictObject({ id: IdSchema, takenBy: Text(200), expiresAt: TimestampSchema });
 export type Lease = z.infer<typeof LeaseSchema>;
+/** Who holds a question and until when. The id of a lease goes only to whoever took it: with it anyone could hand the question back for them. */
+export const HeldSchema = LeaseSchema.omit({ id: true });
 export const QuestionSchema = z.strictObject({
   id: IdSchema, text: Text(), parent: IdSchema.nullable(), pageRef: PageRefSchema.nullable(),
   /** The things this question is about; the driver map hangs an unanswered question next to the first one it shows. */
   about: List(EndpointSchema, 10),
+  /** The claim a person pointed at and called wrong. */
+  wrongClaim: ClaimRefSchema.nullable(),
   from: QuestionOriginSchema, lane: LaneSchema,
   /** Proposed by a model. */
   impact: WeightSchema,
@@ -289,13 +296,14 @@ export const QuestionSchema = z.strictObject({
   /** Expected model calls. Within a lane the greater impact goes first; among equals, the greater uncertainty ÷ costEstimate. */
   costEstimate: z.int().min(1).max(100_000),
   state: z.enum(['waiting', 'taken', 'digesting', 'answered', 'parked']),
-  why: Text(1000), proposedBy: ActorSchema, reviewedBy: ActorSchema.nullable(), lease: LeaseSchema.nullable(), createdAt: TimestampSchema,
+  why: Text(1000), proposedBy: ActorSchema, reviewedBy: ActorSchema.nullable(), lease: HeldSchema.nullable(), createdAt: TimestampSchema,
 }).superRefine((question, ctx) => {
   if ((question.state === 'taken') !== (question.lease !== null)) issue(ctx, ['lease'], 'A taken question, and only that, holds a lease');
   // A person who points out a mistake goes into the fix lane. The self lane is capped, so nothing a person asked may end up there.
   const asked = question.from === 'person' || question.from === 'chat';
   if (question.lane === 'person' && !asked) issue(ctx, ['lane'], 'The person lane takes only what a person asked');
   if (question.lane === 'self' && asked) issue(ctx, ['lane'], 'What a person asked goes into the person or the fix lane');
+  if (question.wrongClaim && question.lane !== 'fix') issue(ctx, ['lane'], 'A claim a person called wrong goes into the fix lane');
 });
 export type Question = z.infer<typeof QuestionSchema>;
 /** The less sure the claim a question is about, the sooner it is worth asking. No claim at all counts as least sure. */
@@ -388,10 +396,14 @@ export const RoundSchema = z.strictObject({
 }).superRefine((round, ctx) => { if ((round.endedAt === null) !== (round.step !== null)) issue(ctx, ['step'], 'A running round, and only that, has a step'); });
 export type Round = z.infer<typeof RoundSchema>;
 
-// ---------------------------------------------------------------- the five ports, plus eight reads
+// ---------------------------------------------------------------- the five ports, plus ten reads
 
 const Purpose = Text(100);
-export const QuestionDraftSchema = z.strictObject({ text: Text(), parent: IdSchema.nullable(), about: List(EndpointSchema, 10), from: z.enum(['person', 'chat', 'unknown']), why: Text(1000) });
+export const QuestionDraftSchema = z.strictObject({
+  text: Text(), parent: IdSchema.nullable(), about: List(EndpointSchema, 10), from: z.enum(['person', 'chat', 'unknown']), why: Text(1000),
+  /** Filled in when a person says that this very claim is wrong. The question then goes into the fix lane, ahead of everything else. */
+  wrongClaim: ClaimRefSchema.nullable(),
+}).refine(draft => draft.wrongClaim === null || draft.from !== 'unknown', { path: ['wrongClaim'], message: 'Only a person calls a claim wrong here' });
 export type QuestionDraft = z.infer<typeof QuestionDraftSchema>;
 
 export const AskRequestV2Schema = z.strictObject({ question: Text(), purpose: Purpose, conversationId: IdSchema.optional(), asOf: TimestampSchema.optional(), budget: BudgetSchema.optional() });
@@ -478,15 +490,26 @@ export const RoundsRequestSchema = z.strictObject({ questionId: IdSchema, limit:
  */
 export const RoundsResultSchema = z.strictObject({ rounds: List(RoundSchema, 100), limits: RulesSchema.shape.limits });
 
-/** Everything in the space, page by page. */
+/** Everything in the space that the caller may read, a part at a time. */
 export const ListRequestSchema = z.strictObject({ purpose: Purpose, asOf: TimestampSchema.optional(), cursor: Text(500).optional(), limit: z.int().min(1).max(200) });
 const nextCursor = Text(500).nullable();
 export const ClaimsResultSchema = z.strictObject({ claims: List(ClaimSchema, 200), nextCursor });
 export const QuestionsResultSchema = z.strictObject({ questions: List(QuestionSchema, 200), nextCursor });
+/** One line for each published page, in its newest version. `changedInRound` is null when that version was not written in a round. */
+export const PageLineSchema = z.strictObject({ pageRef: PageRefSchema, title: Text(500), kind: PageKindSchema, changedInRound: z.int().min(1).max(1_000_000).nullable(), publishedAt: TimestampSchema.nullable() });
+export type PageLine = z.infer<typeof PageLineSchema>;
+export const PagesResultSchema = z.strictObject({ pages: List(PageLineSchema, 200), nextCursor });
+/** One line for each source, in its newest version. `leaningClaims` counts the different claims that `leanedOnBy` names over all its passages. */
+export const SourceLineSchema = z.strictObject({ sourceRef: SourceRefSchema, title: SourceTitleSchema, ...SourceFeaturesSchema.pick({ publisher: true, kind: true, publishedAt: true }).shape, leaningClaims: Int(100_000) });
+export type SourceLine = z.infer<typeof SourceLineSchema>;
+export const SourcesResultSchema = z.strictObject({ sources: List(SourceLineSchema, 200), nextCursor });
 /** One line each time the state of a claim moves. Only ever added to. */
 export const StateChangeSchema = z.strictObject({
   claim: ClaimRefSchema, from: ClaimStateSchema.nullable(), to: ClaimStateSchema, at: TimestampSchema,
-  /** The claim or source that caused it. Null when a day simply passed, or a person decided. */
+  /**
+   * The claim or source that caused it. When two claims spoke against each other and it is settled, by a person or by the library, the line of
+   * the one that falls names the one that stands. Null when a day simply passed, or a person decided with nothing to name.
+   */
   because: z.union([z.strictObject({ claim: ClaimRefSchema }), z.strictObject({ sourceRef: SourceRefSchema })]).nullable(),
 });
 export type StateChange = z.infer<typeof StateChangeSchema>;
@@ -508,6 +531,8 @@ export const V2_PORTS = Object.freeze({
   claims: { tool: 'claims', path: '/claims', request: ListRequestSchema, result: ClaimsResultSchema },
   questions: { tool: 'questions', path: '/questions', request: ListRequestSchema, result: QuestionsResultSchema },
   changes: { tool: 'changes', path: '/changes', request: ListRequestSchema, result: StateChangesResultSchema },
+  pages: { tool: 'pages', path: '/pages', request: ListRequestSchema, result: PagesResultSchema },
+  sources: { tool: 'sources', path: '/sources', request: ListRequestSchema, result: SourcesResultSchema },
 } as const);
 
 export const EnvelopeV2Schema = <T extends z.ZodTypeAny>(data: T) => z.strictObject({ contractVersion: z.literal(CONTRACT_VERSION_V2), requestId: Text(200), effectiveScope: ScopeSchema, observedAt: TimestampSchema, data, warnings: List(Text(500), 30) });

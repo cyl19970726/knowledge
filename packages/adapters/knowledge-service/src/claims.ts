@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
 import {ClaimDraftSchema,ClaimSchema,type Actor,type Claim,type ClaimDraft,type ClaimRef,type Rules,type StateChange} from '@commerce/knowledge-contracts/v2';
-import {aliasesOf,hiddenClaims,publishClaim,restateClaims,settleClaim,type ClaimLedger,type ClaimMove,type ClaimPort,type LedgerClaim,type ReadContext} from '@commerce/knowledge-application';
+import {aliasesOf,hiddenClaims,publishClaim,restateClaims,settleClaim,type ClaimLedger,type ClaimLookup,type ClaimMove,type ClaimPort,type LedgerClaim,type ReadContext} from '@commerce/knowledge-application';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {digest} from '@commerce/knowledge-core/utils';
 import {assertKnowledgeWriterAuthority,type KnowledgeWriterGrant} from '@commerce/knowledge-core/writer-authority';
@@ -44,6 +44,38 @@ const claimRows=async(db:Queryable,args:readonly string[],{asOf=null,after='0',h
         AND ($3::timestamptz IS NULL OR x.at<=$3::timestamptz) ORDER BY x.seq DESC LIMIT 1) s ON true
     WHERE c.project_id=$1 AND c.space_id=$2 AND c.seq>$4::bigint AND c.id||'/'||c.version<>ALL($5::text[]) ORDER BY c.seq LIMIT $6::int`,[...args,asOf,after,hidden,limit])).rows;
 
+/** One snapshot for the rights and the rows, so that a claim published in between cannot slip past the first and into the second. */
+async function asReader<T>(pool:Pool,context:ReadContext,apply:(client:PoolClient,args:[string,string],readable:ReadonlySet<string>,hidden:string[])=>Promise<T>):Promise<T>{
+  const args=scoped(context),client=await pool.connect();
+  try{await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    // A source that was taken back still names its readers.
+    const readable=new Set((await client.query<{object_id:string}>(`SELECT object_id FROM ccl_knowledge_source_heads WHERE ${here} AND readers ? $3`,[...args,context.principal.id])).rows.map(row=>row.object_id));
+    const claims=(await client.query<ClaimRef&{sources:string[];because:ClaimRef[]}>(`SELECT id,version,draft->'because' AS because,jsonb_path_query_array(draft,'$.supports[*].sourceRef.objectId')
+        ||jsonb_path_query_array(draft,'$.opposes[*].sourceRef.objectId')||jsonb_path_query_array(draft,'$.view.saidIn.sourceRef.objectId') AS sources
+      FROM ccl_knowledge_claims WHERE ${here} ORDER BY seq`,args)).rows;
+    const result=await apply(client,args,readable,[...hiddenClaims(claims,readable)]);await client.query('COMMIT');return result;
+  }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
+}
+/** Two looks at the ledger for the ports beside it. Where no claims were ever kept there are none to see. */
+export function createPgClaimLookup(pool:Pool):ClaimLookup{
+  const kept=async()=>(await pool.query<{there:boolean}>(`SELECT to_regclass('ccl_knowledge_claims') IS NOT NULL AS there`)).rows[0]!.there;
+  return {
+    find:async(context,{id,version})=>!await kept()?null:asReader(pool,context,async(client,args,_readable,hidden)=>{
+      if(hidden.includes(`${id}/${version}`))return null;
+      const row=(await client.query<{text:string}>(`SELECT draft->>'text' AS text FROM ccl_knowledge_claims WHERE ${here} AND id=$3 AND version=$4`,[...args,id,version])).rows[0];
+      return row??null;}),
+    leaningOn:async(context,{objectId,versionId})=>{
+      const leaning=new Map<string,ClaimRef[]>();if(!await kept())return leaning;
+      const rows=await asReader(pool,context,async(client,args,_readable,hidden)=>(await client.query<ClaimRef&{passage:string}>(`SELECT c.id,c.version,x->>'passage' AS passage
+        FROM ccl_knowledge_claims c CROSS JOIN LATERAL jsonb_array_elements(c.draft->'supports') x JOIN LATERAL(SELECT y.standing->>'state' AS state FROM ccl_knowledge_claim_changes y
+          WHERE y.project_id=c.project_id AND y.space_id=c.space_id AND y.claim_id=c.id AND y.claim_version=c.version ORDER BY y.seq DESC LIMIT 1) s ON true
+        WHERE c.project_id=$1 AND c.space_id=$2 AND x->'sourceRef'->>'objectId'=$3 AND x->'sourceRef'->>'versionId'=$4
+          AND s.state NOT IN('replaced','withdrawn') AND c.id||'/'||c.version<>ALL($5::text[]) ORDER BY c.seq`,[...args,objectId,versionId,hidden])).rows);
+      for(const {id,version,passage} of rows)leaning.set(passage,[...leaning.get(passage)??[],{id,version}]);
+      return leaning;},
+  };
+}
+
 /** Every write holds the project row lock taken by the writer authority check, so two writers are served one after the other. */
 export function createPgClaims(pool:Pool,options:{writerGrant:KnowledgeWriterGrant;now?:()=>Date}):ClaimPort{
   const clock=()=>options.now?.()??new Date();
@@ -71,18 +103,6 @@ export function createPgClaims(pool:Pool,options:{writerGrant:KnowledgeWriterGra
     return {claims,now,rules,aliases:aliasesOf(pages.map(row=>({objectId:row.object_id,names:[row.title,row.identity.key,...row.identity.aliases]}))),
       sources:want=>readCountableSources(client,context.scope,want)};
   }
-  /** One snapshot for the rights and the rows, so that a claim published in between cannot slip past the first and into the second. */
-  async function read<T>(context:ReadContext,apply:(client:PoolClient,args:[string,string],readable:ReadonlySet<string>,hidden:string[])=>Promise<T>):Promise<T>{
-    const args=scoped(context),client=await pool.connect();
-    try{await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
-      // A source that was taken back still names its readers.
-      const readable=new Set((await client.query<{object_id:string}>(`SELECT object_id FROM ccl_knowledge_source_heads WHERE ${here} AND readers ? $3`,[...args,context.principal.id])).rows.map(row=>row.object_id));
-      const claims=(await client.query<ClaimRef&{sources:string[];because:ClaimRef[]}>(`SELECT id,version,draft->'because' AS because,jsonb_path_query_array(draft,'$.supports[*].sourceRef.objectId')
-          ||jsonb_path_query_array(draft,'$.opposes[*].sourceRef.objectId')||jsonb_path_query_array(draft,'$.view.saidIn.sourceRef.objectId') AS sources
-        FROM ccl_knowledge_claims WHERE ${here} ORDER BY seq`,args)).rows;
-      const result=await apply(client,args,readable,[...hiddenClaims(claims,readable)]);await client.query('COMMIT');return result;
-    }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
-  }
   /** Order of arrival: whatever is written while someone is paging lands after every page already read. */
   async function page<R extends {seq:string}>(context:ReadContext,port:'claims'|'changes',{asOf,cursor,limit}:{asOf?:string;cursor?:string;limit:number},rowsAfter:(after:string)=>Promise<R[]>){
     const binding=digest({port,args:scoped(context),purpose:context.purpose,asOf:asOf??null});let after='0';
@@ -97,13 +117,13 @@ export function createPgClaims(pool:Pool,options:{writerGrant:KnowledgeWriterGra
       publishClaim(submission,context.scope,await ledgerOf(client,context,claims,now,rules),{id:randomUUID(),version:randomUUID()})))[0]!.claim,
     restate:async(context,rules)=>(await write(context,async(claims,now,client)=>restateClaims(await ledgerOf(client,context,claims,now,rules)))).map(move=>move.claim),
     settle:async(context,claim,to,by)=>(await write(context,claims=>settleClaim(claim,to,by,claims.map(item=>item.claim)),by))[0]!.claim,
-    claims:(context,request)=>read(context,async(client,args,readable,hidden)=>{
+    claims:(context,request)=>asReader(pool,context,async(client,args,readable,hidden)=>{
       const {rows,nextCursor}=await page(context,'claims',request,after=>claimRows(client,args,{asOf:request.asOf??null,after,hidden,limit:request.limit+1}));
       // Nothing leans on a passage that was only searched, so the claim stays and just that passage goes.
       const searched=(found:Claim['searchedAgainst'])=>found&&{...found,passages:found.passages.filter(cite=>readable.has(cite.sourceRef.objectId))};
       return {claims:rows.map(row=>claimOf({...row,searched_against:searched(row.searched_against)})),nextCursor};
     }),
-    changes:(context,request)=>read(context,async(client,args,_readable,hidden)=>{
+    changes:(context,request)=>asReader(pool,context,async(client,args,_readable,hidden)=>{
       const {rows,nextCursor}=await page(context,'changes',request,async after=>(await client.query<ChangeRow>(`SELECT seq,claim_id,claim_version,from_state,standing->>'state' AS to_state,at,because
         FROM ccl_knowledge_claim_changes WHERE ${here} AND ($3::timestamptz IS NULL OR at<=$3::timestamptz) AND seq>$4::bigint AND claim_id||'/'||claim_version<>ALL($5::text[])
           AND from_state IS DISTINCT FROM (standing->>'state') ORDER BY seq LIMIT $6::int`,[...args,request.asOf??null,after,hidden,request.limit+1])).rows);

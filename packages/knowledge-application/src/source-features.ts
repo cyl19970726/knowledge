@@ -39,15 +39,18 @@ export interface FeatureProposalResult {
   /** Cells and passages left as they were, because a person, or a program that knew, had settled them. */
   kept:string[];
 }
-/** The contract's `by` knows the program and models. A cell a person settled has no entry there, and no model may touch it. */
-export function applyFeatures(current:SourceFeatures,proposed:FeatureProposal['features'],model:string|null):FeatureProposalResult{
+/** Under whose name a cell is filled, as the contract's `by` has it: the program, a model, or null for a person, who has no entry there. */
+export type FeatureAuthor=NonNullable<SourceFeatures['by'][keyof SourceFeatures['by']]>|null;
+/** Nobody has found anything out about this cell yet. */
+export const isOpenCell=(value:unknown):boolean=>value===null||value==='unknown'||Array.isArray(value)&&!value.length;
+/** Nobody but a person touches what a person settled. A model cannot replace what a program knew, nor can a program that does not know empty a cell. */
+export function applyFeatures(current:SourceFeatures,proposed:FeatureProposal['features'],author:FeatureAuthor):FeatureProposalResult{
   const cells:Record<string,unknown>={...current},by:Record<string,unknown>={...current.by},kept:string[]=[];
   for(const [name,value] of Object.entries(proposed)){
     if(value===undefined)continue;
-    const held=cells[name],open=held===null||held==='unknown'||Array.isArray(held)&&!held.length;
-    if(model!==null&&(by[name]===undefined||by[name]==='program'&&!open)){kept.push(name);continue;}
+    if(author!==null&&(by[name]===undefined||!isOpenCell(cells[name])&&(author==='program'?isOpenCell(value):by[name]==='program'))){kept.push(name);continue;}
     cells[name]=value;
-    if(model===null)delete by[name];else by[name]={model};
+    if(author===null)delete by[name];else by[name]=author;
   }
   return {features:SourceFeaturesSchema.parse({...cells,by}),kept};
 }

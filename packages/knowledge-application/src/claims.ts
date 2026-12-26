@@ -37,6 +37,14 @@ export interface ClaimPort {
   changes(context:ReadContext,request:Omit<Request<'changes'>,'purpose'>):Promise<Result<'changes'>>;
 }
 
+/** What the other ports ask the ledger, under the rights of whoever asks them. */
+export interface ClaimLookup {
+  /** Null for a claim that is not there, or that this reader gets nothing of. */
+  find(context:ReadContext,ref:ClaimRef):Promise<{text:string}|null>;
+  /** By passage of this exact version, the claims it supports, without those replaced or withdrawn. */
+  leaningOn(context:ReadContext,sourceRef:KnowledgeRef):Promise<ReadonlyMap<string,readonly ClaimRef[]>>;
+}
+
 const DAY=86_400_000;
 /** The contract's ceiling for `independent`. */
 const MAX_INDEPENDENT=1000;

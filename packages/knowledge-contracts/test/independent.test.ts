@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {confidenceOf,countIndependent,type Cite,type Claim,type HeardFrom,type Source} from '../src/v2/index.js';
+import {confidenceOf,countIndependent,type Cite,type Claim,type CountedSource,type HeardFrom,type Source} from '../src/v2/index.js';
 import {createDemo} from '../src/v2/demo.js';
 
 /** Every source here is synthetic. */
@@ -10,13 +10,13 @@ const refOf=(index:number):Cite['sourceRef']=>({...base.record.ref,objectId:uuid
 const pageOf=(index:number):HeardFrom=>({pageRef:{...base.record.ref,domain:'knowledge',objectId:uuid(23,index),versionId:uuid(24,index)}});
 const cite=(index:number,passage=1):Cite=>({sourceRef:refOf(index),passage:`p${passage}`});
 const from=(index:number):HeardFrom=>({sourceRef:refOf(index)});
-function source(index:number,publisher:string|null,heard:(HeardFrom|null)[],over:Partial<Source['features']>={}):Source{
+function source(index:number,publisher:string|null,heard:(HeardFrom|null)[],over:Partial<Source['features']>={}):CountedSource{
   return {...base,record:{...base.record,ref:refOf(index),head:refOf(index)},
     features:{...base.features,publisher,kind:'original_document',publishedAt:'2026-05-01',fingerprint:String(index).padStart(64,'0'),...over},
     passages:heard.map((heardFrom,at)=>({id:`p${at+1}`,text:'合成的一段。',heardFrom}))};
 }
 const own=(name:string):HeardFrom=>({name});
-const counted=(cites:Cite[],sources:Source[],aliases?:Map<string,string>)=>{const {independent,traced,firstHand}=countIndependent(cites,sources,aliases);return [independent,traced,firstHand];};
+const counted=(cites:Cite[],sources:CountedSource[],aliases?:Map<string,string>)=>{const {independent,traced,firstHand}=countIndependent(cites,sources,aliases);return [independent,traced,firstHand];};
 
 test('the demo data counts to the numbers written in it',()=>{
   const claims=new Map(demo.claims.map(item=>[item.version,item]));

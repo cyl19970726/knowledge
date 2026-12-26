@@ -419,3 +419,4 @@ export * from './answer-research.ts';
 export * from './provider-execution.ts';
 export * from './questions.ts';
 export * from './claims.ts';
+export * from './library-sources.ts';

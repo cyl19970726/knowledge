@@ -6,7 +6,7 @@ import pg from 'pg';
 import {SourceUpsertSchema,type KnowledgeRef} from '@commerce/knowledge-contracts';
 import {EnvelopeV2Schema,V2_PORTS,type Actor,type Cite,type Claim,type ClaimDraft,type ClaimRef,type HeardFrom,type SourceFeatures,type StateChange} from '@commerce/knowledge-contracts/v2';
 import {createClaimApplication,type CapabilityContext,type ClaimSubmission} from '@commerce/knowledge-application';
-import {createPgClaims,createPgSourceFeatures,createPgSourcePassages,createPgSourceRegistry,migrateClaims} from '@commerce/knowledge-service-adapter';
+import {createPgClaimLookup,createPgClaims,createPgSourceFeatures,createPgSourcePassages,createPgSourceRegistry,migrateClaims} from '@commerce/knowledge-service-adapter';
 import {createKnowledgeStore} from '@commerce/knowledge-core/store';
 import {assertKnowledgeWriterAuthority,type KnowledgeWriterGrant} from '@commerce/knowledge-core/writer-authority';
 import {openEmptyLibrary} from '../../../scripts/runtime/knowledge-empty-library.ts';
@@ -55,7 +55,7 @@ function bench(pool:pg.Pool,clock:{at:number},context:CapabilityContext,writerGr
 }
 type Bench=ReturnType<typeof bench>;
 interface Library {pool:pg.Pool;clock:{at:number};book:Bench;contextOf(id:string,scope?:string):CapabilityContext;
-  send(who:string,name:'claims'|'changes',body?:object,options?:{space?:string;base?:string}):Promise<{status:number;body:any}>;start(writable:boolean):Promise<string>}
+  send(who:string,name:'claims'|'changes'|'readSource'|'putQuestion'|'takeQuestion',body?:object,options?:{space?:string;base?:string}):Promise<{status:number;body:any}>;start(writable:boolean):Promise<string>}
 async function withLibrary(run:(library:Library)=>Promise<void>){
   const admin=new pg.Pool({connectionString:url!,max:2}),schema=`v2_claims_${randomUUID().replaceAll('-','')}`;
   await admin.query(`CREATE SCHEMA "${schema}"`);const pool=new pg.Pool({connectionString:url!,max:10,options:`-c search_path=${schema}`}),servers:Server[]=[];
@@ -73,7 +73,7 @@ async function withLibrary(run:(library:Library)=>Promise<void>){
     await run({pool,clock,contextOf,start,book:bench(pool,clock,contextOf('library-writer'),writerGrant),
       async send(who,name,body={},options={}){
         const response=await fetch(`${options.base??base}/api/v2/projects/${projectId}/spaces/${options.space??spaceId}/knowledge${V2_PORTS[name].path}`,{method:'POST',
-          headers:{authorization:`Bearer ${tokens[who]}`,'content-type':'application/json'},body:JSON.stringify({purpose:'exploration_reading',limit:50,...body})});
+          headers:{authorization:`Bearer ${tokens[who]}`,'content-type':'application/json','idempotency-key':randomUUID()},body:JSON.stringify(name==='claims'||name==='changes'?{purpose:'exploration_reading',limit:50,...body}:body)});
         return {status:response.status,body:response.headers.get('content-type')?.includes('json')?await response.json():null};}});
   }finally{for(const server of servers)await new Promise(resolve=>server.close(resolve));await pool.end();await admin.query(`DROP SCHEMA "${schema}" CASCADE`);await admin.end();}
 }
@@ -233,4 +233,25 @@ dbTest('sources are found by pointer, by name and by page, also those stored bef
   const pageRef={projectId:seed.projectId,spaceId:seed.spaceId,domain:'knowledge' as const,objectId:page.object_id,versionId:page.version_id,contentDigest:null};
   const told=[await pages.source(page.title),await pages.source(page.key),await pages.source('合成某报',{kind:'report',heard:[{pageRef}]})];
   assert.equal((await pages.publish(draftOf('合成一人三名',told.map(ref=>at(ref))))).independent,1,'its title, its key and the page itself are one speaker');
+}));
+
+dbTest('a source says which claims lean on each passage, and a person can point at the claim that is wrong',{timeout:90_000},async()=>withLibrary(async({pool,book,send,contextOf})=>{
+  const source=await book.source('合成甲',{heard:[{name:'合成甲'},{name:'合成甲'}]}),shut=await book.source('合成乙',{readers:['library-writer']});
+  const base=await book.publish(draftOf('合成底',[at(source),at(source,2)])),both=await book.publish(draftOf('合成两家',[at(source,2),at(shut)]));
+  const gone=await book.publish(draftOf('合成撤下',[at(source)]));await book.claims.internal.settle(book.context,refOf(gone),'withdrawn',reviewer);
+  const read=async(who:string)=>(await send(who,'readSource',{sourceRef:source,purpose:'exploration_reading'})).body.data.passages.map((item:any)=>item.leanedOnBy);
+  assert.deepEqual(await read('library-writer'),[[refOf(base)],[refOf(base),refOf(both)]]);
+  assert.deepEqual(await read('library-person'),[[refOf(base)],[refOf(base)]],'the other claim also rests on a source this reader does not get');
+  const next=await book.replace(base,'was_wrong',draftOf('合成底改',[at(source,2)]));
+  assert.deepEqual(await read('library-person'),[[],[refOf(next)]],'what was replaced leans on nothing');
+
+  const wrong=(claim:ClaimRef)=>({text:'合成：这句不对',parent:null,about:[],from:'person',why:'synthetic',wrongClaim:claim});
+  for(const claim of [{id:next.id,version:randomUUID()},refOf(both)])assert.equal((await send('library-person','putQuestion',wrong(claim))).body.code,'CLAIM_UNKNOWN','a claim this person cannot read is not there for them');
+  const asked=(await send('library-person','putQuestion',wrong(refOf(next)))).body.data;
+  assert.deepEqual([asked.merged,asked.question.lane,asked.question.wrongClaim],[false,'fix',refOf(next)]);
+  assert.equal((await send('library-person','putQuestion',wrong(refOf(next)))).body.data.merged,true);
+  const {assignment}=(await send('library-writer','takeQuestion',{taker:'合成的手',can:['find_sources'],leaseSeconds:600})).body.data;
+  assert.deepEqual([assignment.question.id,assignment.known],[asked.question.id,[{text:'合成底改',claim:refOf(next),pageRef:null}]]);
+  await pool.query('ALTER TABLE ccl_knowledge_claims RENAME TO synthetic_no_claims');
+  const none=createPgClaimLookup(pool);assert.deepEqual([await none.find(contextOf('library-writer'),refOf(next)),[...await none.leaningOn(contextOf('library-writer'),source)]],[null,[]],'a library that never kept claims');
 }));
