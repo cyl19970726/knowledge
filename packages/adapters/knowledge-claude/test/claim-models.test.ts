@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createDesk,type ProposedClaim} from '@commerce/knowledge-application';
+import {createDesk,type BeginCall,type ProposedClaim} from '@commerce/knowledge-application';
 import type {ClaimDraft} from '@commerce/knowledge-contracts/v2';
 import {COMPARE_PROMPT,MEND_PROMPT,PROPOSE_PROMPT,READ_PROMPT,REVIEW_PROMPT} from '../src/claim-prompts.ts';
-import {createClaudeClaimModels,type BeginCall} from '../src/claim-models.ts';
+import {createClaudeClaimModels} from '../src/claim-models.ts';
 import type {ClaudeModelPort,ModelCallInput,ModelCallResult} from '../src/model-port.ts';
 
 /** Every text and name here is made up, and no model is called. */

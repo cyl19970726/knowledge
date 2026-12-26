@@ -12,6 +12,12 @@ type Result<N extends keyof PortTypes>=z.infer<PortTypes[N]['result']>;
 type SourceKey=Pick<KnowledgeRef,'objectId'|'versionId'>;
 
 const SubmissionSchema=z.strictObject({draft:ClaimDraftSchema,searchedAgainst:ClaimSchema.shape.searchedAgainst,reviewedBy:ActorSchema});
+/** Whether something has the shape of a claim at all; the gate looks at everything else. */
+export function parseSubmission(value:ClaimSubmission):ClaimSubmission{
+  const parsed=SubmissionSchema.safeParse(value);
+  if(!parsed.success)throw new KnowledgeError('CLAIM_DRAFT_INVALID',parsed.error.message,422);
+  return parsed.data;
+}
 /** What goes through the gate: the writer's words, the search for the opposite, and whoever checked them. All of it is frozen once published. */
 export type ClaimSubmission=z.infer<typeof SubmissionSchema>;
 export type ClaimOutcome='withdrawn'|'came_true'|'came_false';
@@ -43,6 +49,8 @@ export interface ClaimLookup {
   find(context:ReadContext,ref:ClaimRef):Promise<{text:string}|null>;
   /** By passage of this exact version, the claims it supports, without those replaced or withdrawn. */
   leaningOn(context:ReadContext,sourceRef:KnowledgeRef):Promise<ReadonlyMap<string,readonly ClaimRef[]>>;
+  /** Every claim that is neither replaced, withdrawn nor judged. */
+  inForce(context:ReadContext):Promise<Claim[]>;
 }
 
 const DAY=86_400_000;
@@ -72,11 +80,20 @@ function below(claim:Pick<Claim,'because'>,latest:(ref:ClaimRef)=>Claim|null):Cl
   return [...found.values()];
 }
 
-/** Every name of a page leads to that page, and a name that two pages share leads to neither. */
-export function aliasesOf(pages:readonly {objectId:string;names:readonly string[]}[]):Map<string,string>{
-  const owners=new Map<string,Set<string>>();
+/**
+ * Every name of a page leads to that page, and a name that two pages share leads to neither. Names that a source says are one and the same lead to
+ * one place, to their page if they have just one. Two voices taken for one only ever count for less.
+ */
+export function aliasesOf(pages:readonly {objectId:string;names:readonly string[]}[],renamed:readonly {name:string;was:string}[]=[]):Map<string,string>{
+  const owners=new Map<string,Set<string>>(),same=new Map<string,Set<string>>();
   for(const {objectId,names} of pages)for(const name of names)owners.set(name,(owners.get(name)??new Set()).add(objectId));
-  return new Map([...owners].flatMap(([name,ids])=>ids.size===1?[[name,[...ids][0]!] as const]:[]));
+  for(const {name,was} of renamed){const all=new Set([name,was].flatMap(item=>[item,...same.get(item)??[]]));for(const item of all)same.set(item,all);}
+  const leads=new Map([...owners].flatMap(([name,ids])=>ids.size===1?[[name,[...ids][0]!] as const]:[]));
+  for(const names of new Set(same.values())){
+    const ids=new Set([...names].flatMap(name=>[...owners.get(name)??[]]));
+    if(ids.size<2)for(const name of names)leads.set(name,[...ids][0]??[...names].sort()[0]!);
+  }
+  return leads;
 }
 /**
  * The cited sources and, hop by hop, wherever their cited passages lead: a source that is pointed at, or all that a named speaker published. A source
@@ -236,10 +253,7 @@ export function createClaimApplication(options:{port:ClaimPort;rules?:Rules}){
     async changes(context:CapabilityContext,request:Request<'changes'>){mayRead(context,request.purpose);return port.changes(context,request);},
     /** For the service itself. Never routed: whoever calls these has already decided the caller may. */
     internal:{
-      async publish(context:ReadContext,submission:ClaimSubmission){
-        const parsed=SubmissionSchema.safeParse(submission);
-        if(!parsed.success)throw new KnowledgeError('CLAIM_DRAFT_INVALID',parsed.error.message,422);
-        return port.publish(context,parsed.data,rules);},
+      publish:async(context:ReadContext,submission:ClaimSubmission)=>port.publish(context,parseSubmission(submission),rules),
       restate:(context:ReadContext)=>port.restate(context,rules),
       settle:async(context:ReadContext,claim:ClaimRef,to:ClaimOutcome,by:Actor)=>port.settle(context,claim,to,ActorSchema.parse(by)),
     },

@@ -251,6 +251,10 @@ test('hearsay is fetched hop by hop, by pointer, by name and by page, and each t
   assert.deepEqual([versions.sort(),publishers.sort()],[[1,2,4,5].map(index=>uuid(2,index)),['合成丁','合成丙','合成丙社']]);
   assert.equal((await library(chain).publish(draftOf('合成事实',{supports:[cite(1),cite(4),cite(5)]}))).independent,3,'without the page a name and a page are two, and neither leads on');
   assert.deepEqual([...aliasesOf([{objectId:'a',names:['一','同名','一']},{objectId:'b',names:['二','同名']}])],[['一','a'],['二','b']],'a name of two pages leads to neither');
+  const pages=[{objectId:'a',names:['一']},{objectId:'b',names:['二']}],leads=(...renamed:[string,string][])=>Object.fromEntries(aliasesOf(pages,renamed.map(([name,was])=>({name,was}))));
+  assert.deepEqual(leads(['一新','一'],['一更新','一新']),{一:'a',二:'b',一新:'a',一更新:'a'},'whatever a page was called later leads to that page');
+  assert.deepEqual(leads(['丙新','丙'],['丁新','丁'],['丙新','丁']),{一:'a',二:'b',丙:'丁',丙新:'丁',丁:'丁',丁新:'丁'},'without a page all of them lead to one of their names');
+  assert.deepEqual(leads(['一','二']),{一:'a',二:'b'},'two pages stay two');
   // A source that passes on several others is where it ends, and nobody asks for those others.
   const several=library([source(1,'合成甲',[from(2)],'report'),source(2,'合成乙',[own('合成丙'),own('合成丁'),own('合成戊')],'report'),...['合成丙','合成丁','合成戊'].map((name,at)=>source(at+3,name,[own(name)]))]);
   assert.equal((await several.publish(draftOf('合成事实',{supports:[cite(1),cite(3)]}))).independent,2);

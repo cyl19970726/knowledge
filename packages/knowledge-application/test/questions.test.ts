@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {randomUUID} from 'node:crypto';
 import {QuestionSchema,TakeQuestionResultSchema,type Question} from '@commerce/knowledge-contracts/v2';
-import {DEFAULT_COST_ESTIMATE,DEFAULT_IMPACT,DEFAULT_UNCERTAINTY,DRY_ROUNDS,QUESTION_MOVES,afterRound,askAgain,createQuestionApplication,moveQuestion,newQuestion,questionKey,questionScope} from '../src/questions.ts';
+import {DEFAULT_COST_ESTIMATE,DEFAULT_IMPACT,DEFAULT_UNCERTAINTY,DRY_ROUNDS,QUESTION_MOVES,afterRound,askAgain,asksInEarnest,createQuestionApplication,moveQuestion,newQuestion,questionKey,questionScope,type DryCount} from '../src/questions.ts';
 import type {CapabilityContext} from '../src/sources.ts';
 
 const same=(...texts:string[])=>assert.equal(new Set(texts.map(questionKey)).size,1,texts.join(' | '));
@@ -100,11 +100,14 @@ test('something found wrong reopens the question and puts it in the fix lane, wh
   }
 });
 test('two rounds in a row without anything new lower a question by one step, never below the lowest',()=>{
-  let question:Question={...make('person'),impact:3},dryRounds=0;const seen:[number,number][]=[];
-  for(const foundNew of [false,true,false,false,false,false,false,false]){({question,dryRounds}=afterRound(question,dryRounds,foundNew));seen.push([question.impact,dryRounds]);}
+  let question:Question={...make('person'),impact:3},dry:DryCount={dryRounds:0,impactWas:null};const seen:[number,number][]=[];
+  const round=(foundNew:boolean)=>{const {question:next,...rest}=afterRound(question,dry,foundNew);question=next;dry=rest;return [question.impact,dry.dryRounds] as [number,number];};
+  for(const foundNew of [false,true,false,false,false,false,false,false])seen.push(round(foundNew));
   assert.equal(DRY_ROUNDS,2);
   assert.deepEqual(seen,[[3,1],[3,0],[3,1],[2,0],[2,1],[1,0],[1,1],[1,0]]);
   assert.deepEqual({...question,impact:3},{...make('person'),id:question.id,impact:3},'nothing else moves');
+  assert.deepEqual([dry.impactWas,round(true),dry.impactWas],[3,[3,0],null],'something new, and it is worth again what it was worth at first');
+  assert.deepEqual([...['person','chat','disputed','expired','forecast_due','unknown','empty_cell'] as const].map(asksInEarnest),[true,true,true,true,true,false,false]);
 });
 test('an assignment fits the contract, with the page a question hangs on and texts of any allowed length',async()=>{
   const scope={projectId:'synthetic',spaceId:'synthetic-space'},pageRef={...scope,domain:'knowledge' as const,objectId:randomUUID(),versionId:randomUUID(),contentDigest:null},now={...pageRef,versionId:randomUUID()};

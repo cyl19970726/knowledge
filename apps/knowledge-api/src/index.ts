@@ -8,8 +8,9 @@ import {readPrincipalsFile} from './principals-file.ts';
 import {mountV2Questions} from './v2-questions.ts';
 import {mountV2Claims} from './v2-claims.ts';
 import {mountV2Sources} from './v2-sources.ts';
+import {keepWorking,mountV2Rounds} from './v2-rounds.ts';
 import type {V2Host} from './v2-route.ts';
-import {libraryIdentities,readLibraryConfig,type LibraryConfig} from './library.ts';
+import {libraryIdentities,readLibraryConfig,type LibraryConfig,type LibraryIdentities} from './library.ts';
 import type {Express} from 'express';
 import {Pool} from 'pg';
 import {ZodError} from 'zod';
@@ -22,7 +23,7 @@ import type {KnowledgeWriterGrant} from '@commerce/knowledge-core/writer-authori
 import {listWikiPageProfiles,wikiPageProfileFingerprint} from '@commerce/knowledge-core/wiki-page';
 import {createKnowledgeApplication,createSourceApplication,createSyntheticResearchService,createUseFeedbackApplication,createReviewApplication,createFeedbackSourceApplication,
   createAskWikiService,createAskAnswerReader,createAnswerResearchApplication,createSourceIntakeApplication,createWikiCompileApplication,createMaintenanceApplication,createRelationJudgmentApplication,createSourcePlanApplication,createCoordinationProcessor,type SourcePlanner,type CoordinationPolicy,type DecisionProvider,type WikiCompiler,type QueryAnswerer,
-  type KnowledgeApplication,type Principal,type ReadContext,type CapabilityContext,type CapabilityPrincipal,type SyntheticResearchProvider,type SourceOwnerPort} from '@commerce/knowledge-application';
+  type LibraryModels,type RoundRunner,type KnowledgeApplication,type Principal,type ReadContext,type CapabilityContext,type CapabilityPrincipal,type SyntheticResearchProvider,type SourceOwnerPort} from '@commerce/knowledge-application';
 import {createPgKnowledgeReceiptPort,migrateKnowledgeReadReceipts,createPgKnowledgeOperations,migrateKnowledgeOperations,
   createPgSourceRegistry,migrateManagedSources,createHttpSourceOwner,routeSourceOwners,createPgUseFeedbackPort,migrateKnowledgeUses} from '@commerce/knowledge-service-adapter';
 import {createPgReviewPort,migrateKnowledgeReviews,lookupCapabilityOperation,getCapabilityOperation,createPgFeedbackSourcePort,
@@ -31,7 +32,7 @@ import {createPgSourcePassages} from '@commerce/knowledge-service-adapter';
 import {createModelDisclosureAuthorizer,type ModelDisclosurePolicy,createModelCallService,readClaudeRuntimeConfig,readApiKeyFile,createAnthropicTransport,
   createPgSpendLedger,migrateModelSpend,createClaudeModelPort,createClaudeAnswerer,createClaudeSourcePlanner,createClaudeWikiCompiler,createClaudeDecisionProvider,
   createPgModelCallStore,migrateModelCalls,readRedactionFile,createRedactor,
-  readLocalClaudeConfig,createLocalClaudePorts,type ClaudeModelPort} from '@commerce/knowledge-claude-adapter';
+  readLocalClaudeConfig,createLocalClaudePorts,createLocalLibraryModels,type ClaudeModelPort} from '@commerce/knowledge-claude-adapter';
 import {ExactSetReadSchema,ModelCallRequestSchema,ReviewQueueRequestSchema,CONTRACT_VERSION,CatalogRequestSchema,CompareRequestSchema,GraphRequestSchema,HistoryRequestSchema,KnowledgeRefSchema,QueryRequestSchema,ReadReceiptSchema,
   SourceUpsertSchema,ResearchRequestSchema,CancelRequestSchema,OperationLookupSchema,UseInputSchema,FeedbackInputSchema,ChangesRequestSchema,
   ReviewRequestSchema,ReviewDecisionSchema,FeedbackSourceRequestSchema,AskRequestSchema,SourceEventRequestSchema,EntityMentionExtractionSchema,WikiCompileRequestSchema,MaintenanceCollectRequestSchema,LintRequestSchema,RelationJudgmentRequestSchema,SearchProjectionBuildRequestSchema,SourcePlanRequestSchema,SemanticSweepApiRequestSchema,AnswerResearchRequestSchema} from '@commerce/knowledge-contracts';
@@ -47,6 +48,8 @@ export interface KnowledgeApiConfig {pool:Pool;
   sameModelReviewSpaces?:readonly string[];
   /** Who writes the library's claims and who checks them. Needs `principals` and a writer grant. */
   library?:LibraryConfig;
+  /** The models that turn sources into claims, in rounds. Needs `library` and `modelDisclosure`. Without it sources are only kept. */
+  libraryModels?:LibraryModels;
   /**
    * What day it is for the library: its questions, claims and rounds. Only whoever builds the API can hand one in. No port, header or variable
    * moves it, and the start script never sets it. Timeouts and the count of model calls stay on the real clock.
@@ -55,7 +58,9 @@ export interface KnowledgeApiConfig {pool:Pool;
   /** External model disclosure policy; builds dispatch authorizers that are not supplied explicitly. */
   modelDisclosure?:ModelDisclosurePolicy;authorizeAskDispatch?:Parameters<typeof createAskWikiService>[0]['authorizeExternalDispatch'];
   modelCalls?:ReturnType<typeof createModelCallService>;sourceOwner?:SourceOwnerPort;answerer?:QueryAnswerer;enableSourceIngest?:boolean;compiler?:WikiCompiler;authorizeCompilerDispatch?:Parameters<typeof createWikiCompileApplication>[0]['authorizeExternalDispatch'];sourceReaderIds?:readonly string[];enableMaintenance?:boolean;decisionProvider?:DecisionProvider;authorizeDecisionDispatch?:Parameters<typeof createRelationJudgmentApplication>[0]['authorizeExternalDispatch'];sourcePlanner?:SourcePlanner;authorizeSourcePlannerDispatch?:Parameters<typeof createSourcePlanApplication>[0]['authorizeExternalDispatch'];coordinationPolicy?:Omit<CoordinationPolicy,'providerFingerprint'>}
-export interface KnowledgeApi {app:Express;service:KnowledgeApplication;research:ReturnType<typeof createSyntheticResearchService>|null;coordination:ReturnType<typeof createCoordinationProcessor>|null;listen():Promise<Server>}
+export interface KnowledgeApi {
+  /** Whoever works off what was handed in; null when the library has no models. Wait for its `stop` before closing the pool. */
+  rounds:RoundRunner|null;app:Express;service:KnowledgeApplication;research:ReturnType<typeof createSyntheticResearchService>|null;coordination:ReturnType<typeof createCoordinationProcessor>|null;listen():Promise<Server>}
 export const tokenSha256=(token:string)=>createHash('sha256').update(token,'utf8').digest('hex');
 function equalDigest(actual:string,expected:string):boolean {const a=Buffer.from(actual,'hex'),b=Buffer.from(expected,'hex');return a.length===32&&b.length===32&&timingSafeEqual(a,b);}
 const emptyCapabilities:CapabilityPrincipal={actions:[],adapterIds:[],rightsPolicyIds:[]};
@@ -83,10 +88,12 @@ export async function createKnowledgeApi(config:KnowledgeApiConfig):Promise<Know
   const principals=apiPrincipals(config);
   for(const {principal} of principals)
     if(!principal.projectId||!principal.spaceIds.length||!principal.purposes.length)throw new Error('Explicit project, space and purpose scope required');
+  let identities:LibraryIdentities|undefined;
   if(config.library){
     if(!config.principals||!config.writerGrant)throw new Error('The library requires its own principals and a trusted writer grant');
-    libraryIdentities(config.library,principals,config.sameModelReviewSpaces);
+    identities=libraryIdentities(config.library,principals,config.sameModelReviewSpaces);
   }
+  if(config.libraryModels&&!(identities&&config.modelDisclosure))throw new Error('Models for the library need its writer and reviewer, and a policy that says what they may be shown');
   const capabilitiesOf=new Map(principals.map(entry=>[entry.principal.id,entry.capabilities]));
   // Core tables and guard functions must exist before any adapter installs its triggers. Migration does not activate a writer.
   await migrateKnowledge(config.pool);
@@ -350,9 +357,11 @@ export async function createKnowledgeApi(config:KnowledgeApiConfig):Promise<Know
   const v2:V2Host={app,now:config.now??(()=>new Date()),capabilities:id=>capabilitiesOf.get(id)??emptyCapabilities,warnings:config.syntheticFixture?['synthetic_engineering_fixture']:[]};
   if(config.writerGrant)await mountV2Claims(v2,{pool:config.pool,writerGrant:config.writerGrant});
   if(config.writerGrant)await mountV2Questions(v2,{pool:config.pool,writerGrant:config.writerGrant,store,reader:service});
-  mountV2Sources(v2,{pool:config.pool,writerGrant:config.writerGrant,sources:sourceRegistry,passages,readerIds:config.sourceReaderIds??principals.map(entry=>entry.principal.id)});
-  return {app,service,research,coordination,listen:()=>new Promise<ReturnType<typeof createHttpServer>>((resolve,reject)=>{const server=createHttpServer(app);
-    if(config.writerGrant){const stop=new AbortController();server.once('close',()=>stop.abort());server.once('listening',()=>void backfillPassages(stop.signal));}
+  const rounds=config.writerGrant?await mountV2Rounds(v2,{pool:config.pool,writerGrant:config.writerGrant,sources:sourceRegistry,passages,
+    ...identities&&config.libraryModels&&config.modelDisclosure?{atWork:{identities,models:config.libraryModels,disclosure:config.modelDisclosure}}:{}}):null;
+  mountV2Sources(v2,{pool:config.pool,writerGrant:config.writerGrant,sources:sourceRegistry,passages,readerIds:config.sourceReaderIds??principals.map(entry=>entry.principal.id),onStored:rounds?.onStored});
+  return {app,service,research,coordination,rounds,listen:()=>new Promise<ReturnType<typeof createHttpServer>>((resolve,reject)=>{const server=createHttpServer(app);
+    if(config.writerGrant){const stop=new AbortController();server.once('close',()=>stop.abort());server.once('listening',()=>{void backfillPassages(stop.signal);if(rounds)keepWorking(rounds,stop.signal);});}
     server.once('error',reject);server.listen(config.port??4311,config.host??'127.0.0.1',()=>resolve(server));})};
 }
 
@@ -383,7 +392,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
     const redactor=settings.redactionFile?createRedactor(readRedactionFile(settings.redactionFile)):undefined;
     const onRedaction=(event:{role:string;operationId:string;count:number})=>{process.stdout.write(`redaction role=${event.role} operation=${event.operationId} replacements=${event.count}\n`);};
     type Role='ask'|'source_plan'|'wiki_compile'|'relation_judgment';
-    let portFor:(role:Role)=>ClaudeModelPort,modelCalls:Partial<KnowledgeApiConfig>={};
+    let portFor:(role:Role)=>ClaudeModelPort,modelCalls:Partial<KnowledgeApiConfig>={},libraryModels:LibraryModels|undefined;
     if(claude){
       await migrateModelSpend(pool);await migrateModelCalls(pool);
       const transport=createAnthropicTransport({apiKey:readApiKeyFile(claude.apiKeyFile)}),ledger=createPgSpendLedger(pool);
@@ -391,9 +400,11 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
       portFor=()=>port;
       // Generic model calls stay unredacted: evaluation arms compare the raw model against the knowledge service.
       if(claude.roles.has('model_call'))modelCalls={modelCalls:createModelCallService({port:createClaudeModelPort({transport,ledger,config:claude.model}),store:createPgModelCallStore(pool)})};
-    }else portFor=createLocalClaudePorts({config:local!.local,redactor,onRedaction}).forRole;
+    }else{const {forRole}=createLocalClaudePorts({config:local!.local,redactor,onRedaction});portFor=forRole;
+      // The API runs one model, and a library needs two.
+      if(readLibraryConfig(process.env)&&local!.roles.has('claim_write')&&local!.roles.has('claim_review'))libraryModels=createLocalLibraryModels(forRole);}
     const has=(role:Role)=>(settings.roles as ReadonlySet<string>).has(role);
-    models={modelDisclosure:settings.disclosure,
+    models={modelDisclosure:settings.disclosure,...libraryModels?{libraryModels}:{},
       ...has('ask')?{answerer:createClaudeAnswerer(portFor('ask'))}:{},
       ...has('source_plan')&&sourceIntakeEnabled?{sourcePlanner:createClaudeSourcePlanner(portFor('source_plan'))}:{},
       ...has('wiki_compile')&&sourceIntakeEnabled?{compiler:createClaudeWikiCompiler(portFor('wiki_compile'))}:{},
@@ -413,5 +424,5 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
     library:readLibraryConfig(process.env),sameModelReviewSpaces:list(process.env.KNOWLEDGE_REVIEW_SAME_MODEL_SPACES),syntheticFixture:process.env.KNOWLEDGE_SYNTHETIC_FIXTURE==='1',...models,
     port:Number(process.env.KNOWLEDGE_API_PORT??4311)});
   const server=await api.listen();process.stdout.write(`Knowledge API listening on ${JSON.stringify(server.address())}\n`);
-  for(const signal of ['SIGINT','SIGTERM'])process.once(signal,()=>server.close(()=>void pool.end()));
+  for(const signal of ['SIGINT','SIGTERM'])process.once(signal,()=>server.close(()=>void Promise.resolve(api.rounds?.stop()).finally(()=>pool.end())));
 }

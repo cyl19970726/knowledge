@@ -63,12 +63,18 @@ export function askAgain(question:Question,from:Origin):Question{
   const asked:Question=LANE_ORDER.indexOf(lane)<LANE_ORDER.indexOf(question.lane)?{...question,from:question.lane==='self'?from:question.from,lane}:question;
   return asked.state==='answered'||asked.state==='parked'?moveQuestion(asked,'waiting'):asked;
 }
+/** What the ledger remembers beside a question: how many rounds in a row brought nothing, and the impact it had before that lowered it. */
+export interface DryCount {dryRounds:number;impactWas:Question['impact']|null}
+/** Something new came up, or somebody asked again: the question is worth what it was worth before. */
+export const raiseAgain=(question:Question,{impactWas}:Pick<DryCount,'impactWas'>):Question=>impactWas===null?question:{...question,impact:impactWas};
 /** One more round is over and the question stays open. */
-export function afterRound(question:Question,dryRounds:number,foundNew:boolean):{question:Question;dryRounds:number}{
-  const dry=foundNew?0:dryRounds+1;
-  if(dry<DRY_ROUNDS)return {question,dryRounds:dry};
-  return {question:{...question,impact:question.impact===3?2:1},dryRounds:0};
+export function afterRound(question:Question,{dryRounds,impactWas}:DryCount,foundNew:boolean):{question:Question}&DryCount{
+  if(foundNew)return {question:raiseAgain(question,{impactWas}),dryRounds:0,impactWas:null};
+  if(dryRounds+1<DRY_ROUNDS)return {question,dryRounds:dryRounds+1,impactWas};
+  return {question:{...question,impact:question.impact===3?2:1},dryRounds:0,impactWas:impactWas??question.impact};
 }
+/** Whether whoever asks again is a person, or found something wrong. The library only wondering again raises nothing. */
+export const asksInEarnest=(from:Origin):boolean=>LANE_OF_ORIGIN[from]!=='self';
 /** All three abilities can do any question today. */
 export const canTake=(_question:Question,can:Request<'takeQuestion'>['can']):boolean=>can.length>0;
 

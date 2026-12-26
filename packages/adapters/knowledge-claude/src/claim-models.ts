@@ -1,17 +1,10 @@
 import {zodOutputFormat} from '@anthropic-ai/sdk/helpers/zod';
 import type {z} from 'zod';
-import type {Cost} from '@commerce/knowledge-contracts';
 import type {ClaimDraft} from '@commerce/knowledge-contracts/v2';
-import {ComparisonSchema,ProposalSchema,ReadingSchema,ReviewSchema,type ClaimForReview,type ClaimModels,type Desk,type DeskSource} from '@commerce/knowledge-application';
+import {ComparisonSchema,ProposalSchema,ReadingSchema,ReviewSchema,type BeginCall,type ClaimForReview,type ClaimModels,type Desk,type DeskSource,type LibraryModels} from '@commerce/knowledge-application';
 import {knowledgeCost,type ClaudeModelPort} from './model-port.ts';
-import type {SpendLane} from './ledger.ts';
 import {escapeUntrusted as escape,invalidOutput,parseOutput} from './providers.ts';
 import {COMPARE_PROMPT,MEND_PROMPT,PROPOSE_PROMPT,READ_PROMPT,REVIEW_PROMPT} from './claim-prompts.ts';
-
-/** What a call is for. All of it is required: a call that does not say its lane would eat into what is kept for people. */
-export interface ClaimCall {operationId:string;spaceId:string;lane:SpendLane;deadline:string;signal:AbortSignal;maxMoneyUsd:number|null}
-/** Asked right before each call; may refuse it. The function it gives back takes what the call came to. */
-export type BeginCall=(call:{step:keyof ClaimModels;model:string})=>Promise<{call:ClaimCall;end:(outcome:{cost:Cost;modelReturned:string|null}|{failed:unknown})=>Promise<void>}>;
 
 const outputFormat=(schema:z.ZodType)=>{const {type,schema:json}=zodOutputFormat(schema);return {type,schema:json};};
 const heading=({title,publisher,publishedAt}:DeskSource)=>`标题：${escape(title??'没有')}\n发的人：${escape(publisher??'不知道')}\n发的日子：${publishedAt??'不知道'}`;
@@ -35,6 +28,11 @@ const forReviewer=(claim:ClaimForReview)=>[`<判断 id="${claim.id}">`,escape(cl
   ...claim.because.length?[`靠着：${LIST(claim.because)}`]:[],...claim.old?[`和 ${claim.old.label}“${escape(claim.old.text)}”：${HOW[claim.old.how]}`]:[],`搜来的：${LIST(claim.found)}`,'</判断>'].join('\n');
 const known=(desk:Desk)=>desk.claims().map(({label,claim})=>`${label}（${claim.kind}）${escape(claim.text)}｜撑它的：${LIST(claim.supports.flatMap(cite=>desk.at(cite)??[]))}`).join('\n')||'（没有）';
 
+/** Both models through the command on this machine, whose own ledger counts the calls of each round once more. */
+export function createLocalLibraryModels(forRole:(role:'claim_write'|'claim_review',round:string|null)=>ClaudeModelPort):LibraryModels{
+  return {writer:forRole('claim_write',null).config.model,reviewer:forRole('claim_review',null).config.model,
+    forRound:(round,begin)=>createClaudeClaimModels({writer:forRole('claim_write',round),reviewer:forRole('claim_review',round),begin})};
+}
 /** The writer and the reviewer are two ports with two models. Every call says beforehand what it is for, and afterwards what it cost. */
 export function createClaudeClaimModels(options:{writer:ClaudeModelPort;reviewer:ClaudeModelPort;begin:BeginCall}):ClaimModels{
   async function ask<T>(port:ClaudeModelPort,step:keyof ClaimModels,role:string,system:string,schema:z.ZodType<T>,material:string,prompt:string):Promise<T>{

@@ -24,7 +24,7 @@ export interface ClaimModels {
 }
 export interface NamedSubmission {id:string;made:ClaimRef;draft:ClaimDraft;searchedAgainst:Claim['searchedAgainst'];reviewedBy:Actor}
 /** Everything that did not become a claim, and why. Kept for people to look at and never shown to a model again. */
-export interface DigestNote {kind:'void_finding'|'needs_person'|'dropped'|'refused'|'commands_in_source'|'not_in_source'|'compared'|'too_many';text:string;detail:unknown}
+export interface DigestNote {kind:'void_finding'|'needs_person'|'dropped'|'refused'|'commands_in_source'|'not_in_source'|'compared'|'too_many'|'unknown';text:string;detail:unknown}
 export interface DigestResult {submissions:NamedSubmission[];notes:DigestNote[];
   /** Open points the writer named. They become questions once the ledger of questions takes part in a round. */
   unknowns:string[]}

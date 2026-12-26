@@ -92,7 +92,7 @@ Worker 的维护模式须显式开启，并提供确定的项目、空间、用�
 | `KNOWLEDGE_CLAUDE_LOCAL_ENABLED` | `1` 时启用。 |
 | `KNOWLEDGE_CLAUDE_LOCAL_LEDGER_FILE` | 必填，绝对路径。每次调用记一笔：角色、模型、用时、字数、按标价折合的美元（只作参考）。不记资料内容。API 和审阅 agent 要填同一个文件，上限才是合起来算的。 |
 | `KNOWLEDGE_CLAUDE_LOCAL_CALLS_PER_ROUND` / `..._CALLS_PER_DAY` / `..._SECONDS_PER_CALL` | 一圈最多几次、一天最多几次（按 UTC 日）、一次最长几秒。默认 40、200、180。 |
-| `KNOWLEDGE_CLAUDE_LOCAL_MODELS` | 按角色换模型，只收全名 `claude-haiku-5-5` 和 `claude-sonnet-5-6`，例如 `ask=claude-sonnet-5-6`；写简称启动就报错，错误里有该填的全名。默认审稿 `review_agent` 用 `claude-sonnet-5-6`，其余用 `claude-haiku-5-5`。写页和审稿设成同一个，启动就报错，除非这个进程管的每个分库都写在下面的 `KNOWLEDGE_REVIEW_SAME_MODEL_SPACES` 里。 |
+| `KNOWLEDGE_CLAUDE_LOCAL_MODELS` | 按角色换模型，只收全名 `claude-haiku-5-5` 和 `claude-sonnet-5-6`，例如 `ask=claude-sonnet-5-6`；写简称启动就报错，错误里有该填的全名。默认审稿 `review_agent` 用 `claude-sonnet-5-6`，其余用 `claude-haiku-5-5`。写判断是 `claim_write`，审判断是 `claim_review`，默认也是一小一大。写页和审稿、写判断和审判断设成同一个，启动就报错，除非这个进程管的每个分库都写在下面的 `KNOWLEDGE_REVIEW_SAME_MODEL_SPACES` 里。 |
 | `KNOWLEDGE_CLAUDE_LOCAL_COMMAND` | 命令的位置，默认 `claude`。 |
 | `KNOWLEDGE_CLAUDE_ROLES` | 同上表，但不含 `model_call`：通用模型调用只走 API。 |
 
@@ -155,6 +155,12 @@ KNOWLEDGE_TEST_CLAUDE_COMMAND="$(command -v claude)" node --import tsx --test pa
 - 都登记成 `agent`，都写了 `model`。
 - 不是同一系列的模型。写的人能用的每个分库都列在 `KNOWLEDGE_REVIEW_SAME_MODEL_SPACES` 里，才准相同。
 - 写的人够得着的分库和用途，审的人都够得着。
+
+这时原件只存着。要让它们自己变成判断，再加三样：
+
+- 本机的命令开着（见上面“改用本机的 `claude` 命令”），`KNOWLEDGE_CLAUDE_ROLES` 没有把 `claim_write`、`claim_review` 去掉。走 API 的那条路只有一个模型，还做不了。
+- 两个主体登记的 `model`，和这两个角色实际用的一样，不一样就不启动。写的人要有 `sources:features`，也要在能读原件的名单里。
+- `KNOWLEDGE_MODEL_DISCLOSURE_RIGHTS_POLICY_IDS` 写明哪些使用规则的原件准给模型看。没写到的不送，那份活记成没做成。
 
 库的“今天”取服务器的钟。只有用代码调 `createKnowledgeApi` 的人能从外面给一个（`now`），测试和考试用；没有接口、请求头或环境变量能拨它。题的先后、租约和看过去某一天都照这个钟；超时和模型次数照真的钟。
 
