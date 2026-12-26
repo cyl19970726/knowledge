@@ -10,38 +10,41 @@ const differ=(...texts:string[])=>assert.equal(new Set(texts.map(questionKey)).s
 const at='2026-11-20T00:00:00.000Z',lease={takenBy:'synthetic-taker',expiresAt:'2026-11-20T01:00:00.000Z'};
 const make=(from:Question['from'])=>newQuestion({text:'合成问题',parent:null,about:[],from,why:'synthetic'},{id:randomUUID(),createdAt:at,proposedBy:{principalId:'synthetic',kind:'service',model:null}});
 
-test('spaces, width, case and punctuation do not make another question',()=>{
-  same('ABC 轻土够吗？','abc轻土够吗','ＡＢＣ　轻土够吗?','「ABC」轻土够吗……');
-  same('What holds back roof gardens?','what  holds back roof gardens','What holds back roof-gardens');
-  same('涨了5% 对吗？','涨了５％对吗');
-  same('涨了 5%，对吗','涨了5%、对吗？','涨了５％……对吗');
-  same('R 5 楼何时开园','R5楼何时开园');
-  same('在 3, 5 之间','在3,5之间');
+test('width, spaces and the marks at the end do not make another question',()=>{
+  same('ABC 轻土够吗？','ABC轻土够吗','ＡＢＣ　轻土够吗?',' ABC  轻土 够吗 ？！ ','ABC轻土够吗。','ABC 轻土够吗.');
+  same('What holds back roof gardens?','What  holds back roof\tgardens','What holds back roof gardens !');
+  same('涨了5% 对吗？','涨了５％对吗');same('增速是 －5% 吗','增速是-5%吗');same('亏了 -$5 亿吗','亏了－＄5亿吗？');same('16GB 够吗','１６ＧＢ够吗');same('3～5 年会涨吗','3~5年会涨吗');
+  same('caf\u00e9 够吗','cafe\u0301 够吗');
   assert.notEqual(questionKey('？？'),questionKey('！'),'a text of marks only keeps its marks');
 });
-test('another number or another negation is always another question',()=>{
+test('anything else makes another question',()=>{
   differ('涨了 1.5 倍吗','涨了 15 倍吗','涨了 1 5 倍吗','涨了 1,5 倍吗');
   differ('增速是 -5% 吗','增速是 5% 吗','增速是 5 吗','增速是 .5% 吗','增速是 5‰ 吗');
-  same('增速是 －5% 吗','增速是 - 5% 吗');
-  differ('3-5 年会涨吗','35 年会涨吗','3/5 年会涨吗');
-  differ('10² 够吗','102 够吗');
-  differ('轻土会不会不够','轻土会不会够','轻土会不够');
-  differ('is it notable','is it not able');
-  differ('is a != b','is a = b');
-  differ('C# 怎么样','C 怎么样');
-});
-test('a unit keeps its case, an amount keeps its sign, and a sentence keeps its pauses',()=>{
-  differ('16Gb 够吗','16GB 够吗','16gb 够吗');same('16 GB 够吗','16GB够吗？','１６ＧＢ 够吗');
-  differ('HBM 每 GB 多少钱','HBM 每 Gb 多少钱');differ('按 MW 算吗','按 mW 算吗');differ('要多少 MWh','要多少 mWh');differ('链路是几百 Gbps','链路是几百 GBps');differ('price per MB','price per Mb');
-  same('HBM3E 够吗','hbm3e 够吗','Hbm3E够吗？');same('H100 GPU 缺吗','h100 gpu 缺吗');same('GB200 缺吗','gb200 缺吗');same('GPT-4o 涨价吗','gpt-4O 涨价吗');same('5 KW 够吗','5 kW 够吗');same('2026 CAPEX 多少','2026 capex 多少');same('第 3 Phase 完了吗','第 3 phase 完了吗');
-  differ('要 5 M 吗','要 5 m 吗');differ('要几 M 吗','要几 m 吗');same('M 是什么','m 是什么');differ('撑 5 ms 吗','撑 5 Ms 吗');same('MS 是谁','ms 是谁');differ('压到 5 MPa 吗','压到 5 mPa 吗');
-  differ('要 5 mW 吗','要 5 MW 吗');differ('要五百 mW 吗','要五百 MW 吗');differ('要几 mW 吗','要几 MW 吗');
-  same('ABC 有 5 MW 吗','abc 有5MW吗');
+  differ('3-5 年会涨吗','35 年会涨吗','3/5 年会涨吗');differ('10² 够吗','102 够吗');differ('① 够吗','1 够吗');differ('ｱ 够吗','ア 够吗');
+  differ('轻土会不会不够','轻土会不会够','轻土会不够');differ('is it notable','is it not able');differ('is a != b','is a = b');differ('C# 怎么样','C 怎么样');
+  differ('16Gb 够吗','16GB 够吗','16gb 够吗');differ('单颗16GB8层够吗','单颗16Gb8层够吗');differ('每GB10美元贵吗','每Gb10美元贵吗');differ('HBM 每 GB 多少钱','HBM 每 Gb 多少钱');
+  differ('按 MW 算吗','按 mW 算吗');differ('要多少 MWh','要多少 mWh');differ('链路是几百 Gbps','链路是几百 GBps');differ('price per MB','price per Mb');
+  for(const [one,other] of [['M','m'],['ms','Ms'],['MPa','mPa'],['mW','MW'],['Mt','MT'],['MJ','mJ'],['MΩ','mΩ'],['PJ','pJ']])for(const amount of ['5 ','五百 ','几 ','每 '])differ(`要${amount}${one} 吗`,`要${amount}${other} 吗`);
+  differ('HBM3E 够吗','hbm3e 够吗');
   differ('亏了 -$5 亿吗','亏了 $5 亿吗');differ('亏了 -US$5 亿吗','亏了 US$5 亿吗');differ('亏了 -RMB 5 亿吗','亏了 RMB 5 亿吗');differ('亏了 -¥5 亿吗','亏了 ¥5 亿吗');
-  same('亏了 -$5 亿吗','亏了－＄5亿吗？');
-  differ('能不能停？电够吗','能不能停电？够吗','能不能停电够吗');same('能不能停？电够吗','能不能停，电够吗','能不能停 电够吗？','能不能停——电够吗');
-  differ('停了，-5 度够吗','停了 -5 度够吗');
-  differ('Who saw it? Alone','Who saw it alone');same('Who saw it? Alone','who saw it, alone?');
+  differ('能不能停？电够吗','能不能停电？够吗','能不能停电够吗');differ('停了，-5 度够吗','停了 -5 度够吗');differ('Who saw it? Alone','Who saw it alone');
+  differ('轻土够吗','轻土够吗，','轻土够吗……','「轻土」够吗');
+});
+test('one letter, one mark or one capital that is changed anywhere makes another question, however it is dressed',()=>{
+  let state=7;const next=(below:number)=>{state=(state*1103515245+12345)%2147483648;return Math.floor(state/65536)%below;},pick=<T,>(from:readonly T[])=>from[next(from.length)]!;
+  const words=['轻土','够吗','会不会','停电','三'],plain=['GB','Gb','mW','HBM3E','roof','Is','5','1.5','-3','10²','$7','C#','MΩ','é'],marks=[...'?!.,:;-/%‰()"=。，、…「」～'],signs=[...marks,...'轻不三aZmMkK059²₂ΩµÉ'];
+  const isHan=(char:string|undefined)=>!!char&&/\p{Script=Han}/u.test(char),ends=(char:string)=>'?!.。'.includes(char);
+  /** As short as it can be written: half width, no space that does not count, no mark at the end. */
+  function text():string{let made='';for(let left=2+next(6);left>0;left-=1){const word=pick([...words,...plain]),last=[...made].at(-1);made+=(made&&!isHan(last)&&!isHan([...word][0])?pick([' ',',','?','. ']):made&&!next(4)?pick([',','?']):'')+word;}return made;}
+  const dress=(bare:string)=>{const chars=[...bare];return pick(['',' ','\u3000'])+chars.map((char,at)=>(char>='!'&&char<='~'&&!next(3)?String.fromCharCode(char.charCodeAt(0)+0xfee0):char===' '?pick([' ','  ','\u3000']):char)
+    +(isHan(char)||isHan(chars[at+1])?pick(['','',' ','\u00a0']):'')).join('')+pick(['','？','?!',' 。','.','！ ']);};
+  for(let round=0;round<4000;round+=1){
+    const bare=text(),chars=[...bare],at=next(chars.length),char=chars[at]!,flipped=char===char.toLowerCase()?char.toUpperCase():char.toLowerCase();
+    const put=pick(at===chars.length-1?signs.filter(item=>!ends(item)):signs),how=next(4);
+    const other=[...chars.slice(0,at),...how===0?[put]:how===1?[char,put]:how===2?[]:[flipped],...chars.slice(at+1)].join('');
+    assert.equal(questionKey(dress(bare)),bare,'the three things that do not count are all that goes');
+    if(other!==bare)assert.notEqual(questionKey(dress(other)),bare,`${bare} | ${other}`);
+  }
 });
 test('the same words about another thing, or under another question, are another question',()=>{
   const ref=(objectId:string)=>({projectId:'synthetic',spaceId:'synthetic-space',domain:'knowledge' as const,objectId,versionId:randomUUID(),contentDigest:null}),page=randomUUID(),other=randomUUID();

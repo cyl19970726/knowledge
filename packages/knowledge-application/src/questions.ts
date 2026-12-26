@@ -71,38 +71,19 @@ export function afterRound(question:Question,dryRounds:number,foundNew:boolean):
 /** All three abilities can do any question today. */
 export const canTake=(_question:Question,can:Request<'takeQuestion'>['can']):boolean=>can.length>0;
 
-// Signs that carry meaning (5% is not 5, C# is not C, a != b is not a = b) are never treated as punctuation.
-const GAP=/((?:(?![%‰#&@*/\\]|!=)[\s\p{P}])+)/u,PAUSE=/[,.;:?!。、…—–―]/u,UNSPACED=/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
-const spaced=(char:string)=>/[\p{L}\p{M}]/u.test(char)&&!UNSPACED.test(char);
-/** Units that another case turns into another unit: bytes and bits, mega and milli. GB200 is the name of a thing, not a unit. */
-const UNIT=/^(?:[kmgtpe]i?b(?:ps)?|mwh?|mhz)$/iu;
-/** These are units only behind an amount, and so is any single letter. A number that belongs to a name (HBM3E, GPT-4o) is no amount. */
-const UNIT_OF_AMOUNT=/^(?:\p{L}|m[aglmsv]|mah|m?pa|nm)$/iu,AMOUNT=/(?:\p{N}[\p{N}.,]*|[〇零一二三四五六七八九十百千万亿兆两几少])[\s\p{Pd}]*$/u,LETTERS=/(?:[^\P{L}\p{Script=Han}]|\p{M})+/gu;
-function isUnit(word:string,before:string,after:string):boolean{
-  if(UNIT.test(word))return !/^\p{Pd}?\p{N}/u.test(after);
-  const amount=UNIT_OF_AMOUNT.test(word)&&AMOUNT.exec(before);
-  return !!amount&&!/[^\P{L}\p{Script=Han}]\p{Pd}?$/u.test(before.slice(0,amount.index));
-}
-const lowered=(text:string)=>text.replace(LETTERS,(word,at:number)=>isUnit(word,text.slice(Math.max(0,at-40),at),text.slice(at+word.length,at+word.length+2))?word:word.toLowerCase());
 /**
- * Two texts with the same key are the same question: only spaces, full or half width, case and punctuation differ. Units keep their case, with a
- * number before them or not: a price per GB is not a price per Gb.
- * Where dropping a mark could turn one number, sign or sentence into another (1.5 and 15, -$5 and $5, not able and notable, 停？电够 and 停电？够), it stays.
- * The key is stored and unique, so a later change means working out every old one again. When in doubt, two questions stay two.
+ * Two texts with the same key are the same question. Only three things may differ: full or half width, spaces (several are one; none count at the
+ * ends or next to a Chinese character), and question marks, full stops and exclamation marks at the very end. Anything else, a single capital or
+ * comma included, makes another question. Two different questions taken for one lose one of them; one question asked in two ways is only looked up
+ * twice, and whoever proposes the next question can still put them together. So nothing is guessed here.
+ * The key is stored and unique, so a later change means working out every old one again.
  */
 export function questionKey(text:string):string{
-  const plain=lowered(text.replace(/[\uff01-\uffee]+/gu,run=>run.normalize('NFKC')).normalize('NFC')),parts=plain.split(GAP);
-  return parts.map((part,index)=>{
-    if(index%2===0)return part;
-    const next=parts.slice(index+1,index+4).join(''),before=[...parts[index-1]].at(-1)??'',after=[...parts[index+1]][0]??'',marks=part.replace(/\s+/gu,'');
-    if(/\p{N}/u.test(before)&&/\p{N}/u.test(after))return marks||' ';
-    const amount=/^(?:\p{N}|\p{L}{0,3}\p{Sc})/u.test(next)||!spaced(before)&&/^[a-z]{3}\s*\p{N}/iu.test(next),sign=amount&&/[\p{Pd}.]$/u.exec(marks)?.[0];
-    if(sign)return (before&&PAUSE.test(marks.slice(0,-1))?'，':'')+sign;
-    if(!before||!after)return '';
-    // One mark for every pause, a space between two Chinese characters included. It cannot be typed: the comma's full width is folded above.
-    if(PAUSE.test(marks)||!marks&&UNSPACED.test(before)&&UNSPACED.test(after))return '，';
-    return spaced(before)&&spaced(after)?' ':'';
-  }).join('')||plain;
+  // Not NFKC, which would turn 10² into 102.
+  const plain=text.replace(/[\uff01-\uff5e]/gu,char=>String.fromCharCode(char.charCodeAt(0)-0xfee0)).normalize('NFC')
+    .replace(/\s+/gu,' ').replace(/(?<=\p{Script=Han}) | (?=\p{Script=Han})/gu,'').trim();
+  // A text of nothing but marks keeps them.
+  return plain.replace(/[?!.。 ]+$/u,'')||plain;
 }
 /** What a question hangs on. When starts work, asked about one plant and asked about another, are two questions. */
 export function questionScope(seed:Pick<QuestionSeed,'parent'|'about'|'pageRef'>):{parent:string|null;about:string[]}{

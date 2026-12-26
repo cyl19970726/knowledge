@@ -71,7 +71,7 @@ dbTest('v2 routes: nothing without a grant, contract shapes, idempotent writes, 
 
       for(const from of ['person','chat'])assert.equal((await send('worker','putQuestion',draft(`合成：冒充 ${from}`,from),{key:key()})).body.code,'QUESTION_ORIGIN_FORBIDDEN');
       assert.equal((await send('deputy','putQuestion',draft('合成：替人问的','chat'),{key:key()})).body.data.question.lane,'person');
-      const asked=(await send('person','putQuestion',draft('合成 轻土够吗？','person'),{key:key()})).body.data;
+      const asked=(await send('person','putQuestion',draft(' 合成： 轻土够吗？','person'),{key:key()})).body.data;
       assert.equal(asked.merged,true);assert.deepEqual(asked.question,{...made.question,from:'person',lane:'person'});
 
       assert.deepEqual((await send('worker','questions',list,{space:'synthetic-other-space'})).body.data,{questions:[],nextCursor:null});
