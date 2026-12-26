@@ -151,6 +151,14 @@ test('more support means the same words: nothing a reader would act on may diffe
   assert.equal(saysTheSame(forecast, { ...forecast, forecast: { ...forecast.forecast!, ourOdds: null } }), false);
 });
 
+test('a forecast that someone else, or another model, proposes again is a new one, so nobody judges their own', () => {
+  const first = claim('forecast'), by = first.proposedBy, other = first.reviewedBy!;
+  const same = (item: Claim, proposedBy: Claim['proposedBy']) => saysTheSame(item, { ...item, proposedBy });
+  assert.notEqual(by.principalId, other.principalId);
+  assert.deepEqual([same(first, { ...by }), same(first, { ...by, principalId: other.principalId }), same(first, { ...by, model: other.model }), same(first, { ...by, kind: 'human' })], [true, false, false, false]);
+  for (const kind of ['drives', 'number', 'view', 'explanation'] as const) assert.equal(same(claim(kind), other), true, `${kind}: nobody is ever scored on it`);
+});
+
 test('more support means more: no support is lost, and neither the opposition nor what it leans on moves', () => {
   const before = { ...claim('explanation'), supports: demo.claims[0]!.supports.slice(0, 2), opposes: demo.claims[0]!.supports.slice(0, 1) }, [one, two] = before.supports, other = demo.claims.at(-1)!.supports[0]!;
   assert.equal(before.supports.length, 2); assert.ok(before.because.length > 1);
