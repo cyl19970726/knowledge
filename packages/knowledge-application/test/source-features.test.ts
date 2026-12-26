@@ -1,0 +1,51 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {SourceFeaturesSchema} from '@commerce/knowledge-contracts/v2';
+import {FeatureProposalSchema,applyFeatures,programFeatures} from '../src/source-features.ts';
+
+/** Every text and name here is synthetic. */
+const bare={publisher:null,publishedAt:null};
+const CHINESE='合成的图书船每个月靠岸两次，带来新的绘本和旧的地图。';
+
+test('a program fills in only what it can be sure of',()=>{
+  const features=SourceFeaturesSchema.parse(programFeatures({publisher:'合成船务',publishedAt:'2026-11-22T00:30:00+08:00'},CHINESE));
+  assert.deepEqual({...features,fingerprint:null,by:null},{language:'zh',publishedAt:'2026-11-22',publisher:'合成船务',fingerprint:null,kind:'unknown',side:null,mentions:[],by:null});
+  assert.ok(Object.values(features.by).every(by=>by==='program'));assert.equal(Object.keys(features.by).length,7);
+  const empty=programFeatures(bare,CHINESE);assert.equal(empty.publishedAt,null);assert.equal(empty.publisher,null);
+  const language=(text:string)=>programFeatures(bare,text).language;
+  assert.equal(language('これは合成の文章です。船が港に着きました。'),'ja');assert.equal(language('합성 문장입니다.'),'ko');
+  for(const text of ['A synthetic boat calls twice a month.','图书船靠岸',`${CHINESE}の`,'12345','。']) assert.equal(language(text),null,text);
+});
+
+test('the fingerprint survives another layout, width, case and punctuation, and nothing more',()=>{
+  const print=(text:string)=>programFeatures(bare,text).fingerprint;
+  const first=print('The Synthetic Boat: 3 trips, a month.\n\n合成的船！');
+  assert.equal(print('ＴＨＥ synthetic boat 3 trips a month\n| 合成的船 |'),first);
+  assert.notEqual(print('The Synthetic Boat: 4 trips, a month.\n\n合成的船！'),first);
+  assert.notEqual(print('。。'),print('！！'),'texts without a single word are not all copies of each other');
+});
+
+test('a model fills the gaps, and never what a program knew or a person settled',()=>{
+  const start=programFeatures({publisher:'合成船务',publishedAt:null},CHINESE);
+  const guessed=applyFeatures(start,{publisher:'合成别家',publishedAt:'2026-11-20',kind:'report',side:null},'model-a');
+  assert.deepEqual(guessed.kept,['publisher']);
+  assert.equal(guessed.features.publisher,'合成船务');assert.equal(guessed.features.by.publisher,'program');
+  assert.equal(guessed.features.publishedAt,'2026-11-20');assert.equal(guessed.features.kind,'report');
+  assert.deepEqual([guessed.features.by.kind,guessed.features.by.side],[{model:'model-a'},{model:'model-a'}]);
+  assert.equal(start.kind,'unknown','the features handed in stay as they were');
+  const better=applyFeatures(guessed.features,{kind:'commentary'},'model-b');
+  assert.deepEqual(better.kept,[]);assert.equal(better.features.kind,'commentary');assert.deepEqual(better.features.by.kind,{model:'model-b'});
+  const settled=applyFeatures(better.features,{kind:'data',publisher:'合成船务局',side:null},null);
+  assert.deepEqual(settled.kept,[]);assert.equal(settled.features.publisher,'合成船务局');
+  for(const name of ['kind','publisher','side'] as const)assert.equal(settled.features.by[name],undefined);
+  const late=applyFeatures(settled.features,{kind:'report',side:'合成的立场'},'model-a');
+  assert.deepEqual(late.kept,['kind','side']);assert.deepEqual(late.features,settled.features);
+});
+
+test('a proposal cannot carry a fingerprint, its own authorship, or one passage twice',()=>{
+  const ok=(value:unknown)=>FeatureProposalSchema.safeParse(value).success,base={model:'model-a',features:{},heardFrom:[]};
+  assert.equal(ok(base),true);assert.equal(ok({...base,heardFrom:[{passage:'p1',heardFrom:null},{passage:'p2',heardFrom:{name:'合成船务'}}]}),true);
+  assert.equal(ok({...base,features:{fingerprint:'a'.repeat(64)}}),false);assert.equal(ok({...base,features:{by:{kind:'program'}}}),false);
+  assert.equal(ok({...base,heardFrom:[{passage:'p1',heardFrom:null},{passage:'p1',heardFrom:null}]}),false);
+  assert.equal(ok({features:{},heardFrom:[]}),false,'who proposes is never left out');
+});

@@ -1,5 +1,5 @@
 import type {Pool,PoolClient} from 'pg';
-import type {KnowledgeRef} from '@commerce/knowledge-contracts';
+import type {KnowledgeRef,SourceUpsert} from '@commerce/knowledge-contracts';
 import type {ReadContext,SourcePassagePort} from '@commerce/knowledge-application';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {cutPassages,sourceTitle,type SourcePassage} from '@commerce/knowledge-core/passages';
@@ -8,10 +8,13 @@ import {assertKnowledgeWriterAuthority,type KnowledgeWriterGrant} from '@commerc
 import {installCapabilityWriterGuards} from './transaction.ts';
 
 const MAX_QUERY=2000,MAX_HITS=100,MAX_TERMS=64;
-type VersionKey=Pick<KnowledgeRef,'projectId'|'spaceId'|'objectId'|'versionId'>;
+export type VersionKey=Pick<KnowledgeRef,'projectId'|'spaceId'|'objectId'|'versionId'>;
 const cuttable=`v.payload #>> '{custody,mode}'='managed_copy' AND v.payload->>'sourceKind' IS DISTINCT FROM 'caller_feedback'`;
 /** A null `passage_cut` marks a source stored before cuts were recorded: it belongs to cut 1 whatever the current version is. */
 const cutOf='COALESCE(v.passage_cut,1)';
+/** The one gate in front of a source's own words. $1..$4 name the exact version, $5 the reader. */
+const readableVersion=`FROM ccl_knowledge_source_versions v JOIN ccl_knowledge_source_heads h USING(project_id,space_id,object_id)
+      WHERE v.project_id=$1 AND v.space_id=$2 AND v.object_id=$3 AND v.version_id=$4 AND NOT h.revoked AND h.readers ? $5 AND ${cuttable}`;
 
 /** Derived rows: they can be deleted and cut again. What makes that repeatable, `passage_cut`, lives with the source version. */
 export async function migrateSourcePassages(pool:Pool):Promise<void>{await pool.query(`
@@ -44,11 +47,21 @@ function termsOf(query:string):string[]{
   const pairs=loose.split(' ').flatMap(run=>{const chars=Array.from(run);return chars.slice(1).map((char,at)=>chars[at]+char);});
   return [...new Set([...planWikiLexicalQuery(query).terms,...pairs])].slice(0,MAX_TERMS);
 }
-function assertContext(context:ReadContext,ref?:KnowledgeRef):void{
+export function assertSourceContext(context:ReadContext,ref?:KnowledgeRef):void{
   const {scope,principal}=context;
   if(scope.projectId!==principal.projectId||!principal.spaceIds.includes(scope.spaceId)||!principal.purposes.includes(context.purpose)||
     ref&&(ref.projectId!==scope.projectId||ref.spaceId!==scope.spaceId||ref.domain!=='source'))
     throw new KnowledgeError('SOURCE_FORBIDDEN','Source is outside the authorized context',403);
+}
+function assertDigest(ref:KnowledgeRef,digest:string):void{
+  if(ref.contentDigest!==null&&digest!==ref.contentDigest)throw new KnowledgeError('SOURCE_DIGEST_MISMATCH','Exact source digest differs',409);
+}
+/** The stored source behind an exact ref, or a refusal that does not say which rule closed it. */
+export async function readableSource(db:Pick<PoolClient,'query'>,context:ReadContext,ref:KnowledgeRef):Promise<{payload:SourceUpsert;text:string;cut:number}>{
+  const row=(await db.query<{payload:SourceUpsert;text:string;cut:number}>(`SELECT v.payload,v.payload #>> '{custody,text}' AS text,${cutOf} AS cut ${readableVersion}`,
+    [ref.projectId,ref.spaceId,ref.objectId,ref.versionId,context.principal.id])).rows[0];
+  if(!row)throw new KnowledgeError('SOURCE_UNREADABLE','Source content is unavailable or revoked',403);
+  assertDigest(ref,row.payload.contentDigest);return row;
 }
 
 export interface PgSourcePassages extends SourcePassagePort {
@@ -57,17 +70,16 @@ export interface PgSourcePassages extends SourcePassagePort {
 }
 export function createPgSourcePassages(pool:Pool,options:{writerGrant?:KnowledgeWriterGrant}={}):PgSourcePassages{
   async function read(context:ReadContext,ref:KnowledgeRef,passage:number|null):Promise<SourcePassage[]|null>{
-    assertContext(context,ref);
+    assertSourceContext(context,ref);
     const stored=`FROM ccl_knowledge_source_passages p WHERE p.project_id=$1 AND p.space_id=$2 AND p.object_id=$3 AND p.version_id=$4`;
     const row=(await pool.query<{digest:string;cut:number;stored:SourcePassage[]|null;text:string|null}>(`SELECT v.payload->>'contentDigest' AS digest,${cutOf} AS cut,
       (SELECT json_agg(json_build_object('id','p'||p.passage,'start',p.start_at,'end',p.end_at,'text',p.text) ORDER BY p.passage)
         ${stored} AND ($6::int IS NULL OR p.passage=$6)) AS stored,
       CASE WHEN EXISTS(SELECT 1 ${stored}) THEN NULL ELSE v.payload #>> '{custody,text}' END AS text
-      FROM ccl_knowledge_source_versions v JOIN ccl_knowledge_source_heads h USING(project_id,space_id,object_id)
-      WHERE v.project_id=$1 AND v.space_id=$2 AND v.object_id=$3 AND v.version_id=$4 AND NOT h.revoked AND h.readers ? $5 AND ${cuttable}`,
+      ${readableVersion}`,
       [ref.projectId,ref.spaceId,ref.objectId,ref.versionId,context.principal.id,passage])).rows[0];
     if(!row)return null;
-    if(ref.contentDigest!==null&&row.digest!==ref.contentDigest)throw new KnowledgeError('SOURCE_DIGEST_MISMATCH','Exact source digest differs',409);
+    assertDigest(ref,row.digest);
     if(row.text===null)return row.stored??[];
     // Not backfilled yet: cut it now, exactly as the backfill will.
     return cutPassages(row.text,row.cut).filter(item=>passage===null||item.id===`p${passage}`);
@@ -80,7 +92,7 @@ export function createPgSourcePassages(pool:Pool,options:{writerGrant?:Knowledge
     FROM missing JOIN ccl_knowledge_source_versions v USING(space_id,object_id,version_id) WHERE v.project_id=$1 AND ${cuttable} LIMIT $2`,[projectId,limit])).rows;
   return {
     async search(context,query,limit=20){
-      assertContext(context);
+      assertSourceContext(context);
       if(!query.trim()||query.length>MAX_QUERY||!Number.isInteger(limit)||limit<1||limit>MAX_HITS)
         throw new KnowledgeError('PASSAGE_SEARCH_INPUT',`A query of 1..${MAX_QUERY} characters and a limit of 1..${MAX_HITS} are required`,422);
       const terms=termsOf(query);if(!terms.length)return [];
