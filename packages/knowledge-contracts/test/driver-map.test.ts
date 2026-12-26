@@ -5,7 +5,8 @@ import { DEMO_SCOPE, createDemo } from '../src/v2/demo.js';
 
 const demo = createDemo();
 const uuid = (group: number, index: number) => `${String(group).padStart(8, '0')}-0000-4000-9000-${String(index).padStart(12, '0')}`;
-const template = demo.claims.find(claim => claim.kind === 'drives')!;
+const last = demo.moments.at(-1)!, before = demo.moments.at(-2)!;
+const template = last.claims.find(claim => claim.kind === 'drives' && claim.state === 'standing')!;
 const named = (name: string): Endpoint => ({ name, pageRef: null });
 const paged = (name: string, page: number): Endpoint => ({ name, pageRef: { ...DEMO_SCOPE, domain: 'knowledge', objectId: uuid(1, page), versionId: uuid(2, page), contentDigest: null } });
 let serial = 0;
@@ -27,21 +28,31 @@ test('the synthetic home map has the layers, lines, loop and changes it was desi
   const { map } = demo, name = names(map);
   const layer = (at: number) => map.nodes.filter(node => node.layer === at).map(node => node.name).sort();
   assert.deepEqual(layer(0), ['城市屋顶菜园往哪走']);
-  assert.deepEqual(layer(1), ['漏水的抱怨', '种法', '种菜的人', '能种的楼顶'].sort());
-  assert.deepEqual(layer(2), ['轻土', '老楼顶开园', '承重规定', '免费的种植课', '开园的钱', '浇水'].sort());
-  assert.deepEqual(layer(3), ['一位水管队队长最近的行程', '明年开园的钱，由什么定？'].sort());
-  assert.deepEqual([map.nodes.length, map.edges.length, map.hidden, map.underReview], [13, 14, 0, 0]);
-  assert.deepEqual(map.loops.map(loop => loop.map(id => name.get(id))), [['能种的楼顶', '种法', '种菜的人', '开园的钱']]);
-  assert.deepEqual(map.edges.filter(edge => edge.changed).map(edge => name.get(edge.from)).sort(), ['轻土', '浇水'].sort());
-  assert.deepEqual(map.edges.filter(edge => !edge.solid).map(edge => name.get(edge.from)), ['一位水管队队长最近的行程']);
+  assert.deepEqual(layer(1), ['收成', '种菜的人', '能用的屋顶', '物业的顾虑'].sort());
+  assert.deepEqual(layer(2), ['改造的钱', '共享的种植箱', '楼板承重', '漏水的官司', '防水层', '楼顶的水'].sort());
+  assert.deepEqual(layer(3), ['上一轮阳台种菜热', '园艺达人的动向', '楼顶的水谁来接？'].sort());
+  assert.deepEqual([map.nodes.length, map.edges.length, map.hidden, map.underReview], [14, 15, 0, 1]);
+  assert.deepEqual(map.loops.map(loop => loop.map(id => name.get(id))), [['收成', '种菜的人', '改造的钱', '能用的屋顶']]);
+  assert.deepEqual(map.edges.filter(edge => edge.changed).map(edge => name.get(edge.from)).sort(), ['防水层', '楼顶的水'].sort());
+  assert.deepEqual(map.edges.filter(edge => !edge.solid).map(edge => name.get(edge.from)).sort(), ['上一轮阳台种菜热', '园艺达人的动向'].sort());
+  assert.deepEqual(map.nodes.filter(node => node.changed).map(node => node.name).sort(), ['楼顶的水', '楼顶的水谁来接？'].sort());
   const gap = map.nodes.find(node => node.kind === 'unknown')!;
-  assert.equal(name.get(gap.near!), '开园的钱');
+  assert.equal(name.get(gap.near!), '楼顶的水');
   assert.equal(map.edges.some(edge => edge.from === gap.id || edge.to === gap.id), false, 'no line without a passage behind it');
+});
+
+test('the demo can be read as it was at each of its four moments', () => {
+  assert.deepEqual(demo.moments.map(({ map }) => [map.round, map.nodes.length, map.edges.length, map.loops.length, map.underReview]), [[1, 6, 6, 0, 0], [2, 8, 9, 0, 0], [3, 13, 15, 1, 0], [4, 14, 15, 1, 1]]);
+  assert.deepEqual(demo.moments.map(({ map }) => map.goBackTo.map(moment => moment.round)), [[1], [1, 2], [1, 2, 3], [1, 2, 3, 4]]);
+  assert.deepEqual(demo.map, last.map);
+  assert.deepEqual(demo.map.goBackTo.map(moment => moment.asOf), demo.moments.map(moment => moment.asOf));
+  const inForce = new Set(demo.claims.filter(claim => claim.state !== 'replaced').map(claim => claim.version));
+  assert.deepEqual(new Set(last.claims.map(claim => claim.version)), inForce);
+  assert.ok(before.claims.every(claim => claim.state !== 'replaced') && before.claims.some(claim => !inForce.has(claim.version)), 'a moment shows a claim as it stood then');
 });
 
 test('the same claims give the same map, byte for byte, in any order', () => {
   const input = { question: demo.question, asOf: demo.now, round: 2, goBackTo: [], staleBasis: 'hide' as const };
-  const before = { claims: demo.claimsBefore, questions: demo.questions };
   const expected = JSON.stringify(buildDriverMap({ ...input, claims: demo.claims, questions: demo.questions, previous: before }));
   for (let seed = 1; seed <= 50; seed++) assert.equal(JSON.stringify(buildDriverMap({ ...input, claims: shuffled(demo.claims, seed), questions: shuffled(demo.questions, seed),
     previous: { claims: shuffled(before.claims, seed), questions: shuffled(before.questions, seed) } })), expected);
@@ -109,7 +120,6 @@ test('the round before marks what is new and never changes what is drawn', () =>
 });
 
 test('one can go back to the moments at which the map looked different, and to no other', () => {
-  assert.deepEqual(demo.map.goBackTo.map(moment => moment.round), [1, 2]); assert.deepEqual(demo.mapBefore.goBackTo.map(moment => moment.round), [1]);
   const a = drive(named('a'), named('topic')), b = drive(named('b'), named('topic'));
   const at = (round: number, claims: Claim[], past: Claim[]) => build(claims, { round, asOf: `2026-11-0${round}T00:00:00Z`, previous: { claims: past, questions: [] } });
   const maps = [at(1, [a], []), at(2, [a], [a]), at(3, [a, b], [a]), at(4, [b, a], [a, b]), at(5, [{ ...a, confidence: 'low' }, b], [a, b]), at(6, [{ ...a, state: 'needs_review' }, b], [a, b])];
@@ -152,7 +162,7 @@ test('only gaps nobody has answered hang on the map, next to something that is s
 });
 
 test('a claim that drops from two sources to one after publishing still reads, and so do its page and the map', () => {
-  const drives = new Map(demo.claims.filter(claim => claim.kind === 'drives').map(claim => [claim.id, claim]));
+  const drives = new Map(last.claims.filter(claim => claim.kind === 'drives').map(claim => [claim.id, claim]));
   const page = demo.pages.find(item => item.sentences.some(sentence => drives.has(sentence.claim?.id ?? '')))!;
   const sentence = page.sentences.find(item => drives.has(item.claim?.id ?? ''))!, base = drives.get(sentence.claim!.id)!;
   const published: Claim = { ...base, drives: { ...base.drives!, direction: 'pushes', statedIn: null }, independent: 2 };
@@ -160,7 +170,7 @@ test('a claim that drops from two sources to one after publishing still reads, a
   assert.deepEqual([driveIsBacked(published, 2), driveIsBacked(dropped, 1)], [true, false], 'the gate would not let it in today');
   ClaimSchema.parse(dropped);
   PageSchema.parse({ ...page, needsReview: [sentence.id] });
-  const claims = demo.claims.map(claim => claim.id === dropped.id ? dropped : claim);
+  const claims = last.claims.map(claim => claim.id === dropped.id ? dropped : claim);
   const lines = (staleBasis: 'hide' | 'mark') => DriverMapSchema.parse(buildDriverMap({ question: demo.question, claims, questions: demo.questions, asOf: demo.now, round: 2, goBackTo: [], staleBasis })).edges.filter(edge => edge.claim.id === dropped.id).map(edge => edge.solid);
   assert.deepEqual([lines('hide'), lines('mark')], [[], [false]]);
 });

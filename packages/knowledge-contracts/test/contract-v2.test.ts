@@ -6,7 +6,7 @@ import { SYNTHETIC_NOTICE, createDemo } from '../src/v2/demo.js';
 
 const demo = createDemo();
 const ok = (schema: { safeParse(value: unknown): { success: boolean } }, value: unknown) => schema.safeParse(value).success;
-const claim = (kind: Claim['kind']) => structuredClone(demo.claims.find(item => item.kind === kind)!);
+const claim = (kind: Claim['kind']) => structuredClone(demo.moments.at(-1)!.claims.find(item => item.kind === kind && item.state === 'standing')!);
 const draft: PageDraft = { kind: 'report', title: 'r', identity: { key: 'r', aliases: [] }, now: ['s1'], sentences: [{ id: 's1', text: 't', cites: [demo.claims[0]!.supports[0]!], claim: null }], unknowns: [], answer: null };
 
 test('v2 sits beside v1 and does not change its version', () => {
@@ -23,33 +23,47 @@ test('all four switches that relax a check default to the strict value', () => {
 test('the demo is synthetic, valid, and every passage and claim it points at is in it', () => {
   assert.match(demo.notice, /synthetic/);
   for (const source of demo.sources) { SourceSchema.parse(source); assert.deepEqual(source.record.limitations, [SYNTHETIC_NOTICE]); }
-  for (const item of [...demo.claims, ...demo.claimsBefore]) ClaimSchema.parse(item);
+  for (const item of [...demo.claims, ...demo.moments.flatMap(moment => moment.claims)]) ClaimSchema.parse(item);
   for (const page of demo.pages) PageSchema.parse(page);
   for (const question of demo.questions) QuestionSchema.parse(question);
   for (const round of demo.rounds) RoundSchema.parse(round);
   for (const change of demo.changes) StateChangeSchema.parse(change);
-  DriverMapSchema.parse(demo.map); DriverMapSchema.parse(demo.mapBefore);
+  for (const map of [demo.map, ...demo.moments.map(moment => moment.map)]) DriverMapSchema.parse(map);
+  RulesSchema.parse(demo.rules);
   const passages = new Set(demo.sources.flatMap(source => source.passages.map(item => `${source.record.ref.versionId}#${item.id}`)));
-  const cites = [...demo.claims, ...demo.claimsBefore].flatMap(item => [...item.supports, ...item.opposes, ...(item.view ? [item.view.saidIn] : [])]).concat(demo.pages.flatMap(page => page.sentences.flatMap(sentence => sentence.cites)));
+  const cites = demo.claims.flatMap(item => [...item.supports, ...item.opposes, ...(item.view ? [item.view.saidIn] : [])]).concat(demo.pages.flatMap(page => page.sentences.flatMap(sentence => sentence.cites)));
   for (const cite of cites) assert.ok(passages.has(`${cite.sourceRef.versionId}#${cite.passage}`), cite.passage);
-  const claims = new Set([...demo.claims, ...demo.claimsBefore].map(item => `${item.id}/${item.version}`));
-  for (const ref of [...demo.claims.flatMap(item => item.because), ...demo.pages.flatMap(page => page.sentences.flatMap(item => item.claim ? [item.claim] : [])), ...demo.pages.flatMap(page => page.answer ? [page.answer] : []), ...demo.changes.map(change => change.claim), ...demo.map.edges.map(edge => edge.claim)])
+  const claims = new Set(demo.claims.map(item => `${item.id}/${item.version}`));
+  for (const ref of [...demo.claims.flatMap(item => item.because), ...demo.pages.flatMap(page => page.sentences.flatMap(item => item.claim ? [item.claim] : [])), ...demo.pages.flatMap(page => page.answer ? [page.answer] : []), ...demo.changes.map(change => change.claim), ...demo.rounds.flatMap(round => round.changes.flatMap(change => change.claim ? [change.claim] : [])), ...demo.moments.flatMap(moment => moment.map.edges.map(edge => edge.claim))])
     assert.ok(claims.has(`${ref.id}/${ref.version}`));
+});
+
+test('the demo keeps its own rules: nothing is learned before it is published, and every line would pass the gate', () => {
+  const publishedAt = new Map(demo.sources.map(source => [source.record.ref.versionId, source.features.publishedAt!]));
+  for (const item of demo.claims) {
+    for (const cite of [...item.supports, ...item.opposes, ...(item.view ? [item.view.saidIn] : [])]) assert.ok(publishedAt.get(cite.sourceRef.versionId)! <= item.times.learned.slice(0, 10), item.text);
+    assert.equal(driveIsBacked(item, item.independent), true, item.text);
+  }
+  for (const state of ['standing', 'contested', 'needs_review', 'replaced'] as const) {
+    const settled = demo.claims.filter(item => item.state === state).map(item => item.version).sort();
+    const latest = new Map(demo.changes.map(change => [change.claim.version, change.to]));
+    assert.ok(settled.length > 0, state); assert.deepEqual([...latest].filter(([, to]) => to === state).map(([version]) => version).sort(), settled, 'the last change of a claim is the state it is in');
+  }
 });
 
 test('the demo counts independent sources and confidence the way its own rules say', () => {
   const byVersion = new Map(demo.sources.map(source => [source.record.ref.versionId, source]));
-  const claims = new Map([...demo.claims, ...demo.claimsBefore].map(item => [item.version, item]));
+  const claims = new Map(demo.claims.map(item => [item.version, item]));
   const behind = (item: Claim): Claim['supports'] => item.supports.concat(item.because.flatMap(ref => behind(claims.get(ref.version)!)));
   const isReasoned = (item: Claim) => item.kind === 'explanation' || item.kind === 'forecast';
-  for (const item of [...demo.claims, ...demo.claimsBefore].filter(entry => entry.kind !== 'view')) {
+  for (const item of demo.claims.filter(entry => entry.kind !== 'view')) {
     const traced = new Set<string>(), firstHand = new Set<string>(); let untraced = 0;
     for (const cite of isReasoned(item) ? behind(item) : item.supports) {
       const source = byVersion.get(cite.sourceRef.versionId)!, heardFrom = source.passages.find(passage => passage.id === cite.passage)!.heardFrom;
       if (!heardFrom) { untraced = 1; continue; }
       const speaker = JSON.stringify(heardFrom);
       traced.add(speaker);
-      if (source.features.kind === 'original_document' && speaker === JSON.stringify({ name: source.features.publisher })) firstHand.add(speaker);
+      if ((source.features.kind === 'original_document' || source.features.kind === 'data') && speaker === JSON.stringify({ name: source.features.publisher })) firstHand.add(speaker);
     }
     assert.equal(item.independent, traced.size + untraced, item.text);
     const leansOn = item.kind === 'explanation' ? item.because.map(ref => claims.get(ref.version)!.confidence) : [];
@@ -98,10 +112,10 @@ test('the gate needs a passage that says so or two sources for a direction; a pu
   for (const direction of ['moves_together', 'comes_before'] as const) assert.equal(driveIsBacked(plain(direction), 1), true);
   assert.equal(driveIsBacked(base, 1), true);
   assert.equal(ok(ClaimSchema, { ...base, drives: unstated, independent: 0, confidence: 'low', state: 'needs_review' }), true);
-  const [from] = base.supports, at = (...passages: string[]) => passages.map(passage => ({ ...from!, passage })), other = demo.claims.find(item => item.supports[0]!.sourceRef.objectId !== from!.sourceRef.objectId)!.supports[0]!;
-  const stated = (statedIn: Claim['supports']) => ok(ClaimSchema, { ...base, supports: [...at('p1', 'p2', 'p3'), other], drives: { ...base.drives!, statedIn } });
+  const [from] = base.supports, at = (...passages: string[]) => passages.map(passage => ({ ...from!, passage })), other = demo.claims.find(item => item.supports[0]!.sourceRef.objectId !== from!.sourceRef.objectId)!.supports[0]!, elsewhere = { ...other, passage: 'p2' };
+  const stated = (statedIn: Claim['supports']) => ok(ClaimSchema, { ...base, supports: [...at('p1', 'p2', 'p3'), elsewhere], drives: { ...base.drives!, statedIn } });
   assert.deepEqual([stated(at('p2')), stated(at('p2', 'p3'))], [true, true], 'one passage, or two that follow each other');
-  assert.deepEqual([stated(at('p9')), stated(at('p1', 'p3')), stated(at('p2', 'p2')), stated([...at('p1'), { ...other, passage: 'p2' }]), stated(at('p1', 'p2', 'p3')), stated([])], [false, false, false, false, false, false]);
+  assert.deepEqual([stated(at('p9')), stated(at('p1', 'p3')), stated(at('p2', 'p2')), stated([...at('p1'), elsewhere]), stated(at('p1', 'p2', 'p3')), stated([])], [false, false, false, false, false, false]);
   assert.equal(ok(ClaimSchema, { ...base, drives: { ...base.drives!, to: base.drives!.from } }), false);
 });
 
@@ -118,10 +132,11 @@ test('a replaced claim names what replaced it; any other claim may have a succes
 });
 
 test('more support means the same words: nothing a reader would act on may differ', () => {
-  const pairs = demo.claims.filter(item => item.replaces).map(item => [demo.claimsBefore.find(old => old.version === item.replaces!.claim.version)!, item] as const);
-  assert.equal(pairs.length, 2);
-  for (const [before, after] of pairs) assert.deepEqual([after.replaces!.why, saysTheSame(before, after), after.supports.length > before.supports.length], ['more_support', true, true]);
-  const [before, after] = pairs[0]!;
+  const pairs = demo.claims.filter(item => item.replaces).map(item => [demo.claims.find(old => old.version === item.replaces!.claim.version)!, item] as const);
+  assert.deepEqual(new Set(pairs.map(([, after]) => after.replaces!.why)), new Set(['was_wrong', 'has_changed', 'more_support']));
+  for (const [before, after] of pairs) assert.deepEqual([before.replacedBy, before.replacedWhy, saysTheSame(before, after)], [{ id: after.id, version: after.version }, after.replaces!.why, after.replaces!.why === 'more_support'], after.text);
+  const [before, after] = pairs.find(([, item]) => item.replaces!.why === 'more_support')!;
+  assert.ok(after.supports.length > before.supports.length);
   for (const change of [{ text: 'x' }, { scope: 'x' }, { times: { ...after.times, due: '2027-01-01' } }, ...[{ weight: 1 as const }, { direction: 'pushes' as const }, { to: before.drives!.from }].map(drives => ({ drives: { ...after.drives!, ...drives } }))])
     assert.equal(saysTheSame(before, { ...after, ...change }), false, JSON.stringify(change));
   const number = claim('number'), forecast = claim('forecast'), view = claim('view');

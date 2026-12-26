@@ -25,4 +25,4 @@ v2 names five things: question, source, claim, page and rules. It adds the five 
 - `conflicts`, `staleBasis`, `doubtful` and `reviewerModel` default to the strict value. The reviewer is always another principal than the writer; that is not a setting.
 - The driver map is computed from claims and never stored. A line without a supporting passage is not drawn, so an unanswered question appears as a node with `near`, not as a line. What is left out is counted: `hidden` did not fit, `underReview` is being looked at again. Loops are rings of `pushes`; `comes_before` is only order in time.
 
-`@commerce/knowledge-contracts/v2/demo` exports `createDemo()`, a fully invented data set for tests and for building the web. Every source in it is marked synthetic; do not load it as knowledge.
+`@commerce/knowledge-contracts/v2/demo` exports `createDemo()`, a fully invented data set for tests and for building the web. `moments` shows it as it stood after each of its four rounds. Every source in it is marked synthetic; do not load it as knowledge.
