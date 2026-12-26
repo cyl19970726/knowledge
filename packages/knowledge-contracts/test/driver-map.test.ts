@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { MAP_MAX_NODES, buildDriverMap, type Claim, type DriverMapInput, type Endpoint, type Question } from '../src/v2/index.js';
+import { ClaimSchema, DriverMapSchema, MAP_MAX_NODES, PageSchema, buildDriverMap, driveIsBacked, type Claim, type DriverMapInput, type Endpoint, type Question } from '../src/v2/index.js';
 import { DEMO_SCOPE, createDemo } from '../src/v2/demo.js';
 
 const demo = createDemo();
@@ -117,4 +117,18 @@ test('only gaps nobody has answered hang on the map, next to something that is s
   assert.equal(build(claims, { questions: [gap({})] }).nodes.filter(node => node.kind === 'unknown').length, 1);
   for (const change of [{ state: 'answered' }, { state: 'parked' }, { from: 'disputed' }, { about: [named('elsewhere')] }] as Partial<Question>[])
     assert.equal(build(claims, { questions: [gap(change)] }).nodes.some(node => node.kind === 'unknown'), false);
+});
+
+test('a claim that drops from two sources to one after publishing still reads, and so do its page and the map', () => {
+  const drives = new Map(demo.claims.filter(claim => claim.kind === 'drives').map(claim => [claim.id, claim]));
+  const page = demo.pages.find(item => item.sentences.some(sentence => drives.has(sentence.claim?.id ?? '')))!;
+  const sentence = page.sentences.find(item => drives.has(item.claim?.id ?? ''))!, base = drives.get(sentence.claim!.id)!;
+  const published: Claim = { ...base, drives: { ...base.drives!, direction: 'pushes', statedIn: null }, independent: 2 };
+  const dropped: Claim = { ...published, independent: 1, confidence: 'low', state: 'needs_review' };
+  assert.deepEqual([driveIsBacked(published, 2), driveIsBacked(dropped, 1)], [true, false], 'the gate would not let it in today');
+  ClaimSchema.parse(dropped);
+  PageSchema.parse({ ...page, needsReview: [sentence.id] });
+  const claims = demo.claims.map(claim => claim.id === dropped.id ? dropped : claim);
+  const lines = (staleBasis: 'hide' | 'mark') => DriverMapSchema.parse(buildDriverMap({ question: demo.question, claims, questions: demo.questions, asOf: demo.now, round: 2, staleBasis })).edges.filter(edge => edge.claim.id === dropped.id).map(edge => edge.solid);
+  assert.deepEqual([lines('hide'), lines('mark')], [[], [false]]);
 });

@@ -17,7 +17,7 @@ v2 names five things: question, source, claim, page and rules. It adds the five 
 - `pushes` and `holds_back` need a passage that says so, or two independent sources. Anything less can only be `moves_together`. This is checked at the gate (`driveIsBacked`); a published claim that later loses a source becomes `needs_review` and still reads.
 - An explanation or a forecast may stand on other claims alone. Everything else needs a passage.
 - Nothing is `high` until someone has searched for the opposite (`searchedAgainst`).
-- `conflicts`, `staleBasis` and `doubtful` default to the strict value.
+- `conflicts`, `staleBasis`, `doubtful` and `reviewerModel` default to the strict value. The reviewer is always another principal than the writer; that is not a setting.
 - The driver map is computed from claims and never stored. A line without a supporting passage is not drawn, so an unanswered question appears as a node with `near`, not as a line. Loops are rings of `pushes`; `comes_before` is only order in time.
 
 `@commerce/knowledge-contracts/v2/demo` exports `createDemo()`, a fully invented data set for tests and for building the web. Every source in it is marked synthetic; do not load it as knowledge.

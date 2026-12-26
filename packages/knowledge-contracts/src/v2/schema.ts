@@ -276,11 +276,13 @@ export const RulesSchema = z.strictObject({
     /** Part of the day's budget kept for questions a person asked. */
     personShare: z.number().min(0).max(1),
   }),
-  /** All three switches relax a check. The strict value is the default, and only the owner of the space may change it. */
+  /** All four switches relax a check. The strict value is the default, and only the owner of the space may change it. */
   conflicts: z.enum(['escalate', 'publish_both']).default('escalate'),
   staleBasis: z.enum(['hide', 'mark']).default('hide'),
   /** When the reviewer is unsure, declines, or keeps failing: to a person, or back to the writer. */
   doubtful: z.enum(['escalate', 'send_back']).default('escalate'),
+  /** Whether the reviewing model may be the one that wrote. That the reviewer is another principal is not a setting: it always must be. */
+  reviewerModel: z.enum(['must_differ', 'may_match']).default('must_differ'),
 });
 export type Rules = z.infer<typeof RulesSchema>;
 export const DEFAULT_RULES: Rules = Object.freeze(RulesSchema.parse({

@@ -14,10 +14,10 @@ test('v2 sits beside v1 and does not change its version', () => {
   assert.equal(ok(EnvelopeV2Schema(DriverMapSchema), { contractVersion: '2.0.0', requestId: 'r', effectiveScope: { projectId: 'p', spaceId: 's' }, observedAt: demo.now, data: demo.map, warnings: [] }), true);
 });
 
-test('all three switches that relax a check default to the strict value', () => {
-  const { conflicts: _conflicts, staleBasis: _staleBasis, doubtful: _doubtful, ...unset } = DEFAULT_RULES;
+test('all four switches that relax a check default to the strict value', () => {
+  const { conflicts: _conflicts, staleBasis: _staleBasis, doubtful: _doubtful, reviewerModel: _reviewerModel, ...unset } = DEFAULT_RULES;
   const rules = RulesSchema.parse(unset);
-  assert.deepEqual([rules.conflicts, rules.staleBasis, rules.doubtful], ['escalate', 'hide', 'escalate']);
+  assert.deepEqual([rules.conflicts, rules.staleBasis, rules.doubtful, rules.reviewerModel], ['escalate', 'hide', 'escalate', 'must_differ']);
 });
 
 test('the demo is synthetic, valid, and every passage and claim it points at is in it', () => {
