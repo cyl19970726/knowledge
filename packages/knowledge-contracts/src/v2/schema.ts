@@ -109,10 +109,10 @@ export const isComparable = (number: z.infer<typeof NumberSchema>): boolean => n
 export const ViewSchema = z.strictObject({ saidBy: Text(300), saidIn: CiteSchema });
 /**
  * `was_wrong`: the old one never held. `has_changed`: it held until the world moved on. `more_support`: it says the same with more behind it,
- * so whatever leans on the old one is judged by the new one, see `claimsToReview`. There is no word of its own for a version that only gained
- * opposition: it is not `more_support`, and goes under `has_changed`.
+ * so whatever leans on the old one is judged by the new one, see `claimsToReview`. `more_opposition`: it says the same with more against it,
+ * and whatever leans on it has to be looked at again.
  */
-export const ReplacedWhySchema = z.enum(['was_wrong', 'has_changed', 'more_support']);
+export const ReplacedWhySchema = z.enum(['was_wrong', 'has_changed', 'more_support', 'more_opposition']);
 
 const claimBody = {
   text: Text(),
@@ -155,6 +155,15 @@ function checkClaimBody(claim: ClaimBody, ctx: z.RefinementCtx): void {
 export const ClaimDraftSchema = z.strictObject(claimBody).superRefine(checkClaimBody);
 export type ClaimDraft = z.infer<typeof ClaimDraftSchema>;
 
+const wordsAndCells = ({ text, kind, drives, forecast, number, view, times, angles, scope, because, proposedBy }: ClaimDraft) => {
+  const end = ({ name, pageRef }: Endpoint) => [name, pageRef?.objectId];
+  return JSON.stringify([text, kind,
+    drives && [end(drives.from), end(drives.to), drives.direction, drives.weight, drives.statedIn?.map(citeKey)],
+    forecast && [forecast.lookAt, forecast.where, forecast.countsAsTrue, forecast.countsAsFalse, forecast.saidBy, forecast.saidOdds, forecast.ourOdds?.value, forecast.ourOdds?.model, proposedBy.principalId, proposedBy.kind, proposedBy.model],
+    number && [number.value, number.unit, number.of, number.period?.from, number.period?.to, number.howCounted], view && [view.saidBy, citeKey(view.saidIn)],
+    times.happened?.from, times.happened?.to, times.due, angles.map(item => item.objectId).sort(), scope, because.map(claimKey).sort()]);
+};
+const holdsAll = (cites: readonly Cite[], of: readonly Cite[]) => { const held = new Set(cites.map(citeKey)); return of.every(item => held.has(citeKey(item))); };
 /**
  * For the gate only. `more_support` spares every claim above it another look, so it is refused unless three things hold: the words and
  * every cell are the same, each passage that supported the old one still does, and neither the opposition nor the claims leaned on moved.
@@ -162,18 +171,17 @@ export type ClaimDraft = z.infer<typeof ClaimDraftSchema>;
  * proposed it. A forecast keeps its proposer and their model: otherwise the first proposer could judge their own words, and the record of who
  * was right would name the wrong one.
  */
-export function saysTheSame(before: ClaimDraft, after: ClaimDraft): boolean {
-  const end = ({ name, pageRef }: Endpoint) => [name, pageRef?.objectId];
-  const said = ({ text, kind, drives, forecast, number, view, times, angles, scope, opposes, because, proposedBy }: ClaimDraft) => JSON.stringify([text, kind,
-    drives && [end(drives.from), end(drives.to), drives.direction, drives.weight, drives.statedIn?.map(citeKey)],
-    forecast && [forecast.lookAt, forecast.where, forecast.countsAsTrue, forecast.countsAsFalse, forecast.saidBy, forecast.saidOdds, forecast.ourOdds?.value, forecast.ourOdds?.model, proposedBy.principalId, proposedBy.kind, proposedBy.model],
-    number && [number.value, number.unit, number.of, number.period?.from, number.period?.to, number.howCounted], view && [view.saidBy, citeKey(view.saidIn)],
-    times.happened?.from, times.happened?.to, times.due, angles.map(item => item.objectId).sort(), scope, opposes.map(citeKey).sort(), because.map(claimKey).sort()]);
-  const supports = new Set(after.supports.map(citeKey));
-  return said(before) === said(after) && before.supports.every(item => supports.has(citeKey(item)));
-}
+export const saysTheSame = (before: ClaimDraft, after: ClaimDraft): boolean => wordsAndCells(before) === wordsAndCells(after)
+  && holdsAll(after.supports, before.supports) && holdsAll(after.opposes, before.opposes) && holdsAll(before.opposes, after.opposes);
+/** For the gate only. What `more_opposition` needs: as `saysTheSame`, but with all the old opposition and at least one passage more. */
+export const saysTheSameAgainstMore = (before: ClaimDraft, after: ClaimDraft): boolean => wordsAndCells(before) === wordsAndCells(after)
+  && holdsAll(after.supports, before.supports) && holdsAll(after.opposes, before.opposes) && !holdsAll(before.opposes, after.opposes);
 
 export const ConfidenceSchema = z.enum(['low', 'medium', 'high']);
+/**
+ * `contested`: passages speak against it, or another claim does. By the default rule a person settles that. Until then `claims` still lists
+ * both sides, in this state and with their passages; only the pages leave them out.
+ */
 export const ClaimStateSchema = z.enum(['standing', 'contested', 'needs_review', 'replaced', 'withdrawn', 'came_true', 'came_false']);
 /**
  * For the gate only. `pushes` and `holds_back` need a passage that says so, or two independent sources that each do; anything less can
@@ -186,8 +194,9 @@ export const ClaimSchema = z.strictObject({
   id: IdSchema, version: IdSchema, ...claimBody,
   /**
    * Independent originals behind `supports`; for an explanation or a forecast, also behind every claim in `because`, all the way down.
-   * One fingerprint, or one `heardFrom`, counts once; two names of one thing are one. A cited report counts through the originals it
-   * cites, never as itself. Sources that cannot be traced count as one together.
+   * Each passage is followed from hand to hand to whoever said it first: when A has it from B, and B has it from C, both count as C.
+   * One fingerprint, or one speaker, counts once; two names of one thing are one. A cited report counts through the originals it
+   * cites, never as itself. Sources that cannot be traced count as one together. `countIndependent` is the one way to count.
    */
   independent: Int(1000),
   /** The search for the opposite: what was asked, which passages were read, and when. Without it nothing is `high`. */
@@ -277,7 +286,7 @@ export const QuestionSchema = z.strictObject({
   impact: WeightSchema,
   /** Worked out by a program, see `uncertaintyOf`. */
   uncertainty: WeightSchema,
-  /** Expected model calls. Within a lane the order is impact × uncertainty ÷ costEstimate. */
+  /** Expected model calls. Within a lane the greater impact goes first; among equals, the greater uncertainty ÷ costEstimate. */
   costEstimate: z.int().min(1).max(100_000),
   state: z.enum(['waiting', 'taken', 'digesting', 'answered', 'parked']),
   why: Text(1000), proposedBy: ActorSchema, reviewedBy: ActorSchema.nullable(), lease: LeaseSchema.nullable(), createdAt: TimestampSchema,
@@ -461,6 +470,12 @@ export type ReadDraftResult = z.infer<typeof ReadDraftResultSchema>;
 
 export const MapRequestSchema = z.strictObject({ questionId: IdSchema, asOf: TimestampSchema.optional() });
 export const RoundsRequestSchema = z.strictObject({ questionId: IdSchema, limit: z.int().min(1).max(100) });
+/**
+ * The latest `limit` rounds, oldest first. Rounds are numbered for the whole space, one open at a time; `questionId` picks which `changes` are told, never which rounds.
+ * The library has nothing in hand exactly when the latest round has ended, or there is none: no source left to judge, and no question it may
+ * take now. What a stored source sets off belongs to a round like everything else, and that round is open before `put_back` answers. A round
+ * that stops at a limit ends as well and leaves the rest in line; its `spent` beside `limits` shows that.
+ */
 export const RoundsResultSchema = z.strictObject({ rounds: List(RoundSchema, 100), limits: RulesSchema.shape.limits });
 
 /** Everything in the space, page by page. */
