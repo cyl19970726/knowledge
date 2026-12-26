@@ -45,7 +45,7 @@ async function withCommand(answer:number|string|null,work:(ports:ReturnType<type
   writeFileSync(wrapper,`#!/bin/sh\nexec env HOME='${home}' CLAUDE_CONFIG_DIR='${home}/settings' ANTHROPIC_BASE_URL='http://127.0.0.1:${address.port}' CLAUDE_CODE_OAUTH_TOKEN=synthetic-not-a-token '${command}' "$@"\n`);
   chmodSync(wrapper,0o755);
   try{await work(createLocalClaudePorts({checkedVersions:[version],config:{command:wrapper,ledgerFile:join(home,'calls.jsonl'),callsPerRound:40,callsPerDay:200,secondsPerCall:60,
-    models:{ask:'haiku',source_plan:'haiku',wiki_compile:'haiku',relation_judgment:'haiku',review_agent:'sonnet'}}}),home,sent);}
+    models:{ask:'claude-haiku-5-5',source_plan:'claude-haiku-5-5',wiki_compile:'claude-haiku-5-5',relation_judgment:'claude-haiku-5-5',review_agent:'claude-sonnet-5-6'}}}),home,sent);}
   finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));rmSync(home,{recursive:true,force:true});}
 }
 const ACCOUNT='synthetic.account@example.test';
