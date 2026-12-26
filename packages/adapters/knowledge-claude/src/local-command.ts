@@ -69,6 +69,8 @@ const EFFORT='medium';
 const MAX_REPLY_CHARS=10_000_000;
 const PAUSE_MS=10*60_000;
 const MARGIN_SECONDS=2;
+/** Saying its version takes the command no model and no network, so it gets far less time than a call. */
+const VERSION_SECONDS=15;
 /** The command can expand file references in what it is given. `client_composed` below turns that off; this rule holds if it ever stops working. */
 const READ_NOTHING=JSON.stringify({permissions:{deny:['Read','Read(//**)']}});
 /** The command puts the signed-in account's email address before the material. This add-on, in its documented form, leaves only the date there. */
@@ -163,8 +165,10 @@ const NO_TOKENS:TokenUsage={inputTokens:0,outputTokens:0,cacheCreationInputToken
 export function createLocalClaudePorts(options:{config:LocalClaudeConfig;redactor?:Redactor;
   onRedaction?:(event:{role:string;operationId:string;count:number})=>void;now?:()=>Date;
   /** Only for the test that checks a new version of the command. */
-  checkedVersions?:readonly string[]}){
-  const {config,redactor,checkedVersions=CHECKED_COMMAND_VERSIONS}=options,ledger=createLocalCallLedger(config.ledgerFile),now=()=>options.now?.()??new Date();
+  checkedVersions?:readonly string[];
+  /** Only for tests, which cannot wait that long. */
+  versionSeconds?:number}){
+  const {config,redactor,checkedVersions=CHECKED_COMMAND_VERSIONS,versionSeconds=VERSION_SECONDS}=options,ledger=createLocalCallLedger(config.ledgerFile),now=()=>options.now?.()??new Date();
   assertPersonShare(config.personShare);removeLeftFolders();
   let paused:{until:number;code:StopCode;message:string}|null=null;
   const stopped=(code:StopCode,message:string,ran:{usage:TokenUsage|null;modelReturned:string|null}|null=null)=>{
@@ -200,7 +204,7 @@ export function createLocalClaudePorts(options:{config:LocalClaudeConfig;redacto
             // A file, not an argument: other programs can read arguments, and the redaction rule names the protected names.
             writeFileSync(systemFile,redactor?`${input.system}\n\n${redactor.instruction}`:input.system,{mode:0o600});
             // Asked every time, because the command may be upgraded while this process runs. This sends nothing anywhere.
-            ran=await run(config.command,['--version'],{stdin:'',cwd:empty,seconds,signal:input.signal});version=versionIn(ran.stdout);
+            ran=await run(config.command,['--version'],{stdin:'',cwd:empty,seconds:Math.min(seconds,versionSeconds),signal:input.signal});version=versionIn(ran.stdout);
             asked=ran.ended==='exit'&&checkedVersions.includes(version);
             if(asked)ran=await run(config.command,['-p','--model',model,'--effort',EFFORT,'--tools','','--strict-mcp-config','--setting-sources','','--restricted',
               '--disable-slash-commands','--settings',READ_NOTHING,'--plugin-dir',plugin,'--no-session-persistence','--system-prompt-file',systemFile,
@@ -221,6 +225,8 @@ export function createLocalClaudePorts(options:{config:LocalClaudeConfig;redacto
           const pause=(code:StopCode,message:string,reason:string,counted=false)=>{paused={until:now().getTime()+PAUSE_MS,code,message};return fail(code,message,reason,counted);};
           const unchecked=(found:string)=>pause('MODEL_COMMAND_UNCHECKED',`The claude command is version ${found}, which has not been checked: run its test first, then add the version (docs/knowledge/operations.md)`,`version ${found}`,asked);
           if(ran.ended==='not_started')throw pause('MODEL_UNAVAILABLE','The claude command could not be started','not started');
+          // The command hangs before it has seen anything, so the work waits in its queue. Short of that time it was the job that ran out.
+          if(!asked&&ran.ended==='timeout'&&seconds>=versionSeconds)throw pause('MODEL_UNAVAILABLE',`The claude command did not say its version within ${versionSeconds} seconds`,'no version in time');
           if(ran.ended!=='exit'){
             const why=ran.ended==='timeout'?`after ${Math.round(seconds)} seconds`:ran.ended==='aborted'?'by its caller':'because its reply was too large';
             throw fail('MODEL_CALL_STOPPED',`The model call was stopped ${why}`,why,asked);
