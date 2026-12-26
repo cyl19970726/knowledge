@@ -18,7 +18,7 @@ const code=(value:string)=>(error:unknown)=>!!error&&typeof error==='object'&&'c
 
 dbTest('review agent over HTTP: decides supported candidates, escalates sensitive ones, never sees its own queue entries',{timeout:120_000},async()=>{
   const admin=new pg.Pool({connectionString:url!,max:2}),schema=`review_agent_${randomUUID().replaceAll('-','')}`;
-  await admin.query(`CREATE SCHEMA "${schema}"`);const pool=new pg.Pool({connectionString:url!,max:10,options:`-c search_path=${schema}`});let server:Server|undefined;
+  await admin.query(`CREATE SCHEMA "${schema}"`);const pool=new pg.Pool({connectionString:url!,max:10,options:`-c search_path=${schema}`});let server:Server|undefined,relaxed:Server|undefined;
   try{
     const seed=await seedKnowledgeSyntheticFixture(pool,`synthetic-${randomUUID()}`),purpose='exploration_reading',scope={projectId:seed.projectId,spaceId:seed.spaceId};
     let writtenBy:string|null=null;
@@ -32,9 +32,9 @@ dbTest('review agent over HTTP: decides supported candidates, escalates sensitiv
         capabilities:{...seed.authorization,adapterIds:[...seed.authorization.adapterIds,'agent-fixture'],actions:[...seed.authorization.actions,'ingest:read','ingest:write','compile:read','compile:write','review:request','review:read','review:decide']}},
       {tokenSha256:tokenSha256(tokens.agent),principal:{...seed.principal,id:'review-agent-1',clientInstallationId:'knowledge-review-agent',actor:{kind:'agent',model:'claude-opus-5-5'}},
         capabilities:{actions:['review:read','review:decide','compile:read'],adapterIds:[],rightsPolicyIds:[]}}];
-    const api=await createKnowledgeApi({pool,principals,port:0,writerGrant:seed.writerGrant,compiler,enableSourceIngest:true});
+    const config={pool,principals,port:0,writerGrant:seed.writerGrant,compiler,enableSourceIngest:true},api=await createKnowledgeApi(config);
     server=await api.listen();const address=server.address();assert.ok(address&&typeof address!=='string');
-    const as=(token:string)=>createKnowledgeClient({baseUrl:`http://127.0.0.1:${address.port}`,scope,headers:{Authorization:`Bearer ${token}`}});
+    const as=(token:string,port=address.port)=>createKnowledgeClient({baseUrl:`http://127.0.0.1:${port}`,scope,headers:{Authorization:`Bearer ${token}`}});
     const proposer=as(tokens.proposer),agentHttp=as(tokens.agent);
 
     async function candidate(question:string){
@@ -64,8 +64,8 @@ dbTest('review agent over HTTP: decides supported candidates, escalates sensitiv
         {verdict:'exploration_only',humanReviewCategories:[],checks:[{changeTitle:'机构发布声明',supported:true,problem:null}],reason:'原文支持，但仅为单一来源。',gaps:['仅单一来源']};
       return {requestId:'req',message:{id:'m',type:'message',role:'assistant',model:'claude-opus-5-5',content:[{type:'text',text:JSON.stringify(verdict),citations:null}],
         stop_reason:'end_turn',stop_sequence:null,usage:{input_tokens:2500,output_tokens:200,cache_creation_input_tokens:0,cache_read_input_tokens:0}} as unknown as Message};}};
-    const agent=createReviewAgent({client:reviewAgentClient(agentHttp),purpose,disclosure:{rightsPolicyIds:['synthetic-local-only'],allowWikiPages:false},
-      port:createClaudeModelPort({transport,ledger:createMemorySpendLedger(),config:{model:'claude-opus-5-5',effort:'high',maxCallUsd:1,dailyCapUsd:5,maxOutputTokens:16000}})});
+    const agentOptions={client:reviewAgentClient(agentHttp),purpose,disclosure:{rightsPolicyIds:['synthetic-local-only'],allowWikiPages:false},
+      port:createClaudeModelPort({transport,ledger:createMemorySpendLedger(),config:{model:'claude-opus-5-5',effort:'high',maxCallUsd:1,dailyCapUsd:5,maxOutputTokens:16000}})},agent=createReviewAgent(agentOptions);
     const results=await agent.runOnce();
     assert.deepEqual(Object.fromEntries(results.map(result=>[result.ticketId,result.action])),{[supported.id]:'decided',[sensitive.id]:'escalated'});
     assert.ok(sent.every(text=>text.includes('合成来源')),'the agent sent the originals it read itself');
@@ -81,9 +81,14 @@ dbTest('review agent over HTTP: decides supported candidates, escalates sensitiv
     writtenBy='claude-opus-5-5-20261101';
     const ownModel=await candidate('同一个模型写的页');
     assert.deepEqual((await agent.runOnce()).map(result=>[result.ticketId,result.action,result.note]),[[ownModel.id,'escalated','REVIEW_SAME_MODEL']],
-      'a page is never approved by the model that wrote it; a person decides');
+      'a page is not approved by the model that wrote it; a person decides');
+
+    const relaxedApi=await createKnowledgeApi({...config,sameModelReviewSpaces:[seed.spaceId]});relaxed=await relaxedApi.listen();
+    const relaxedAddress=relaxed.address();assert.ok(relaxedAddress&&typeof relaxedAddress!=='string');
+    const allowed=await candidate('这个分库准许同一个模型审'),relaxedAgent=createReviewAgent({...agentOptions,client:reviewAgentClient(as(tokens.agent,relaxedAddress.port))});
+    assert.deepEqual((await relaxedAgent.runOnce()).map(result=>[result.ticketId,result.action]),[[allowed.id,'decided']],'a space may allow it; the reviewer is still another principal');
   }finally{
-    if(server)await new Promise(resolve=>server!.close(resolve));
+    for(const running of [server,relaxed])if(running)await new Promise(resolve=>running.close(resolve));
     await pool.end();await admin.query(`DROP SCHEMA "${schema}" CASCADE`);await admin.end();
   }
 });

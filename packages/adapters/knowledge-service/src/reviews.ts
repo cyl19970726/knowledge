@@ -1,5 +1,6 @@
 import {createPgCompilationReviewPort} from './compilation-review.ts';
 import {migrateWikiCompilations} from './wiki-compile.ts';
+import {assertReviewerModel} from './reviewer-model.ts';
 import type {Pool} from 'pg';
 import {randomUUID} from 'node:crypto';
 import {CandidateViewSchema,ReviewTicketSchema,type ReviewRequest,type ReviewDecision,type ReviewTicket,type FinalizeReceipt,type ResearchResult,
@@ -204,14 +205,18 @@ function createPgResearchReviewPort(pool:Pool,writerGrant:KnowledgeWriterGrant,s
 }
 
 /** Explicit origin routing preserves the legacy synthetic review policy. */
-export function createPgReviewPort(pool:Pool,writerGrant:KnowledgeWriterGrant,sources?:SourceRegistryPort):ReviewPort{
+export function createPgReviewPort(pool:Pool,writerGrant:KnowledgeWriterGrant,sources?:SourceRegistryPort,sameModelSpaces:readonly string[]=[]):ReviewPort{
+ const sameModel=new Set(sameModelSpaces);
  const research=createPgResearchReviewPort(pool,writerGrant,sources),compilation=createPgCompilationReviewPort(pool,writerGrant,sources);
  async function compiledTicket(context:ReadContext,id:string){const row=await pool.query('SELECT origin_kind FROM ccl_knowledge_review_tickets WHERE id=$1 AND project_id=$2 AND space_id=$3',[id,context.scope.projectId,context.scope.spaceId]);return row.rows[0]?.origin_kind==='wiki_compile';}
  return {
   async viewCandidate(context,id){return await compilation.hasOrigin(context,id)?compilation.viewCandidate(context,id):research.viewCandidate(context,id);},
   async request(context,input,key){return input.target.kind==='candidate'&&await compilation.hasOrigin(context,input.target.candidateId)?compilation.request(context,input,key):research.request(context,input,key);},
   async ticket(context,id){return await compiledTicket(context,id)?compilation.ticket(context,id):research.ticket(context,id);},
-  async decide(context,id,input,key){return await compiledTicket(context,id)?compilation.decide(context,id,input,key):research.decide(context,id,input,key);},
+  async decide(context,id,input,key){
+   if(!await compiledTicket(context,id))return research.decide(context,id,input,key);
+   if(input.decision!=='rejected')await assertReviewerModel(pool,context,id,sameModel);
+   return compilation.decide(context,id,input,key);},
   async queue(context,input){
    if(context.scope.projectId!==context.principal.projectId||!context.principal.spaceIds.includes(context.scope.spaceId)||!context.principal.purposes.includes(context.purpose))
     throw new KnowledgeError('REVIEW_READ_FORBIDDEN','Review context forbidden',403);

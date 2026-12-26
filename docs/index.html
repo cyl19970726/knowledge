@@ -3351,7 +3351,7 @@ make docs-knowledge-check
 </tr>
 <tr>
 <td><code>KNOWLEDGE_CLAUDE_LOCAL_MODELS</code></td>
-<td>按角色换模型，只收 <code>haiku</code> 和 <code>sonnet</code>，例如 <code>ask=sonnet</code>。默认审稿 <code>review_agent</code> 用 <code>sonnet</code>，其余用 <code>haiku</code>。写页和审稿设成同一个，启动就报错。</td>
+<td>按角色换模型，只收 <code>haiku</code> 和 <code>sonnet</code>，例如 <code>ask=sonnet</code>。默认审稿 <code>review_agent</code> 用 <code>sonnet</code>，其余用 <code>haiku</code>。写页和审稿设成同一个，启动就报错，除非设了下面的 <code>KNOWLEDGE_REVIEW_SAME_MODEL_SPACES</code>。</td>
 </tr>
 <tr>
 <td><code>KNOWLEDGE_CLAUDE_LOCAL_COMMAND</code></td>
@@ -3364,10 +3364,10 @@ make docs-knowledge-check
 </tbody>
 </table></div>
 <p>外发规则和遮名字的规则与 API 接法相同。审阅 agent 的同名设置加前缀 <code>KNOWLEDGE_REVIEW_AGENT_CLAUDE_LOCAL_</code>，这时不用填 <code>KNOWLEDGE_REVIEW_AGENT_SPEND_FILE</code>。</p>
-<p>命令在一个空的临时文件夹里跑，用完就删。资料只从标准输入进；系统提示词放在私有文件里，不写在命令行上。不给它任何工具，不读任何设置，也不把 <code>ANTHROPIC_API_KEY</code> 传给它。另外必须禁止它读文件：资料里只要写着 <code>@某个路径</code>，这个命令就会自己打开那个本机文件一起发给模型，光关掉工具拦不住。</p>
+<p>命令在一个空的临时文件夹里跑，用完就删。资料只从标准输入进；系统提示词放在私有文件里，不写在命令行上。不给它任何工具，不读任何设置，也不把 <code>ANTHROPIC_API_KEY</code> 传给它。资料照原文递进去，里面的文字不会被当成文件引用展开；另外还有一条禁止读文件的规则，一道失效了还有另一道。升级 <code>claude</code> 以后，设 <code>KNOWLEDGE_TEST_CLAUDE_COMMAND</code> 指向它，跑一次 <code>packages/adapters/knowledge-claude/test/local-command.real.test.ts</code>：它用真的命令接一个本机假服务器，不调模型，看本机文件的内容有没有跟着发出去。</p>
 <p>要重新登录时报 <code>MODEL_LOGIN_REQUIRED</code>，额度用完报 <code>MODEL_RATE_LIMITED</code>，服务出故障报 <code>MODEL_UNAVAILABLE</code>。这三种不算次数，之后十分钟内不再启动命令，审稿单留在队里等下一轮。到了次数上限报 <code>MODEL_CALL_LIMIT_REACHED</code>。超时报 <code>MODEL_CALL_STOPPED</code>，算一次。这些结果都是确定的，作业记为 <code>failed</code>，不会停在 <code>outcome_unknown</code>。</p>
-<p>不论用哪种接法，审阅 agent 都不能放行同一个模型写的页（<code>REVIEW_SAME_MODEL</code>，同一系列的不同版本也算同一个），这种单子转给人。主体文件里 agent 的 <code>model</code> 要照实填，没填也不能放行。</p>
-<p>仓库测试只用一个假的 <code>claude</code> 命令，不调模型。</p>
+<p>不论用哪种接法，审阅 agent 都不能放行同一个模型写的页（<code>REVIEW_SAME_MODEL</code>，同一系列的不同版本也算同一个），这种单子转给人。主体文件里 agent 的 <code>model</code> 要照实填，没填也不能放行。某个分库确实要用同一个模型审，把它的空间 id 写进 <code>KNOWLEDGE_REVIEW_SAME_MODEL_SPACES</code>（逗号分隔，默认空），API 和审阅 agent 都要设。这会放松检查，要使用者同意。写的和审的必须是两个主体，这条没有开关。</p>
+<p>其余的仓库测试只用一个假的 <code>claude</code> 命令，不调模型。</p>
 <h2 id="knowledge-operations--配置多个调用主体k5-开发工作树候选">配置多个调用主体（K5 开发工作树候选）</h2>
 <p>一个独立 API 可以同时服务多个主体，各有自己的令牌、用途、动作和安装标识。设 <code>KNOWLEDGE_API_PRINCIPALS_FILE</code> 指向主体文件后，不再使用 <code>KNOWLEDGE_API_TOKEN</code>（两者不能同时设置）；项目与空间仍取 <code>KNOWLEDGE_API_PROJECT_ID</code> 和 <code>KNOWLEDGE_API_SPACE_IDS</code>，主体的 <code>spaceIds</code> 只能是其子集。</p>
 <p>主体文件只存令牌的 SHA-256。用 <code>node scripts/runtime/knowledge-principal-token.mjs</code> 生成一个随机令牌和它的摘要：令牌只交给对应客户端，摘要写入文件。主体 ID 由部署方自行命名，要求稳定且互不相同，例如 <code>commerce-analysis</code>、<code>commerce-publishing</code>、<code>review-agent-1</code>；审阅记录、来源读者和幂等键都按这个 ID 区分，改名等于换一个新主体。</p>

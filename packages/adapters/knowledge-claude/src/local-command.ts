@@ -51,7 +51,7 @@ export function createLocalCallLedger(file:string){
 const EFFORT='medium';
 const MAX_REPLY_CHARS=10_000_000;
 const PAUSE_MS=10*60_000;
-/** Without this rule the command opens any local file that the material mentions as `@path`, even with no tools. */
+/** The command can expand file references in what it is given. `client_composed` below turns that off; this rule holds if it ever stops working. */
 const READ_NOTHING=JSON.stringify({permissions:{deny:['Read','Read(//**)']}});
 /** Everything else stays out, above all API keys and endpoints that would move the call to another account. */
 const PASSED_ENV=['HOME','USER','LOGNAME','PATH','TMPDIR','LANG','LC_ALL','CLAUDE_CONFIG_DIR','HTTPS_PROXY','HTTP_PROXY','NO_PROXY','https_proxy','http_proxy','no_proxy'];
@@ -80,7 +80,12 @@ const Reply=z.object({is_error:z.boolean(),subtype:z.string().optional(),result:
   stop_reason:z.string().nullish(),api_error_status:z.number().nullish(),total_cost_usd:z.number().nullish(),
   modelUsage:z.record(z.string(),z.object({inputTokens:count,outputTokens:count,cacheReadInputTokens:count,cacheCreationInputTokens:count})).default({})});
 type Reply=z.infer<typeof Reply>;
-function readReply(stdout:string):Reply|null{try{return Reply.parse(JSON.parse(stdout));}catch{return null;}}
+const parsed=(line:string):unknown=>{try{return JSON.parse(line);}catch{return undefined;}};
+/** The command prints one JSON event per line; the last `result` is its answer. Lines in no such form are its own error text. */
+function readReply(stdout:string):{reply:Reply|null;plain:string}{
+  const lines=stdout.split('\n').filter(line=>line.trim()),result=lines.map(parsed).filter(event=>(event as {type?:unknown}|null|undefined)?.type==='result').at(-1);
+  return {reply:Reply.safeParse(result).data??null,plain:lines.filter(line=>parsed(line)===undefined).join('\n').slice(0,1000)};
+}
 
 type StopCode=ConstructorParameters<typeof ProviderOutputError>[0];
 /** The command exits 1 and still says `subtype: success` when its sign-in has expired, so the text and status decide. */
@@ -120,18 +125,20 @@ export function createLocalClaudePorts(options:{config:LocalClaudeConfig;redacto
           const {call,over}=ledger.start({round,role,operationId:input.operationId,model},config,now());
           if(over)throw stopped('MODEL_CALL_LIMIT_REACHED',`The limit of ${over} is reached`);
           const folder=mkdtempSync(join(tmpdir(),'knowledge-claude-')),empty=join(folder,'empty'),systemFile=join(folder,'system.txt'),began=Date.now();
-          const stdin=[input.cachedPrefix,input.prompt].filter(Boolean).join('\n\n');
+          const material=[input.cachedPrefix,input.prompt].filter(Boolean).join('\n\n');
+          const message=`${JSON.stringify({type:'user',message:{role:'user',content:material},client_composed:true})}\n`;
           let ran:Awaited<ReturnType<typeof run>>;
           try{
             mkdirSync(empty);
             // A file, not an argument: other programs can read arguments, and the redaction rule names the protected names.
             writeFileSync(systemFile,redactor?`${input.system}\n\n${redactor.instruction}`:input.system,{mode:0o600});
             ran=await run(config.command,['-p','--model',model,'--effort',EFFORT,'--tools','','--strict-mcp-config','--setting-sources','','--restricted',
-              '--disable-slash-commands','--settings',READ_NOTHING,'--no-session-persistence','--system-prompt-file',systemFile,'--output-format','json',
-              ...input.outputFormat?['--json-schema',JSON.stringify(input.outputFormat.schema)]:[]],{stdin,cwd:empty,seconds:config.secondsPerCall,signal:input.signal});
+              '--disable-slash-commands','--settings',READ_NOTHING,'--no-session-persistence','--system-prompt-file',systemFile,
+              '--input-format','stream-json','--output-format','stream-json','--verbose',
+              ...input.outputFormat?['--json-schema',JSON.stringify(input.outputFormat.schema)]:[]],{stdin:message,cwd:empty,seconds:config.secondsPerCall,signal:input.signal});
           }catch{ledger.finish(call,{state:'not_run',reason:'could not be prepared'});throw stopped('MODEL_UNAVAILABLE','The claude command could not be prepared');}
           finally{rmSync(folder,{recursive:true,force:true});}
-          const seconds=Math.round((Date.now()-began)/100)/10,reply=ran.ended==='exit'?readReply(ran.stdout):null;
+          const seconds=Math.round((Date.now()-began)/100)/10,{reply,plain}=ran.ended==='exit'?readReply(ran.stdout):{reply:null,plain:''};
           const used=Object.entries(reply?.modelUsage??{}).sort(([,a],[,b])=>b.outputTokens-a.outputTokens);
           const usage=reply?used.reduce<TokenUsage>((sum,[,item])=>({inputTokens:sum.inputTokens+item.inputTokens,outputTokens:sum.outputTokens+item.outputTokens,
             cacheCreationInputTokens:sum.cacheCreationInputTokens+item.cacheCreationInputTokens,cacheReadInputTokens:sum.cacheReadInputTokens+item.cacheReadInputTokens}),NO_TOKENS):null;
@@ -148,7 +155,7 @@ export function createLocalClaudePorts(options:{config:LocalClaudeConfig;redacto
             throw fail('MODEL_CALL_STOPPED',`The model call was stopped ${why}`,why);
           }
           if(!reply||reply.is_error||ran.exitCode!==0){
-            const why=whyFailed(reply,reply?.result??`${ran.stderr}\n${ran.stdout.slice(0,1000)}`);
+            const why=whyFailed(reply,reply?.result??`${ran.stderr}\n${plain}`);
             // Only the command's own error text is written down; anything else might quote the material.
             const reason=(reply?.is_error?reply.result:ran.stderr)||`exit code ${ran.exitCode}`;
             throw why.pause?pause(why.code,why.message,reason):fail(why.code,why.message,reason);
@@ -158,7 +165,7 @@ export function createLocalClaudePorts(options:{config:LocalClaudeConfig;redacto
           const outcome=reply.stop_reason==='refusal'?'refused':reply.stop_reason==='max_tokens'?'truncated':'completed';
           const raw=!input.outputFormat?reply.result??'':reply.structured_output===undefined?null:JSON.stringify(reply.structured_output);
           if(raw===null&&outcome==='completed')throw fail('PROVIDER_OUTPUT_INVALID','The model did not fill the requested shape','no structured output');
-          const {text,count:redactions}=redactor?redactor.redact(raw??'',`${input.system}\n${stdin}`):{text:raw??'',count:0};
+          const {text,count:redactions}=redactor?redactor.redact(raw??'',`${input.system}\n${material}`):{text:raw??'',count:0};
           if(redactions)options.onRedaction?.({role,operationId:input.operationId,count:redactions});
           ledger.finish(call,{...record,state:'done',redactions});
           return {outcome,text,redactions,...free(usage??NO_TOKENS),reservedUsd:0,modelRequested:model,modelReturned,requestId:null,stopReason:reply.stop_reason??null};

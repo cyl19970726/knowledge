@@ -21,8 +21,6 @@ type TicketRow={id:string;project_id:string;space_id:string;requester_id:string;
   final_receipt:FinalizeReceipt|null};
 const oldPageLimit=1_000_000;
 const refKey=(ref:Pick<KnowledgeRef,'objectId'|'versionId'>)=>`${ref.objectId}/${ref.versionId}`;
-/** Versions of one Claude family count as one model: they tend to miss the same things. */
-const modelFamily=(name:string)=>/haiku|sonnet|opus|fable/.exec(name.toLowerCase())?.[0]??name.toLowerCase();
 function fail(code:string,message:string,status=409):never{throw new KnowledgeError(code,message,status);}
 class ReviewTicketLookupUnknownError extends KnowledgeError{
   readonly commitStatus='unknown';
@@ -330,9 +328,6 @@ export function createPgCompilationReviewPort(pool:Pool,grant:KnowledgeWriterGra
           fail('REVIEW_TARGET_CHANGED','Ticket target changed before review');
         let publication:FinalizeReceipt['publication']=null;
         if(input.decision!=='rejected'){
-          const writer=row.result.provider?.modelReturned??row.result.provider?.modelRequested,reviewer=context.principal.actor;
-          if(writer&&reviewer?.kind==='agent'&&(!reviewer.model||modelFamily(reviewer.model)===modelFamily(writer)))
-            fail('REVIEW_SAME_MODEL','The model that wrote these pages cannot approve them',403);
           const declared=new Set(change.changes.flatMap(item=>item.revision.kind==='wiki_page'?
             [...item.revision.content.conditions,...item.revision.content.unknowns,...item.revision.scope.limitations,
               ...item.revision.scope.unknowns]:[]));

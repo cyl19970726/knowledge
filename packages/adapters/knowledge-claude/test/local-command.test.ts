@@ -14,7 +14,7 @@ fs.appendFileSync(path.join(here,'seen.jsonl'),JSON.stringify({args,stdin:fs.rea
   env:Object.keys(process.env),system:fs.readFileSync(system,'utf8'),systemFile:system})+'\\n');
 const plan=JSON.parse(fs.readFileSync(path.join(here,'plan.json'),'utf8'));
 if(plan.hang){require('node:child_process').spawn('sleep',['30'],{stdio:'inherit'});setTimeout(()=>{},30000);}
-else{process.stdout.write(plan.raw??JSON.stringify(plan.reply));process.stderr.write(plan.stderr??'');process.exitCode=plan.exit??0;}
+else{process.stdout.write(plan.raw??[{type:'system',subtype:'init',slash_commands:['login']},{type:'assistant'},plan.reply].map(event=>JSON.stringify(event)).join('\\n')+'\\n');process.stderr.write(plan.stderr??'');process.exitCode=plan.exit??0;}
 `;
 const usage={inputTokens:900,outputTokens:100,cacheReadInputTokens:20,cacheCreationInputTokens:30,costUSD:0.01};
 const good=(output:unknown,model='claude-haiku-5-5')=>({reply:{type:'result',subtype:'success',is_error:false,num_turns:2,result:'not this',structured_output:output,
@@ -43,9 +43,9 @@ test('the command gets no tools, no file reading, no settings and no keys; mater
     const [call]=seen(),value=(flag:string)=>call.args[call.args.indexOf(flag)+1];
     assert.equal(value('--tools'),'');assert.equal(value('--setting-sources'),'');assert.equal(value('--model'),'haiku');
     for(const flag of ['-p','--strict-mcp-config','--restricted','--disable-slash-commands','--no-session-persistence'])assert.ok(call.args.includes(flag),flag);
-    assert.deepEqual(JSON.parse(value('--settings')),{permissions:{deny:['Read','Read(//**)']}},'otherwise the command opens files the material mentions as @path');
+    assert.deepEqual(JSON.parse(value('--settings')),{permissions:{deny:['Read','Read(//**)']}});
     assert.deepEqual(JSON.parse(value('--json-schema')),outputFormat.schema);
-    assert.equal(call.stdin,`${input.cachedPrefix}\n\n${input.prompt}`);
+    assert.deepEqual(JSON.parse(call.stdin),{type:'user',message:{role:'user',content:`${input.cachedPrefix}\n\n${input.prompt}`},client_composed:true},'taken as written, no file reference is expanded');
     assert.ok(!call.args.join(' ').includes('evidence')&&!call.args.join(' ').includes(input.system),'other programs can read arguments');
     assert.equal(call.system,input.system);
     assert.deepEqual(call.files,[],'it starts in an empty folder');
@@ -105,7 +105,7 @@ test('an answer from another model, without the requested shape, or in no known 
   say(good(undefined));await assert.rejects(ports.forRole('ask').call(input),failure('PROVIDER_OUTPUT_INVALID',1));
   say({raw:'half a reply that quotes the material',stderr:'error: unknown option',exit:1});await assert.rejects(ports.forRole('ask').call(input),failure('MODEL_COMMAND_FAILED',1));
   assert.equal(ports.ledger.calls().at(-1)!.reason,'MODEL_COMMAND_FAILED: error: unknown option');
-  say({exit:1,reply:{is_error:true,api_error_status:529,result:'API Error'}});await assert.rejects(ports.forRole('ask').call(input),failure('MODEL_UNAVAILABLE',0));
+  say({exit:1,reply:{type:'result',is_error:true,api_error_status:529,result:'API Error'}});await assert.rejects(ports.forRole('ask').call(input),failure('MODEL_UNAVAILABLE',0));
   const missing=createLocalClaudePorts({config:{...setup({}).config,command:'/nonexistent/claude'}});
   await assert.rejects(missing.forRole('ask').call(input),failure('MODEL_UNAVAILABLE',0));
 });
@@ -142,6 +142,7 @@ test('it is off by default, has the agreed limits, and refuses one model for bot
   assert.equal(readLocalClaudeConfig({...base,KNOWLEDGE_CLAUDE_LOCAL_MODELS:'ask=sonnet'})!.local.models.ask,'sonnet');
   const bad=(change:object,pattern:RegExp)=>assert.throws(()=>readLocalClaudeConfig({...base,...change}),pattern);
   bad({KNOWLEDGE_CLAUDE_LOCAL_MODELS:'review_agent=haiku'},/different models/);
+  assert.equal(readLocalClaudeConfig({...base,KNOWLEDGE_CLAUDE_LOCAL_MODELS:'review_agent=haiku',KNOWLEDGE_REVIEW_SAME_MODEL_SPACES:'trial'})!.local.models.review_agent,'haiku');
   bad({KNOWLEDGE_CLAUDE_LOCAL_MODELS:'ask=opus'},/not one of haiku, sonnet/);
   bad({KNOWLEDGE_CLAUDE_ROLES:'model_call'},/not one of/);
   bad({KNOWLEDGE_CLAUDE_ENABLED:'1'},/not both/);

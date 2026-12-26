@@ -36,7 +36,8 @@ export function reviewAgentEnv(env:Record<string,string|undefined>){
   const prefixed=Object.fromEntries(Object.entries(env).filter(([key])=>key.startsWith('KNOWLEDGE_REVIEW_AGENT_CLAUDE_'))
     .map(([key,value])=>[key.replace('KNOWLEDGE_REVIEW_AGENT_CLAUDE_','KNOWLEDGE_CLAUDE_'),value]));
   const shared={...prefixed,KNOWLEDGE_MODEL_DISCLOSURE_RIGHTS_POLICY_IDS:env.KNOWLEDGE_MODEL_DISCLOSURE_RIGHTS_POLICY_IDS,
-    KNOWLEDGE_MODEL_DISCLOSURE_WIKI:env.KNOWLEDGE_MODEL_DISCLOSURE_WIKI,KNOWLEDGE_MODEL_REDACTION_FILE:env.KNOWLEDGE_MODEL_REDACTION_FILE};
+    KNOWLEDGE_MODEL_DISCLOSURE_WIKI:env.KNOWLEDGE_MODEL_DISCLOSURE_WIKI,KNOWLEDGE_MODEL_REDACTION_FILE:env.KNOWLEDGE_MODEL_REDACTION_FILE,
+    KNOWLEDGE_REVIEW_SAME_MODEL_SPACES:env.KNOWLEDGE_REVIEW_SAME_MODEL_SPACES};
   let claude,local;
   try{local=readLocalClaudeConfig(shared);claude=local?undefined:readClaudeRuntimeConfig({...shared,KNOWLEDGE_CLAUDE_ENABLED:'1'})!;}
   catch(error){throw new Error((error instanceof Error?error.message:'Invalid review agent model settings').replaceAll('KNOWLEDGE_CLAUDE_','KNOWLEDGE_REVIEW_AGENT_CLAUDE_'));}

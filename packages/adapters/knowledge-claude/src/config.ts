@@ -67,7 +67,7 @@ export function readLocalClaudeConfig(env:Record<string,string|undefined>):Local
   const models={...LOCAL_MODEL_DEFAULTS};
   for(const item of list(env.KNOWLEDGE_CLAUDE_LOCAL_MODELS)){const [role,model]=item.split('=');
     models[known('KNOWLEDGE_CLAUDE_LOCAL_MODELS',role,LOCAL_ROLES)]=known('KNOWLEDGE_CLAUDE_LOCAL_MODELS',model,LOCAL_MODELS);}
-  if(models.wiki_compile===models.review_agent)throw new Error('KNOWLEDGE_CLAUDE_LOCAL_MODELS: wiki_compile and review_agent must use different models');
+  if(models.wiki_compile===models.review_agent&&!list(env.KNOWLEDGE_REVIEW_SAME_MODEL_SPACES).length)throw new Error('KNOWLEDGE_CLAUDE_LOCAL_MODELS: wiki_compile and review_agent must use different models');
   const roles=list(env.KNOWLEDGE_CLAUDE_ROLES).map(role=>known('KNOWLEDGE_CLAUDE_ROLES',role,LOCAL_ROLES));
   return {roles:new Set(roles.length?roles:LOCAL_ROLES),...readSharingRules(env),
     local:{command:env.KNOWLEDGE_CLAUDE_LOCAL_COMMAND?.trim()||'claude',ledgerFile,models,callsPerRound:limit('KNOWLEDGE_CLAUDE_LOCAL_CALLS_PER_ROUND',40),
