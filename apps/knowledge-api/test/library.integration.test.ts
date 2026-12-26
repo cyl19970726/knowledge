@@ -21,6 +21,8 @@ test('the writer and the reviewer are two identities, and two models unless ever
   assert.throws(check([writer,reviewer],[],{writer:'writer',reviewer:'writer'}),/two principals/);
   assert.throws(check([writer,reviewer],['synthetic-a','synthetic-b'],{writer:'writer',reviewer:'writer'}),/two principals/,'no setting lets it check itself');
   assert.throws(check([writer]),/reviewer is not among/);
+  for(const wrong of ['claude-hiaku-5-5','synthetic-x','haikus'])for(const side of ['writer','reviewer'] as const)
+    assert.throws(check([side==='writer'?agent('writer',wrong):writer,side==='reviewer'?agent('reviewer',wrong):reviewer],['synthetic-a','synthetic-b']),new RegExp(`${side} is declared with the model "${wrong}"`),'a name nobody knows is not another model');
   const twin=agent('reviewer','claude-haiku-4-5');
   assert.throws(check([writer,twin]),/another model/,'another version of one model is the same model');
   assert.throws(check([writer,twin],['synthetic-a']),/another model/,'the other space did not say so');

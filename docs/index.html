@@ -3422,7 +3422,7 @@ make docs-knowledge-check
 <pre><code class="language-sh">KNOWLEDGE_TEST_CLAUDE_COMMAND=&quot;$(command -v claude)&quot; node --import tsx --test packages/adapters/knowledge-claude/test/local-command.real.test.ts
 </code></pre>
 <p>要重新登录时报 <code>MODEL_LOGIN_REQUIRED</code>，额度用完报 <code>MODEL_RATE_LIMITED</code>，服务出故障、断网报 <code>MODEL_UNAVAILABLE</code>。这三种不算次数，之后十分钟内不再启动命令，审稿单留在队里等下一轮。到了次数上限报 <code>MODEL_CALL_LIMIT_REACHED</code>。启动以后先问版本，15 秒还没答，也报 <code>MODEL_UNAVAILABLE</code>，资料还没给它。正式那次超时报 <code>MODEL_CALL_STOPPED</code>，算一次；一次最长多久，取设置的秒数和作业剩下的时间里短的那个，所以作业自己先知道结果。账的最后一行只写了一半，跳过并记一笔；坏在中间的报 <code>MODEL_LEDGER_DAMAGED</code>，停下来等人修，因为上限数不准了。这些结果都是确定的，作业记为 <code>failed</code>，不会停在 <code>outcome_unknown</code>。</p>
-<p>不论用哪种接法，审阅 agent 都不能放行同一个模型写的页（<code>REVIEW_SAME_MODEL</code>，同一系列的不同版本也算同一个），这种单子转给人。主体文件里 agent 的 <code>model</code> 要照实填，没填也不能放行。审阅进程每一轮开头都问一次接口，看主体文件里把自己写成了什么：不是 <code>agent</code>、没写模型，或者写的和真在用的不是同一系列，就停下退出，一张也不审。改对主体文件、重启 API 再开。某个分库确实要用同一个模型审，把它的空间 id 写进 <code>KNOWLEDGE_REVIEW_SAME_MODEL_SPACES</code>（逗号分隔，默认空），API 和审阅 agent 都要设；没写进去的分库照旧不许。这会放松检查，要使用者同意。写的和审的必须是两个主体，这条没有开关。</p>
+<p>不论用哪种接法，审阅 agent 都不能放行同一个模型写的页（<code>REVIEW_SAME_MODEL</code>，同一系列的不同版本也算同一个，名字认不出的也当同一个），这种单子转给人。主体文件里 agent 的 <code>model</code> 要照实填，没填也不能放行。审阅进程每一轮开头都问一次接口，看主体文件里把自己写成了什么：不是 <code>agent</code>、没写模型，或者写的和真在用的不是同一系列，就停下退出，一张也不审。改对主体文件、重启 API 再开。某个分库确实要用同一个模型审，把它的空间 id 写进 <code>KNOWLEDGE_REVIEW_SAME_MODEL_SPACES</code>（逗号分隔，默认空），API 和审阅 agent 都要设；没写进去的分库照旧不许。这会放松检查，要使用者同意。写的和审的必须是两个主体，这条没有开关。</p>
 <p>其余的仓库测试只用一个假的 <code>claude</code> 命令，不调模型。</p>
 <h3 id="knowledge-operations--一天的额度按道分开发工作树候选">一天的额度按道分（开发工作树候选）</h3>
 <p>额度可以给“人问的”留一份。设了 <code>personShare</code>（0 到 1）以后，“改错的”和“自己想问的”两条道合起来，只能用到一天额度的 <code>1 − personShare</code>；人问的能一直用到一天的上限。API 按美元算，本机的 <code>claude</code> 命令按次数算，规矩是同一条。</p>
@@ -3450,6 +3450,7 @@ make docs-knowledge-check
 <ul>
 <li>是两个主体。这条没有开关。</li>
 <li>都登记成 <code>agent</code>，都写了 <code>model</code>。</li>
+<li>型号的名字认得出。认得的只有 Haiku、Sonnet、Opus、Fable 四个系列，拼错的、别家的都不启动，报错里写明是哪个名字。</li>
 <li>不是同一系列的模型。写的人能用的每个分库都列在 <code>KNOWLEDGE_REVIEW_SAME_MODEL_SPACES</code> 里，才准相同。</li>
 <li>写的人够得着的分库和用途，审的人都够得着。</li>
 </ul>
