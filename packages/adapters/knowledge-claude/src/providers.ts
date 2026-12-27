@@ -27,7 +27,7 @@ function contract<T>(result:ModelCallResult,schema:z.ZodType<T>,value:unknown,wh
   if(!parsed.success)throw invalidOutput(result,`${what} violates its contract`);
   return parsed.data;
 }
-function parseOutput<T>(result:ModelCallResult,schema:z.ZodType<T>,what:string):T{
+export function parseOutput<T>(result:ModelCallResult,schema:z.ZodType<T>,what:string):T{
   if(result.outcome==='truncated')throw invalidOutput(result,`${what} output hit the token ceiling`,'PROVIDER_OUTPUT_TRUNCATED');
   let value:unknown;
   try{value=JSON.parse(result.text);}catch{throw invalidOutput(result,`${what} output is not JSON`);}
