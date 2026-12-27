@@ -27,7 +27,7 @@ const GOOD: Record<string, { request: object; data: object }> = {
   'read-source': { request: { sourceRef: source.record.ref, purpose }, data: source },
   'search': { request: { text: '接水', limit: 5, purpose }, data: { passages: [{ cite: { sourceRef: source.record.ref, passage: source.passages[0]!.id }, title: source.title, text: source.passages[0]!.text }], sentences: [] } },
   'put-back': { request: putSource, data: { what: 'source', sourceRef: source.record.ref, job: null } },
-  'put-question': { request: { text: '楼顶的水，冬天谁来接？', parent: null, about: [], from: 'unknown', why: '告示只写到秋天' }, data: { question, merged: false } },
+  'put-question': { request: { text: '楼顶的水，冬天谁来接？', parent: null, about: [], from: 'unknown', why: '告示只写到秋天', wrongClaim: null }, data: { question, merged: false } },
   'take-question': { request: { taker: 'finder', can: ['find_sources'], leaseSeconds: 600 }, data: { assignment: { question, lease, known: [], missing: [question.text], lookFor: [] } } },
 };
 
