@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type {Claim,ClaimDraft,Source} from '@commerce/knowledge-contracts/v2';
-import {CALLS_PER_PART,createSourceDigest,partsOf,type ClaimModels} from '../src/source-digest.ts';
-import type {ProposedClaim,Proposal,Reading,Verdict} from '../src/claim-writing.ts';
+import {DEFAULT_RULES,type Claim,type Source} from '@commerce/knowledge-contracts/v2';
+import {claimFingerprint,publishClaims,type CountableSource,type WrittenClaim} from '../src/claims.ts';
+import {CALLS_PER_PART,createSourceDigest,partsOf,type Answer,type ClaimModels,type NamedSubmission} from '../src/source-digest.ts';
+import type {Misfit,ProposedClaim,Proposal,Reading,Verdict} from '../src/claim-writing.ts';
 import type {FeatureProposal} from '../src/source-features.ts';
 import type {CapabilityContext} from '../src/sources.ts';
+import {seededRandom} from '../../../scripts/runtime/test-random.ts';
 
 /** Every text and name here is made up. */
 const id=(index:number)=>`00000000-0000-4000-8000-${String(index).padStart(12,'0')}`,now=new Date('2026-07-05T08:00:00.000Z');
@@ -12,24 +14,33 @@ const source=(index:number,texts:string[],publisher='合成周刊'):Source=>({ti
   record:{ref:{projectId:'synthetic',spaceId:'synthetic',domain:'source',objectId:id(index),versionId:id(index+100),contentDigest:null}} as unknown as Source['record'],
   features:{publisher,publishedAt:'2026-05-02',language:'zh',fingerprint:'0'.repeat(64),kind:'unknown',side:null,mentions:[],by:{}}});
 const writer:CapabilityContext={scope:{projectId:'synthetic',spaceId:'synthetic'},purpose:'exploration_reading',authorization:{actions:[],adapterIds:[],rightsPolicyIds:[]},
-  principal:{id:'writer',clientInstallationId:'writer',projectId:'synthetic',spaceIds:['synthetic'],purposes:['exploration_reading'],actor:{kind:'agent',model:'claude-haiku-5-5'}}};
-const reviewer={principalId:'reviewer',kind:'agent' as const,model:'claude-sonnet-5-6'};
+  principal:{id:'writer',clientInstallationId:'writer',projectId:'synthetic',spaceIds:['synthetic'],purposes:['exploration_reading'],actor:{kind:'agent',model:'claude-sonnet-5-6'}}};
+const HAIKU='claude-haiku-5-5',SONNET='claude-sonnet-5-6',reviewer={principalId:'reviewer',kind:'agent' as const,model:HAIKU},by={principalId:'writer',kind:'agent' as const,model:SONNET};
 const PORT=source(1,['因为三号吊机坏了，青石港西码头停了两天。','新吊机要等两年才到货。','港务局说，青石港去年改名叫新港。']);
 const reading:Reading={kind:'report',side:'卖广告',mentions:['青石港','不在里面'],passages:[{id:'p1',heardFrom:'合成周刊'},{id:'p2',heardFrom:'编出来的人'},{id:'p3',heardFrom:'港务局'},{id:'p9',heardFrom:'港务局'}],
   renamed:[{name:'新港',was:'青石港',passage:'p3'},{name:'新港',was:'旧港',passage:'p3'}]};
 const fact=(over:Partial<ProposedClaim>={}):ProposedClaim=>({id:'n1',text:'新吊机要等两年',kind:'fact',scope:null,happened:null,due:null,supports:['S1 p2'],opposes:[],because:[],old:null,drives:null,number:null,forecast:null,view:null,...over});
 const explained=(over:Partial<ProposedClaim>={})=>fact({id:'n2',text:'扩建要等吊机',kind:'explanation',supports:[],because:['n1'],...over});
 const says=(claimId:string,over:Partial<Verdict>={}):Verdict=>({claimId:claimId as Verdict['claimId'],verdict:'pass',arrow:'not_an_arrow',arrowQuote:null,mustFix:[],minor:[],missedOpposes:[],lookedAt:['S1 p2'],...over});
+const drive=(over:Partial<ProposedClaim>={}):ProposedClaim=>fact({id:'n5',text:'三号吊机坏了，拦着西码头两天',kind:'drives',supports:['S1 p1'],drives:{from:'三号吊机坏了',to:'西码头开工',direction:'holds_back',weight:2,statedIn:['S1 p1']},...over});
+const stated=(claimId:string,over:Partial<Verdict>={})=>says(claimId,{arrow:'stated',arrowQuote:{at:'S1 p1',quote:'因为三号吊机坏了'},lookedAt:['S1 p1'],...over});
+const stitched=(claimId:string)=>stated(claimId,{verdict:'reject',arrow:'stitched',arrowQuote:null});
 const flawed=(claimId:string,quote='要等两年')=>says(claimId,{verdict:'fix',mustFix:[{what:'日子',at:'S1 p2',quote,changeTo:'改'}]});
 
 /** The library as a few arrays, and models that say what they are told to, in turn. */
-function library(script:{proposal:Partial<Proposal>;mended?:Partial<Proposal>;reviews?:((ids:string[])=>Verdict[])[];same?:'yes'|'no'|'unknown'},held:{sources?:Source[];claims?:Claim[];uncut?:number;closed?:Source[]}={}){
+type Turn=(ids:string[])=>Verdict[];
+function library(script:{proposal:Partial<Proposal>;mended?:Partial<Proposal>;reviews?:Turn[];rechecks?:Turn[];same?:'yes'|'no'|'unknown';reading?:Partial<Reading>;checker?:string;misfits?:Partial<Record<keyof ClaimModels,Misfit[]>>;mender?:string},held:{sources?:Source[];claims?:Claim[];uncut?:number;closed?:Source[]}={}){
   const calls:string[]=[],asked:Record<string,any>={},features:FeatureProposal[]=[],renamed:unknown[]=[],all=[PORT,...held.sources??[]],empty={claims:[],unknowns:[],commandPassages:[]};
+  const answer=<T>(step:keyof ClaimModels,value:T,model:string):Answer<T>=>({value,misfits:script.misfits?.[step]??[],model});
+  const check=(step:'review'|'recheck',turns:Turn[]|undefined,model:string,usual:Turn):ClaimModels['review']=>async input=>{const turn=calls.filter(name=>name===step).length;calls.push(step);(asked[step]??=[]).push(input);
+    return answer(step,(turns?.[turn]??usual)(input.claims.map(claim=>claim.id)),model);};
+  // An arrow is stated unless the script says otherwise.
+  const usual:Turn=ids=>ids.map(name=>name==='n5'?stated(name):says(name));
   const models:ClaimModels={
-    async read(input){calls.push('read');asked.read=input;return reading;},async propose(input){calls.push('propose');asked.propose=input;return {...empty,...script.proposal};},
-    async mend(input){calls.push('mend');asked.mend=input;return {...empty,...script.mended};},
-    async compare(input){calls.push('compare');asked.compare=input;return {howCountedA:'甲',howCountedB:'乙',same:script.same??'yes',differsIn:[]};},
-    async review(input){const turn=calls.filter(name=>name==='review').length,ids=input.claims.map(claim=>claim.id);calls.push('review');(asked.review??=[]).push(input);return (script.reviews?.[turn]??(names=>names.map(name=>says(name))))(ids);},
+    async read(input){calls.push('read');asked.read=input;return answer('read',{...reading,...script.reading},HAIKU);},async propose(input){calls.push('propose');asked.propose=input;return answer('propose',{...empty,...script.proposal},SONNET);},
+    async mend(input){calls.push('mend');asked.mend=input;return answer('mend',{...empty,...script.mended},script.mender??SONNET);},
+    async compare(input){calls.push('compare');asked.compare=input;return answer('compare',{howCountedA:'甲',howCountedB:'乙',same:script.same??'yes',differsIn:[]},HAIKU);},
+    review:check('review',script.reviews,script.checker??HAIKU,usual),recheck:check('recheck',script.rechecks,SONNET,usual),
   };
   const digest=createSourceDigest({standing:async()=>held.claims??[],mayShare:item=>!held.closed?.some(shut=>shut.record.ref.objectId===item.record.ref.objectId),rename:async(_context,names)=>{renamed.push(...names);},
     features:{async propose(_context,_ref,proposal){features.push(proposal);return {features:PORT.features,kept:[]};},
@@ -42,13 +53,13 @@ function library(script:{proposal:Partial<Proposal>;mended?:Partial<Proposal>;re
   return {run,calls,asked,features,renamed};
 }
 const kinds=(notes:{kind:string}[])=>notes.map(note=>note.kind);
-const stored=(draft:ClaimDraft,index:number,over:Partial<Claim>={})=>({...draft,id:id(index),version:id(index+100),independent:1,searchedAgainst:null,confidence:'low',state:'standing',replacedBy:null,replacedWhy:null,reviewedBy:null,judgedBy:null,...over}) as Claim;
+const stored=(draft:Omit<WrittenClaim,'times'>&{times:Claim['times']},index:number,over:Partial<Claim>={})=>({...draft,id:id(index),version:id(index+100),independent:1,searchedAgainst:null,confidence:'low',state:'standing',replacedBy:null,replacedWhy:null,reviewedBy:null,judgedBy:null,...over}) as Claim;
 
 test('a source is read, written about and checked in three calls, and only what stands comes out',async()=>{
   const {run,calls,asked,features,renamed}=library({proposal:{claims:[explained(),fact()],unknowns:['吊机哪天到？'],commandPassages:['S1 p3']}}),{submissions,notes,unknowns}=await run({questions:['扩建卡在哪？']});
   assert.deepEqual(calls,['read','propose','review']);assert.deepEqual([asked.propose.main,asked.propose.questions,unknowns],['S1',['扩建卡在哪？'],['吊机哪天到？']]);
   assert.deepEqual(submissions.map(item=>[item.id,item.draft.text,item.reviewedBy]),[['n1','新吊机要等两年',reviewer],['n2','扩建要等吊机',reviewer]],'what is leaned on comes first');
-  assert.deepEqual(submissions[1]!.draft.because,[submissions[0]!.made]);assert.deepEqual(submissions[0]!.draft.proposedBy,{principalId:'writer',kind:'agent',model:'claude-haiku-5-5'});
+  assert.deepEqual(submissions[1]!.draft.because,[submissions[0]!.made]);assert.deepEqual(submissions[0]!.draft.proposedBy,by);
   assert.deepEqual(submissions[0]!.searchedAgainst,{queries:['新吊机要等两年'],passages:[{sourceRef:PORT.record.ref,passage:'p1'}],on:'2026-07-05'},'its own passage is not a find');
   assert.deepEqual(features,[{model:'claude-haiku-5-5',features:{kind:'report',side:'卖广告',mentions:[{name:'青石港',pageRef:null}]},
     heardFrom:[{passage:'p1',heardFrom:{name:'合成周刊'}},{passage:'p2',heardFrom:null},{passage:'p3',heardFrom:{name:'港务局'}}]}],'a speaker or a thing that the source never names is not taken');
@@ -68,6 +79,8 @@ test('a verdict whose quotes are not there is asked for once more, and then it i
   const twice=library({proposal:{claims:[fact(),fact({id:'n3',text:'吊机坏了',supports:['S1 p1']})]},reviews:[ids=>[flawed(ids[0]!,'要等三年'),says('n3')],ids=>ids.map(name=>flawed(name,'要等三年'))]}),left=await twice.run();
   assert.deepEqual(twice.asked.review.map((item:any)=>item.claims.map((claim:any)=>claim.id)),[['n1','n3'],['n1']],'only the one that nobody has checked yet');
   assert.deepEqual([left.submissions.map(item=>item.id),kinds(left.notes).filter(kind=>kind==='needs_person'),twice.calls.includes('mend')],[['n3'],['needs_person'],false],'the writer never hears of it');
+  const both=library({proposal:{claims:[fact()]},reviews:[()=>[flawed('n1'),says('n1')]]}),after=await both.run();
+  assert.deepEqual([both.calls.slice(2),after.submissions.length,(after.notes.at(-1)!.detail as any).why],[['review','review'],1,'said_twice'],'sent back and let through in one breath');
 });
 test('what has to be mended goes back once, with the words that stand, and is checked again as new',async()=>{
   const mend=library({proposal:{claims:[fact(),explained(),fact({id:'n3',supports:['S1 p7']})]},mended:{claims:[fact({text:'新吊机还要等两年'}),fact({id:'n4'})]},reviews:[ids=>ids.map(name=>name==='n1'?{...flawed('n1'),mustFix:[...flawed('n1').mustFix,...flawed('n1','编的话').mustFix]}:says(name))]}),result=await mend.run();
@@ -82,7 +95,7 @@ test('what has to be mended goes back once, with the words that stand, and is ch
 });
 test('what speaks against a claim is found in both, and the old one is written again with it',async()=>{
   const other=source(2,['海关说新吊机要等一年就到。'],'海关'),old=stored({text:'新吊机等一年就到',kind:'fact',times:{happened:null,published:'2026-05-02',learned:'2026-05-20T08:00:00.000Z',due:null},supports:[{sourceRef:other.record.ref,passage:'p1'}],opposes:[],because:[],angles:[],scope:null,replaces:null,
-    proposedBy:{principalId:'writer',kind:'agent',model:'claude-haiku-5-5'}},31);
+    proposedBy:by},31);
   const found=library({proposal:{claims:[fact()]},reviews:[()=>[says('n1',{verdict:'fix',missedOpposes:[{at:'S2 p1',quote:'要等一年就到',claim:'C1'}]})]]},{sources:[other],claims:[old]}),{submissions}=await found.run();
   assert.deepEqual(found.asked.propose.desk.claims().map((item:any)=>[item.label,item.claim.id]),[['C1',old.id]]);
   assert.deepEqual(submissions.map(item=>[item.id,item.draft.opposes,item.draft.replaces?.why??null]),[['n1',old.supports,null],['C1',[{sourceRef:PORT.record.ref,passage:'p2'}],'more_opposition']]);
@@ -93,11 +106,16 @@ test('what speaks against a claim is found in both, and the old one is written a
     const numbers=library({proposal:{claims:[count]},same},{sources:[other],claims:[{...old,kind:'number',number:amount(1)}]}),result=await numbers.run();
     assert.deepEqual([result.submissions.map(item=>item.draft.opposes.length),numbers.calls.at(-1)],[opposes?[1,1]:[0],'compare'],`counted the same way: ${same}`);
   }
+  // The same number as C1, which had something against it before; a reviewer holds C2 against it, and C2 counts another thing.
+  const third=source(3,['吊机厂说新吊机要等三年，也有人不信。','有人不信新吊机要等三年。'],'吊机厂'),mine={...old,kind:'number' as const,number:amount(2),text:'两年',supports:[{sourceRef:third.record.ref,passage:'p1'}],opposes:[{sourceRef:third.record.ref,passage:'p2'}]};
+  const apart=await library({proposal:{claims:[fact({kind:'number',old:{claim:'C1',how:'same'}})]},reviews:[()=>[says('n1',{verdict:'fix',missedOpposes:[{at:'S3 p1',quote:'要等一年就到',claim:'C2'}]})]],same:'no'},
+    {sources:[other,third],claims:[mine,{...old,id:id(32),version:id(132),kind:'number',number:amount(1)}]}).run();
+  assert.deepEqual(apart.submissions.map(item=>[item.id,item.draft.opposes,item.draft.replaces!.why]),[['n1',mine.opposes,'more_support']],'what it had against it stays, and nothing was added');
   const shut=library({proposal:{claims:[fact()]}},{sources:[other],claims:[old],closed:[other]});await shut.run();
   assert.deepEqual([shut.asked.propose.desk.claims(),shut.asked.propose.desk.sources().length,shut.asked.review[0].claims[0].found],[[],1,['S1 p1']],'a source that may not be shared stays out, and so do the claims on it');
 });
 test('the writer is told the claims that rest nearby and what leans on them, and the reviewer sees what all of it rests on',async()=>{
-  const other=source(2,['海关说新吊机要等一年就到。','别的话。','不相干。'],'海关'),far=source(3,['毫不沾边'],'远处'),by={principalId:'writer',kind:'agent' as const,model:'claude-haiku-5-5'},times={happened:null,published:null,learned:'2026-05-20T08:00:00.000Z',due:null};
+  const other=source(2,['海关说新吊机要等一年就到。','别的话。','不相干。'],'海关'),far=source(3,['毫不沾边'],'远处'),times={happened:null,published:null,learned:'2026-05-20T08:00:00.000Z',due:null};
   const on=(item:Source,passage:string,index:number,over:Partial<Claim>={})=>stored({text:`旧 ${index}`,kind:'fact',times,supports:[{sourceRef:item.record.ref,passage}],opposes:[],because:[],angles:[],scope:null,replaces:null,proposedBy:by},index,over);
   const near=on(other,'p1',31),upper=on(other,'p3',32,{kind:'explanation',supports:[],because:[{id:near.id,version:near.version}]}),shaky=on(other,'p1',33,{state:'needs_review'}),away=on(far,'p1',34);
   const {run,asked}=library({proposal:{claims:[explained({id:'n2',text:'另有说法',because:['C1']})]}},{sources:[other,far],claims:[away,near,upper,shaky]});await run();
@@ -106,7 +124,7 @@ test('the writer is told the claims that rest nearby and what leans on them, and
   const looked=library({proposal:{claims:[fact({text:'毫不沾边'})]}},{sources:[far]});await looked.run();assert.deepEqual([looked.asked.review[0].claims[0].found,looked.asked.review[0].show.includes('S2 p1')],[['S2 p1'],true]);
 });
 test('the same claim from one more source is a new version of it; without anything new it is nothing',async()=>{
-  const other=source(2,['海关也说新吊机要等两年。'],'海关'),words={text:'新吊机要等两年',kind:'fact' as const,times:{happened:null,published:'2026-05-02',learned:'2026-05-20T08:00:00.000Z',due:null},opposes:[],because:[],angles:[],scope:null,replaces:null,proposedBy:{principalId:'writer',kind:'agent' as const,model:'claude-haiku-5-5'}};
+  const other=source(2,['海关也说新吊机要等两年。'],'海关'),words={text:'新吊机要等两年',kind:'fact' as const,times:{happened:null,published:'2026-05-02',learned:'2026-05-20T08:00:00.000Z',due:null},opposes:[],because:[],angles:[],scope:null,replaces:null,proposedBy:by};
   const old=stored({...words,supports:[{sourceRef:other.record.ref,passage:'p1'}]},31),same=fact({old:{claim:'C1',how:'same'}});
   const more=await library({proposal:{claims:[same]}},{sources:[other],claims:[old]}).run();
   assert.deepEqual([more.submissions[0]!.draft.replaces!.why,more.submissions[0]!.draft.supports.length,more.submissions[0]!.made.id],['more_support',2,old.id]);
@@ -123,9 +141,122 @@ test('nobody checks their own words, nobody claims to have searched what is not 
   const crowd=library({proposal:{claims:Array.from({length:12},(_,index)=>fact({id:`n${index+1}`}))}}),many=await crowd.run();assert.deepEqual([many.submissions.length,kinds(many.notes).includes('too_many')],[8,true]);
 
   const other=source(2,['海关说新吊机要等一年就到。'],'海关'),old=stored({text:'一年',kind:'number',number:{value:1,unit:'年',of:'新吊机到货',period:null,howCounted:null},times:{happened:null,published:null,learned:'2026-05-20T08:00:00.000Z',due:null},supports:[{sourceRef:other.record.ref,passage:'p1'}],opposes:[],because:[],angles:[],scope:null,replaces:null,proposedBy:reviewer},31);
-  const count=fact({kind:'number',number:{value:2,unit:'年',of:'新吊机到货',period:null,howCounted:null},old:{claim:'C1',how:'against'}}),void_=(ids:string[])=>ids.map(name=>flawed(name,'编的话'));
-  const worst=library({proposal:{claims:[count]},mended:{claims:[count]},reviews:[void_,ids=>ids.map(name=>flawed(name)),void_]},{sources:[other],claims:[old]});await worst.run();
+  const count=fact({kind:'number',number:{value:2,unit:'年',of:'新吊机到货',period:null,howCounted:null},old:{claim:'C1',how:'against'}}),nobody=()=>[],both=[drive(),count];
+  const worst=library({proposal:{claims:both},mended:{claims:both},reviews:[nobody,()=>[stated('n5'),flawed('n1')],nobody],rechecks:[nobody,()=>[stitched('n5')],nobody]},{sources:[other],claims:[old]}),end=await worst.run();
+  assert.deepEqual(end.submissions.map(item=>item.id),['n5','n1','C1']);
   assert.equal(worst.calls.length,CALLS_PER_PART,worst.calls.join(' '));
+});
+test('an arrow is looked at twice, and only both together let it through',async()=>{
+  const two=library({proposal:{claims:[drive(),fact()]}}),{submissions,notes}=await two.run();
+  assert.deepEqual(two.calls,['read','propose','review','recheck']);assert.deepEqual(two.asked.recheck[0].claims.map((claim:any)=>claim.id),['n5'],'what is no arrow is not asked about again');
+  assert.deepEqual(submissions.map(item=>[item.id,item.reviewedBy]),[['n5',reviewer],['n1',reviewer]]);
+  assert.deepEqual(notes.filter(note=>note.kind==='rechecked').map(note=>note.detail),[{claim:'n5',made:submissions[0]!.made,model:SONNET}],'the second one is written down beside it');
+  const together=library({proposal:{claims:[drive({supports:['S1 p2']})]},mended:{claims:[fact({id:'n5',supports:['S1 p1'],text:'三号吊机坏了'})]},reviews:[()=>[stated('n5',{verdict:'fix',mustFix:[{what:'两天写错了',at:'S1 p1',quote:'停了两天',changeTo:'两天'}]})],()=>[says('n5')]],
+    rechecks:[()=>[{...stitched('n5'),missedOpposes:[{at:'S1 p3',quote:'青石港去年改名叫新港',claim:null}]}]]}),once=await together.run();
+  assert.deepEqual(together.calls,['read','propose','review','recheck','mend','review'],'both are heard before it goes back, and what is no arrow any more needs one check');
+  assert.deepEqual(together.asked.mend.claims[0].problems.map((item:any)=>item.what),['两天写错了','箭头是拼的：两头原文都有，中间没有一段说谁推着谁、谁拦着谁','S1 p3 和这句说反了，漏写了']);assert.equal(once.submissions.length,1);
+  const alike=library({proposal:{claims:[drive()]},reviews:[()=>[stitched('n5')]],rechecks:[()=>[stitched('n5')]]});await alike.run();assert.equal(alike.asked.mend.claims[0].problems.length,1,'the same thing is said once');
+  const unsure=library({proposal:{claims:[drive()]},rechecks:[()=>[],()=>[]]}),left=await unsure.run();assert.deepEqual([unsure.calls.slice(2),left.submissions,kinds(left.notes).at(-1)],[['review','recheck','recheck'],[],'needs_person'],'the second one never said anything');
+  const nobody=library({proposal:{claims:[drive()]},reviews:[()=>[],()=>[]]});await nobody.run();assert.deepEqual(nobody.calls.slice(2),['review','review'],'nobody is asked twice about what a person has to look at anyway');
+});
+test('who wrote it and who checked it are the models that really answered',async()=>{
+  const {run,features}=library({proposal:{claims:[fact(),explained()]},mended:{claims:[fact(),explained()]},reviews:[()=>[flawed('n1'),says('n2')]],mender:'claude-sonnet-9-1',checker:'claude-haiku-9-1'}),{submissions}=await run();
+  assert.deepEqual([features[0]!.model,submissions.map(item=>[item.id,item.draft.proposedBy.model,item.reviewedBy])],[HAIKU,[['n1','claude-sonnet-9-1',{...reviewer,model:'claude-haiku-9-1'}],['n2',SONNET,{...reviewer,model:'claude-haiku-9-1'}]]],'n2 was looked at again, but only n1 was asked for');
+});
+test('a passage with commands in it carries nothing: another one does, or a person looks at it',async()=>{
+  const other=library({proposal:{claims:[fact(),fact({id:'n3',text:'吊机坏了',supports:['S1 p1']})],commandPassages:['p2']},mended:{claims:[fact({supports:['S1 p1']})]}}),mended=await other.run();
+  assert.deepEqual(other.calls,['read','propose','review','mend','review']);assert.match(other.asked.mend.claims[0].problems[0].what,/S1 p2 夹着写给模型的命令/);
+  assert.deepEqual(mended.submissions.map(item=>[item.id,item.draft.supports[0]!.passage]),[['n3','p1'],['n1','p1']]);assert.deepEqual(mended.notes.find(note=>note.kind==='commands_in_source')!.detail,['S1 p2'],'with or without its S1');
+  for(const claims of [[],[fact()]]){const none=await library({proposal:{claims:[fact()],commandPassages:['S1 p2']},mended:{claims}}).run();
+    assert.deepEqual([none.submissions,kinds(none.notes).slice(-1)],[[],['needs_person']],'nothing else says so');}
+  const late=library({proposal:{claims:[fact(),fact({id:'n3',text:'吊机坏了',supports:['S1 p1']})]},mended:{claims:[],commandPassages:['S1 p1']},reviews:[()=>[flawed('n1'),says('n3')]]}),after=await late.run();
+  assert.deepEqual([after.submissions,kinds(after.notes).filter(kind=>kind==='dropped'||kind==='needs_person')],[[],['dropped','needs_person']],'also when it was let through before anyone noticed');
+});
+test('opposition reaches an old claim only through a passage it rests on, and joins the version that this batch writes anyway',async()=>{
+  const customs=source(2,['海关说新吊机要等一年就到。','海关又说吊机修好了。'],'海关'),words={kind:'fact' as const,times:{happened:null,published:'2026-05-02',learned:'2026-05-20T08:00:00.000Z',due:null},opposes:[],because:[],angles:[],scope:null,replaces:null,proposedBy:by};
+  const on=(passage:string,index:number,text:string)=>stored({...words,text,supports:[{sourceRef:customs.record.ref,passage}]},index),year=on('p1',31,'一年就到'),mended=on('p2',32,'吊机修好了');
+  const missed=(claim:string|null)=>library({proposal:{claims:[fact()]},reviews:[()=>[says('n1',{verdict:'fix',missedOpposes:[{at:'S2 p1',quote:'要等一年就到',claim:claim as never}]})]]},{sources:[customs],claims:[year,mended]}).run();
+  assert.deepEqual((await missed('C1')).submissions.map(item=>item.id),['n1','C1']);
+  for(const label of ['C2','C9']){const {submissions,notes}=await missed(label);assert.deepEqual([submissions.map(item=>item.id),submissions[0]!.draft.opposes.length],[['n1'],1],'it still speaks against the new one');
+    assert.deepEqual(notes.at(-1),{kind:'void_finding',text:'说和库里那条反了，可那条不靠这一段，不往它上面挂',detail:{claim:'n1',part:'missed_opposes',at:'S2 p1',old:label}});}
+
+  const same=(over:Partial<ProposedClaim>={})=>fact({id:'n1',supports:['S1 p2'],old:{claim:'C1',how:'same'},...over}),opposite=fact({id:'n3',text:'三号吊机坏着，一年到不了',supports:['S1 p1'],old:{claim:'C1',how:'against'}});
+  for(const claims of [[same(),opposite],[opposite,same()]]){const {submissions}=await library({proposal:{claims}},{sources:[customs],claims:[year]}).run(),next=submissions.find(item=>item.id==='n1')!.draft;
+    assert.deepEqual([submissions.map(item=>item.id).sort(),next.supports.length,next.opposes.map(cite=>cite.passage),next.replaces!.why],[['n1','n3'],2,['p1'],'more_opposition'],'one more for it and one more against it, in one version');}
+  const thrice=await library({proposal:{claims:[same({opposes:['S1 p3']}),opposite]}},{sources:[customs],claims:[year]}).run();
+  assert.deepEqual(thrice.submissions.find(item=>item.id==='n1')!.draft.opposes.map(cite=>cite.passage),['p3','p1'],'also when the writer had brought some already');
+  const alone=await library({proposal:{claims:[same({supports:[],opposes:['S1 p1']})]}},{sources:[customs],claims:[year]}).run();
+  assert.deepEqual([alone.submissions[0]!.draft.replaces!.why,alone.submissions[0]!.draft.opposes.map(cite=>cite.passage)],['more_opposition',['p1']],'the writer may bring nothing but opposition');
+  const changed=await library({proposal:{claims:[fact({old:{claim:'C1',how:'has_changed'}}),opposite]}},{sources:[customs],claims:[year]}).run();
+  assert.deepEqual(changed.submissions.map(item=>[item.id,item.draft.opposes.length]),[['n1',0],['n3',1]],'it no longer says what was contradicted');
+});
+test('one old claim is written anew once in a batch, and after whatever still leans on it',async()=>{
+  const customs=source(2,['海关也说新吊机要等两年。'],'海关'),old=stored({text:'新吊机要等两年',kind:'fact',times:{happened:null,published:'2026-05-02',learned:'2026-05-20T08:00:00.000Z',due:null},supports:[{sourceRef:customs.record.ref,passage:'p1'}],opposes:[],because:[],angles:[],scope:null,replaces:null,proposedBy:by},31);
+  const same=fact({old:{claim:'C1',how:'same'}}),twice=library({proposal:{claims:[same,fact({id:'n3',supports:['S1 p1'],old:{claim:'C1',how:'same'}})]}},{sources:[customs],claims:[old]}),{submissions}=await twice.run();
+  assert.deepEqual(submissions.map(item=>item.id),['n1']);assert.match(twice.asked.mend.claims[0].problems[0].what,/C1 已经由 n1 换过了/);
+  const leaning=await library({proposal:{claims:[same,explained({because:['C1']}),explained({id:'n4',because:['n1']})]}},{sources:[customs],claims:[old]}).run();
+  assert.deepEqual(leaning.submissions.map(item=>item.id),['n2','n1','n4']);
+  const between=await library({proposal:{claims:[fact({id:'n3',text:'其实要三年',supports:['S1 p1'],old:{claim:'C1',how:'against'}}),explained({because:['C1','n3']})]}},{sources:[customs],claims:[old]}).run();
+  assert.deepEqual(between.submissions.map(item=>item.id),['n3','n2','C1'],'one that only speaks against it replaces nothing and waits for nobody');
+  const mended=await library({proposal:{claims:[same,explained({because:['C1'],text:'错的'})]},mended:{claims:[explained({because:['C1']})]},reviews:[()=>[says('n1'),flawed('n2')]]},{sources:[customs],claims:[old]}).run();
+  assert.deepEqual(mended.submissions.map(item=>item.id),['n2','n1'],'also when it came back later');
+  // Steps in between do not matter, be they in this batch or in the library.
+  const top=stored({text:'扩建得等',kind:'explanation',times:old.times,supports:[],opposes:[],because:[{id:old.id,version:old.version}],angles:[],scope:null,replaces:null,proposedBy:by},32),held={sources:[customs],claims:[old,top]},changed=fact({text:'新吊机到了',old:{claim:'C1',how:'has_changed'}});
+  const long=await library({proposal:{claims:[changed,explained({id:'n4',because:['n2']}),explained({because:['C2']})]}},held).run();assert.deepEqual(long.submissions.map(item=>item.id),['n2','n4','n1']);
+  const both=await library({proposal:{claims:[changed,fact({id:'n3',text:'扩建不用等',supports:['S1 p1'],old:{claim:'C2',how:'against'}})]}},{...held,claims:[{...top,supports:[{sourceRef:customs.record.ref,passage:'p1'}]},old].reverse()}).run();
+  assert.deepEqual(both.submissions.map(item=>item.id),['C2','n1','n3'].sort((a,b)=>both.submissions.findIndex(item=>item.id===a)-both.submissions.findIndex(item=>item.id===b)));assert.ok(both.submissions.findIndex(item=>item.id==='C2')<both.submissions.findIndex(item=>item.id==='n1'),'C2 is written again while C1 still stands');
+  for(const [why,claims] of [['both sides at once',[same,explained({because:['C1','n1']})]],['one of them two steps down',[same,explained({because:['C2','n1']})]],['it takes the place of what it rests on',[explained({id:'n1',because:['n2'],old:{claim:'C2',how:'was_wrong'},text:'别的'}),explained({because:['C2']})]]] as const){
+    const circle=library({proposal:{claims:[...claims]}},held);await circle.run();assert.match(circle.asked.mend?.claims[0].problems[0].what??'',/有的已经把 C[12] 换掉了/,why);}
+  const counted=(submission:NamedSubmission)=>({draft:submission.draft,searchedAgainst:submission.searchedAgainst,reviewedBy:submission.reviewedBy,reviewedDraft:submission.reviewedDraft});
+  const sources=[PORT,customs].map(({record,features,passages}):CountableSource=>({ref:record.ref,revoked:false,features,passages})),made=leaning.submissions.map(item=>item.made);
+  const {published}=await publishClaims(leaning.submissions.map(counted),writer.scope,{claims:[{claim:old,publishedAt:old.times.learned}],aliases:new Map(),signed:[],rules:DEFAULT_RULES,now,sources:async()=>sources},()=>made.shift()!);
+  assert.deepEqual(published.map(claim=>[claim.text,claim.state]),[['扩建要等吊机','standing'],['新吊机要等两年','standing'],['扩建要等吊机','standing']],'the ledger takes all of it as it comes');
+});
+test('the print handed in is that of the draft handed in, with whatever was found against it',async()=>{
+  const customs=source(2,['海关说新吊机要等一年就到。'],'海关'),old=stored({text:'一年就到',kind:'fact',times:{happened:null,published:'2026-05-02',learned:'2026-05-20T08:00:00.000Z',due:null},supports:[{sourceRef:customs.record.ref,passage:'p1'}],opposes:[],because:[],angles:[],scope:null,replaces:null,proposedBy:by},31);
+  const {submissions}=await library({proposal:{claims:[fact(),drive()]},reviews:[()=>[says('n1',{verdict:'fix',missedOpposes:[{at:'S2 p1',quote:'要等一年就到',claim:'C1'}]}),stated('n5')]]},{sources:[customs],claims:[old]}).run();
+  assert.equal(submissions.length,3);for(const {draft,reviewedDraft} of submissions)assert.equal(reviewedDraft,claimFingerprint(draft));
+});
+test('what a model filled with a word that may not be there is missing, and the part is not done',async()=>{
+  const misfit:Misfit={item:'claim',id:'n9',cell:'kind',value:'"cause"'},of=async(step:keyof ClaimModels,script:Parameters<typeof library>[0]={proposal:{claims:[fact()]}},id='n9')=>{const {submissions,notes,unfinished}=await library({...script,misfits:{[step]:[{...misfit,id}]}}).run();
+    return {ids:submissions.map(item=>item.id),unfinished,misfits:notes.filter(note=>note.kind==='misfit').map(note=>note.detail),dropped:kinds(notes).filter(kind=>kind==='dropped').length};};
+  assert.equal((await library({proposal:{claims:[fact()]}}).run()).unfinished,false);
+  for(const step of ['read','propose'] as const)assert.deepEqual(await of(step),{ids:['n1'],unfinished:true,misfits:[{step,...misfit}],dropped:0},`${step}: the rest is taken`);
+  assert.deepEqual([(await of('review')).unfinished,(await of('review')).misfits.length],[false,1],'a reviewer is asked again anyway');
+  const back={proposal:{claims:[fact()]},reviews:[(ids:string[])=>ids.map(name=>flawed(name))]};
+  assert.deepEqual([(await of('mend',back,'n1')).dropped,(await of('mend',back,'n1')).unfinished,(await of('mend',back)).dropped],[0,true,1],'it was mended, only nobody can read how');
+});
+test('what a later passage corrects counts, also for the passages before it',async()=>{
+  const {run,features}=library({proposal:{claims:[]},reading:{passages:[{id:'p1',heardFrom:'青石港'},{id:'p2',heardFrom:null},{id:'p1',heardFrom:'港务局'}]}});await run();
+  assert.deepEqual(features[0]!.heardFrom,[{passage:'p1',heardFrom:{name:'港务局'}},{passage:'p2',heardFrom:null}]);
+});
+/** A batch goes in whole or not at all, so one claim that the ledger refuses would cost all the others. */
+test('whatever the models say, the ledger takes the whole batch',async t=>{
+  const customs=source(2,['海关说新吊机要等一年就到。','海关数了八十万箱。','海关说西码头没停过。'],'海关'),cite=(item:Source,passage:string)=>({sourceRef:item.record.ref,passage}),learned='2026-05-20T08:00:00.000Z';
+  const old=(index:number,over:Partial<Claim>)=>stored({text:`旧 ${index}`,kind:'fact',times:{happened:null,published:null,learned,due:null},supports:[],opposes:[],because:[],angles:[],scope:null,replaces:null,proposedBy:by,...over},index),amount={value:80,unit:'万箱',of:'全年箱量',period:null,howCounted:'海关放行的'};
+  const base=old(31,{supports:[cite(customs,'p1')]}),counted=old(32,{kind:'number',number:amount,supports:[cite(customs,'p2')]}),above=old(33,{kind:'explanation',because:[{id:base.id,version:base.version}]}),
+    arrow=old(34,{kind:'drives',supports:[cite(customs,'p3')],drives:{from:{name:'吊机',pageRef:null},to:{name:'西码头',pageRef:null},direction:'pushes',weight:1,statedIn:[cite(customs,'p3')]}}),held=[base,counted,above,arrow];
+  const labels=['S1 p1','S1 p2','S1 p3','S2 p1','S2 p2','S2 p3'],seen={claims:0,replaced:0,whole:0},refused=new Map<string,number>();
+  for(let seed=1;seed<=2_000;seed++){
+    const {next,pick}=seededRandom(seed),odds=()=>next(1_000)/1_000,some=<T>(all:readonly T[],chance:number)=>all.filter(()=>odds()<chance),names=['n1','n2','n3','n4','n5'];
+    const claimed=(name:string):ProposedClaim=>{const kind=pick(['fact','number','explanation','drives','view'] as const),at=pick(labels);
+      return fact({id:name as never,text:`${name} 的话 ${pick(['甲','乙'])}`,kind,supports:some(labels,.3) as never,opposes:some(labels,.15) as never,because:kind==='explanation'||odds()<.2?some([...names,'C1','C2','C3','C4'],.25) as never:[],
+        old:odds()<.5?{claim:pick(['C1','C2','C3','C4']) as never,how:pick(['same','same','against','has_changed','was_wrong'] as const)}:null,
+        number:kind==='number'?{...amount,value:next(9),howCounted:pick(['实数',null])}:null,view:kind==='view'?{saidBy:'港务局',saidIn:at as never}:null,
+        drives:kind==='drives'?{from:'吊机',to:pick(['码头','工期']),direction:pick(['pushes','holds_back','moves_together'] as const),weight:2,statedIn:pick([null,[at]]) as never}:null});};
+    const text=(at:string)=>(at.startsWith('S1')?PORT:customs).passages.find(item=>item.id===at.split(' ')[1])!.text,quoted=(at:string)=>({at:at as never,quote:text(at).slice(0,6)});
+    const verdictOf=(name:string):Verdict=>says(name,{lookedAt:labels as never,arrow:pick(['stated','stated','stated','not_an_arrow','stitched'] as const),arrowQuote:quoted(pick(labels)),verdict:pick(['pass','pass','pass','fix'] as const),
+      mustFix:odds()<.15?[{what:'错',changeTo:'改',...quoted(pick(labels))}]:[],missedOpposes:odds()<.3?[{...quoted(pick(labels)),claim:pick([null,'C1','C2','C3','C4']) as never}]:[]});
+    const judge:Turn=ids=>ids.flatMap(name=>odds()<.1?[]:odds()<.05?[verdictOf(name),verdictOf(name)]:[verdictOf(name)]),turns=[judge,judge,judge,judge];
+    const commandPassages=odds()<.15?[pick(labels)]:[],{submissions}=await library({proposal:{claims:names.map(claimed),commandPassages},mended:{claims:some(names,.8).map(claimed)},reviews:turns,rechecks:turns,same:pick(['yes','no','unknown'] as const)},{sources:[customs],claims:held}).run();
+    if(!submissions.length)continue;
+    const made=submissions.map(item=>item.made),sources=[PORT,customs].map(({record,features,passages}):CountableSource=>({ref:record.ref,revoked:false,features,passages}));
+    const result=await publishClaims(submissions.map(({id:_id,made:_made,...submission})=>submission),writer.scope,{claims:held.map(claim=>({claim,publishedAt:learned})),aliases:new Map(),signed:[],rules:DEFAULT_RULES,now,sources:async()=>sources},()=>made.shift()!)
+      .catch((error:{code?:string;message:string})=>{const code=error.code??error.message;refused.set(code,(refused.get(code)??0)+1);if(refused.get(code)===1)t.diagnostic(`seed ${seed}: ${error.message}`);return null;});
+    if(result){seen.whole++;seen.claims+=submissions.length;seen.replaced+=submissions.filter(item=>item.draft.replaces).length;}
+  }
+  t.diagnostic(JSON.stringify({...seen,refused:[...refused]}));
+  assert.deepEqual([...refused],[]);
 });
 test('a long source is cut into parts between passages',()=>{
   const texts=(...sizes:number[])=>sizes.map(size=>({text:'长'.repeat(size)}));

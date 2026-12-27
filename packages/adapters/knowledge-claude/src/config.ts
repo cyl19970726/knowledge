@@ -42,7 +42,7 @@ export function readClaudeRuntimeConfig(env:Record<string,string|undefined>):Cla
 }
 
 /** Jobs the local `claude` command may do. The generic model-call route stays on the API, where its money cap means something. */
-export const LOCAL_ROLES=['ask','source_plan','wiki_compile','relation_judgment','review_agent'] as const;
+export const LOCAL_ROLES=['ask','source_plan','wiki_compile','relation_judgment','review_agent','source_read','claim_write','number_compare','claim_review','arrow_review'] as const;
 export type LocalRole=typeof LOCAL_ROLES[number];
 /** Full names only: a short one moves to the next model by itself, and nobody could say afterwards which model wrote what. */
 const LOCAL_MODELS=['claude-haiku-5-5','claude-sonnet-5-6'] as const;
@@ -52,8 +52,13 @@ export interface LocalClaudeConfig {command:string;ledgerFile:string;models:Read
   /** Part of the day's calls kept for what people ask. Left out, there are no lanes. */
   personShare?:number}
 export interface LocalClaudeRuntimeConfig extends Pick<ClaudeRuntimeConfig,'disclosure'|'redactionFile'> {local:LocalClaudeConfig;roles:ReadonlySet<LocalRole>}
-/** Reading, comparing, writing and answering use the small model; reviewing uses the larger one. */
-const LOCAL_MODEL_DEFAULTS:Record<LocalRole,LocalModel>={source_plan:'claude-haiku-5-5',relation_judgment:'claude-haiku-5-5',wiki_compile:'claude-haiku-5-5',ask:'claude-haiku-5-5',review_agent:'claude-sonnet-5-6'};
+/** Which model does which job. One step is written by the one and checked by the other; an arrow gets a second check, by the larger one again but in a call of its own. */
+const LOCAL_MODEL_DEFAULTS:Readonly<Record<LocalRole,LocalModel>>={
+  source_plan:'claude-haiku-5-5',relation_judgment:'claude-haiku-5-5',ask:'claude-haiku-5-5',
+  wiki_compile:'claude-haiku-5-5',review_agent:'claude-sonnet-5-6',
+  source_read:'claude-haiku-5-5',number_compare:'claude-haiku-5-5',claim_write:'claude-sonnet-5-6',claim_review:'claude-haiku-5-5',arrow_review:'claude-sonnet-5-6'};
+/** Who writes, and who checks just that. */
+const WRITTEN_AND_CHECKED=[['wiki_compile','review_agent'],['claim_write','claim_review']] as const;
 
 /** Off unless explicitly enabled, and never together with the API. `spaces`: every space this process works for. */
 export function readLocalClaudeConfig(env:Record<string,string|undefined>,spaces:readonly string[]):LocalClaudeRuntimeConfig|undefined{
@@ -73,8 +78,8 @@ export function readLocalClaudeConfig(env:Record<string,string|undefined>,spaces
     if(full)throw new Error(`KNOWLEDGE_CLAUDE_LOCAL_MODELS: write ${role}=${full}; the short name ${model} is not accepted`);
     models[known('KNOWLEDGE_CLAUDE_LOCAL_MODELS',role,LOCAL_ROLES)]=known('KNOWLEDGE_CLAUDE_LOCAL_MODELS',model,LOCAL_MODELS);}
   const allowed=list(env.KNOWLEDGE_REVIEW_SAME_MODEL_SPACES),strict=spaces.filter(space=>!allowed.includes(space));
-  if(models.wiki_compile===models.review_agent&&(strict.length||!spaces.length))
-    throw new Error(`KNOWLEDGE_CLAUDE_LOCAL_MODELS: wiki_compile and review_agent must use different models; KNOWLEDGE_REVIEW_SAME_MODEL_SPACES does not name ${strict.join(', ')||'any space of this process'}`);
+  for(const [writer,reviewer] of WRITTEN_AND_CHECKED)if(models[writer]===models[reviewer]&&(strict.length||!spaces.length))
+    throw new Error(`KNOWLEDGE_CLAUDE_LOCAL_MODELS: ${writer} and ${reviewer} must use different models; KNOWLEDGE_REVIEW_SAME_MODEL_SPACES does not name ${strict.join(', ')||'any space of this process'}`);
   const roles=list(env.KNOWLEDGE_CLAUDE_ROLES).map(role=>known('KNOWLEDGE_CLAUDE_ROLES',role,LOCAL_ROLES));
   return {roles:new Set(roles.length?roles:LOCAL_ROLES),...readSharingRules(env),
     local:{command:env.KNOWLEDGE_CLAUDE_LOCAL_COMMAND?.trim()||'claude',ledgerFile,models,callsPerRound:limit('KNOWLEDGE_CLAUDE_LOCAL_CALLS_PER_ROUND',40),

@@ -2213,15 +2213,46 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 <li><strong>读不到的</strong>：判断引的原件里有一份读的人看不到，这条判断和靠着它的都不出现。</li>
 </ul>
 <h4 id="knowledge-onboarding--一段原件怎么变成判断还没有接上口">一段原件怎么变成判断（还没有接上口）</h4>
-<p>写的和审的是两个型号。一次给一截原件，最多 8 次调用：填每段听谁说的、提判断、审、按毛病改一次再审，两个数打架时再比一次数法。</p>
+<p>一次给一截原件，最多 12 次调用：填每段听谁说的、提判断、审、按毛病改一次再审，两个数打架时再比一次数法。</p>
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th>活</th>
+<th>默认型号</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>填每段听谁说的、比两个数的数法</td>
+<td>Haiku</td>
+</tr>
+<tr>
+<td>提判断、按毛病改</td>
+<td>Sonnet</td>
+</tr>
+<tr>
+<td>审判断</td>
+<td>Haiku</td>
+</tr>
+<tr>
+<td>画箭头的，再审一道</td>
+<td>Sonnet，另开一次，不告诉它前一道怎么说</td>
+</tr>
+</tbody>
+</table></div>
 <ul>
+<li><strong>写和审不是一家</strong>：启动时核一次，每条判断进账时再核一次（<code>CLAIM_SAME_MODEL</code>），看的是真正答话的型号。分库的规矩 <code>reviewerModel</code> 可以放开；写和审是两个身份，这条没有开关。</li>
+<li><strong>画箭头的要两道都放行</strong>。两道都审完才退回，写的人一次改完。</li>
 <li><strong>程序先过一遍</strong>：段号在不在、箭头写没写哪一段说的、解释靠着哪几条。过不了的不送审。</li>
 <li><strong>审的人说的话要有出处</strong>：每条要命的毛病、每支判“原文明说”的箭头，都要抄一截原文，写明哪一段。程序去那一段里找，只放过空格和全半角。找不到，那条不算数，写的人看不到，只记下来。</li>
-<li><strong>不算数不等于过</strong>：剩下的撑不起这个结论，就重审一次；再这样，停下等人看。</li>
+<li><strong>不算数不等于过</strong>：剩下的撑不起这个结论，就重审一次；再这样，停下等人看。同一条说了两遍，或者说箭头是拼的又放行，也算没审。</li>
 <li><strong>“原文里没有”没话可抄</strong>：引文空着，写明看了哪几段；一段都没看的，也不算数。</li>
-<li><strong>漏掉的反话</strong>：审的人指出来、原话对得上的，直接挂到这条判断上；旧判断和它说反了，旧的那条也挂上。只用它指的是哪一段，它的话不进库。</li>
+<li><strong>漏掉的反话</strong>：审的人指出来、原话对得上的，直接挂到这条判断上。旧判断真的靠着那一段，旧的那条也挂上。只用它指的是哪一段，它的话不进库。</li>
+<li><strong>夹着命令的段不能引</strong>：引了的退回去换一段；没有别的段说这件事，停下等人看。</li>
 <li><strong>改过的当新写的</strong>，连靠着它的那几条一起再审。改一次还不行，就不要了。</li>
-<li><strong>名字原文里要有</strong>：“听谁说的”填了原文里找不到的名字，当作追不到头。改名要两个名字都在那一段里。</li>
+<li><strong>填了不认识的词，只扔那一条</strong>，记下是哪一格、填了什么，别的照收。写的人那边扔过东西，这一截就算没做完（<code>unfinished</code>），要再做一遍。</li>
+<li><strong>名字原文里要有</strong>：“听谁说的”填了原文里找不到的名字，当作追不到头。后面的段更正了前面，听更正的。改名要两个名字都在那一段里。</li>
+<li><strong>交出去的次序就是进账的次序</strong>：先是被靠着的，再是靠着它的；换掉旧判断的，排在还靠着旧判断的后面。</li>
 </ul>
 <h3 id="knowledge-onboarding--接入维护任务周期-lint-与判断端口">接入维护任务、周期 Lint 与判断端口</h3>
 <p>宿主显式启用维护能力和 active writer grant，并授予 <code>maintenance:write</code> 才可调用 SDK 的 <code>collectMaintenance</code>、<code>lintWiki</code>、<code>cancelMaintenance</code>；<code>maintenance:read</code> 用于 <code>maintenanceTasks</code>、<code>maintenanceTask</code>、<code>maintenanceFindings</code>。收集按来源/知识事件流推进独立游标；Lint 按 <code>cycleKey</code>、<code>shardCount</code>、<code>shard</code>、<code>methodVersion</code> 与当前页头 UUID 游标推进。对下一页继续使用相同周期与分片输入，检查 collect 的 <code>hasMore</code> 或 pass 的 <code>complete</code>；不要把每页当成新 SDK 幂等写请求用同一个 header 键重放。HTTP/SDK 的字段与限额以共享 schema 为准。</p>
@@ -3486,7 +3517,7 @@ make docs-knowledge-check
 </tr>
 <tr>
 <td><code>KNOWLEDGE_CLAUDE_LOCAL_MODELS</code></td>
-<td>按角色换模型，只收全名 <code>claude-haiku-5-5</code> 和 <code>claude-sonnet-5-6</code>，例如 <code>ask=claude-sonnet-5-6</code>；写简称启动就报错，错误里有该填的全名。默认审稿 <code>review_agent</code> 用 <code>claude-sonnet-5-6</code>，其余用 <code>claude-haiku-5-5</code>。写页和审稿设成同一个，启动就报错，除非这个进程管的每个分库都写在下面的 <code>KNOWLEDGE_REVIEW_SAME_MODEL_SPACES</code> 里。</td>
+<td>按角色换模型，只收全名 <code>claude-haiku-5-5</code> 和 <code>claude-sonnet-5-6</code>，例如 <code>ask=claude-sonnet-5-6</code>；写简称启动就报错，错误里有该填的全名。审稿 <code>review_agent</code>、提判断 <code>claim_write</code>、画箭头的再审一道 <code>arrow_review</code> 默认用 <code>claude-sonnet-5-6</code>；其余用 <code>claude-haiku-5-5</code>，填每段听谁说的 <code>source_read</code>、比数法 <code>number_compare</code>、审判断 <code>claim_review</code> 也在里面。写页和审稿、提判断和审判断，哪一对设成同一个，启动就报错，除非这个进程管的每个分库都写在下面的 <code>KNOWLEDGE_REVIEW_SAME_MODEL_SPACES</code> 里。</td>
 </tr>
 <tr>
 <td><code>KNOWLEDGE_CLAUDE_LOCAL_COMMAND</code></td>
@@ -3494,7 +3525,7 @@ make docs-knowledge-check
 </tr>
 <tr>
 <td><code>KNOWLEDGE_CLAUDE_ROLES</code></td>
-<td>同上表，但不含 <code>model_call</code>：通用模型调用只走 API。</td>
+<td>同上表，但不含 <code>model_call</code>：通用模型调用只走 API。多出 <code>source_read,claim_write,number_compare,claim_review,arrow_review</code>，把原件变成判断用的，还没有接到服务上。</td>
 </tr>
 </tbody>
 </table></div>

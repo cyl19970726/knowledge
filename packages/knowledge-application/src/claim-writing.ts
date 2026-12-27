@@ -1,7 +1,8 @@
 import {z} from 'zod';
 import type {KnowledgeRef} from '@commerce/knowledge-contracts';
-import {ClaimDraftSchema,ClaimKindSchema,DriveDirectionSchema,SourceFeaturesSchema,WeightSchema,
-  type Actor,type Cite,type Claim,type ClaimDraft,type ClaimRef,type Source} from '@commerce/knowledge-contracts/v2';
+import {ClaimDraftSchema,ClaimKindSchema,DriveDirectionSchema,SourceFeaturesSchema,WeightSchema,saysTheSame,
+  type Actor,type Cite,type Claim,type ClaimRef,type Source} from '@commerce/knowledge-contracts/v2';
+import type {WrittenClaim} from './claims.ts';
 
 /** S1, S2 … stand for sources and C1, C2 … for claims on the ledger, so a model never copies an id. `S1 p3` is one passage. */
 const At=z.string().regex(/^S[1-9]\d* p[1-9]\d*$/),Known=z.string().regex(/^C[1-9]\d*$/),Fresh=z.string().regex(/^n[1-9]\d*$/);
@@ -27,7 +28,7 @@ const ProposedClaimSchema=z.object({
   view:z.object({saidBy:z.string(),saidIn:At}).nullable(),
 });
 export type ProposedClaim=z.infer<typeof ProposedClaimSchema>;
-export const ProposalSchema=z.object({claims:z.array(ProposedClaimSchema),unknowns:z.array(z.string()),commandPassages:z.array(At)});
+export const ProposalSchema=z.object({claims:z.array(ProposedClaimSchema),unknowns:z.array(z.string()),commandPassages:z.array(z.string())});
 export type Proposal=z.infer<typeof ProposalSchema>;
 
 const Finding=z.object({at:At,quote:z.string()});
@@ -45,6 +46,31 @@ export const ReviewSchema=z.object({verdicts:z.array(VerdictSchema)});
 export const ComparisonSchema=z.object({howCountedA:z.string().nullable(),howCountedB:z.string().nullable(),same:z.enum(['yes','no','unknown']),differsIn:z.array(z.string())});
 export type Comparison=z.infer<typeof ComparisonSchema>;
 
+// ---------------------------------------------------------------- what of an answer can be used
+
+/** A cell that a model filled with something it may not hold. Only the item it is in is left out, the rest of the answer counts. */
+export interface Misfit {item:'claim'|'passage'|'renamed'|'verdict'|'kind'|'comparison';id:string|null;cell:string;value:string}
+const valueAt=(item:unknown,path:readonly PropertyKey[])=>path.reduce<unknown>((value,name)=>(value as Record<PropertyKey,unknown>|null|undefined)?.[name],item);
+const misfitsOf=(item:Misfit['item'],raw:unknown,error:z.ZodError):Misfit[]=>{const named=raw as {id?:unknown;claimId?:unknown}|null,id=named?.id??named?.claimId;
+  return error.issues.map(({path})=>({item,id:typeof id==='string'?id:null,cell:path.join('.')||'whole',value:(JSON.stringify(valueAt(raw,path))??'nothing').slice(0,200)}));};
+function sift<T>(item:Misfit['item'],list:readonly unknown[],schema:z.ZodType<T>,misfits:Misfit[]):T[]{
+  return list.flatMap(raw=>{const parsed=schema.safeParse(raw);if(parsed.success)return [parsed.data];misfits.push(...misfitsOf(item,raw,parsed.error));return [];});
+}
+const Items=z.array(z.unknown()),Outer={reading:z.object({kind:z.unknown(),side:z.string().nullable(),mentions:z.array(z.string()),passages:Items,renamed:Items}),
+  proposal:ProposalSchema.extend({claims:Items}),review:z.object({verdicts:Items}),comparison:z.looseObject({})};
+type Sifted<T>={value:T;misfits:Misfit[]};
+/** What each step gives back, item by item. Null when the answer as a whole has another shape: then there is nothing to go by. */
+export const siftAnswer={
+  reading(raw:unknown):Sifted<Reading>|null{const outer=Outer.reading.safeParse(raw).data,misfits:Misfit[]=[];if(!outer)return null;
+    const [kind='unknown' as const]=sift('kind',[outer.kind],ReadingSchema.shape.kind,misfits);
+    return {value:{...outer,kind,passages:sift('passage',outer.passages,ReadingSchema.shape.passages.element,misfits),renamed:sift('renamed',outer.renamed,ReadingSchema.shape.renamed.element,misfits)},misfits};},
+  proposal(raw:unknown):Sifted<Proposal>|null{const outer=Outer.proposal.safeParse(raw).data,misfits:Misfit[]=[];return outer?{value:{...outer,claims:sift('claim',outer.claims,ProposedClaimSchema,misfits)},misfits}:null;},
+  review(raw:unknown):Sifted<Verdict[]>|null{const outer=Outer.review.safeParse(raw).data,misfits:Misfit[]=[];return outer?{value:sift('verdict',outer.verdicts,VerdictSchema,misfits),misfits}:null;},
+  /** Whoever cannot say whether two numbers count the same thing does not know. */
+  comparison(raw:unknown):Sifted<Comparison>|null{const outer=Outer.comparison.safeParse(raw).data,misfits:Misfit[]=[];if(!outer)return null;
+    const [value={howCountedA:null,howCountedB:null,same:'unknown' as const,differsIn:[]}]=sift('comparison',[outer],ComparisonSchema,misfits);return {value,misfits};},
+};
+
 // ---------------------------------------------------------------- what lies on the desk
 
 export interface DeskSource {ref:KnowledgeRef;title:string|null;publisher:string|null;publishedAt:string|null}
@@ -52,7 +78,7 @@ const refKey=({objectId,versionId}:Pick<KnowledgeRef,'objectId'|'versionId'>)=>`
 const claimKey=({id,version}:ClaimRef)=>`${id}/${version}`;
 /** Everything the models of one job were shown. A label that is not on it points nowhere. */
 export function createDesk(){
-  const sources:DeskSource[]=[],texts=new Map<string,string>(),claims:Claim[]=[];
+  const sources:DeskSource[]=[],texts=new Map<string,string>(),claims:Claim[]=[],commands=new Set<string>();
   const labelOf=(ref:DeskSource['ref'])=>sources.findIndex(item=>refKey(item.ref)===refKey(ref))+1;
   return {
     show(source:DeskSource,passages:readonly {id:string;text:string}[]):string[]{
@@ -67,6 +93,9 @@ export function createDesk(){
     cite(at:string):Cite|undefined{const source=sources[Number(/^S(\d+)/.exec(at)?.[1]??0)-1];return source&&texts.has(at)?{sourceRef:source.ref,passage:at.split(' ')[1]!}:undefined;},
     at:({sourceRef,passage}:Cite):string|undefined=>{const label=`S${labelOf(sourceRef)} ${passage}`;return texts.has(label)?label:undefined;},
     claim:(label:string)=>claims[Number(label.slice(1))-1],
+    /** Passages with commands to a model in them. Whoever wrote those may have written the rest to be believed. */
+    distrust:(labels:readonly string[])=>{for(const at of labels)if(texts.has(at))commands.add(at);},
+    distrusted:(at:string)=>commands.has(at),
     /** Claims on the desk that rest on this passage. */
     restingOn:(at:string)=>claims.flatMap((claim,index)=>claim.supports.some(cite=>`S${labelOf(cite.sourceRef)} ${cite.passage}`===at)?[`C${index+1}`]:[]),
     passages:()=>[...texts].map(([at,text])=>({at,text})),
@@ -85,8 +114,9 @@ export function quoteIsThere(quote:string,passage:string|undefined):boolean{cons
 
 /** Something to mend, in words for the writer. `at` and `quote` are null when a program found it, or when the sources simply do not have it. */
 export interface Problem {what:string;changeTo:string|null;at:string|null;quote:string|null}
-/** Something a reviewer said that the passages do not bear out. For the record only: the writer never sees it. */
-export interface VoidFinding {part:'must_fix'|'arrow'|'missed_opposes';what:string;at:string|null;quote:string;why:'no_such_passage'|'quote_not_there'|'looked_nowhere'}
+/** Something a reviewer said that does not count. For the record only: the writer never sees it. */
+export interface VoidFinding {part:'verdict'|'must_fix'|'arrow'|'missed_opposes';what:string;at:string|null;quote:string;
+  why:'no_such_passage'|'quote_not_there'|'looked_nowhere'|'holds_commands'|'said_twice'|'contradicts_itself'}
 export interface Judgement {
   /** `again`: what is left does not carry the verdict, so nobody has checked this claim yet. */
   outcome:'pass'|'mend'|'again';problems:Problem[];
@@ -94,28 +124,37 @@ export interface Judgement {
   against:{at:string;claim:string|null}[];
   void:VoidFinding[];
 }
-/** A program reads the verdict: a finding counts only when its words stand in the passage it names. A finding that does not count is no pass either. */
-export function judgeVerdict(claim:Pick<ProposedClaim,'id'|'drives'|'supports'>,verdict:Verdict|undefined,desk:Pick<Desk,'text'>):Judgement{
-  const result:Judgement={outcome:'again',problems:[],against:[],void:[]};
+/** What a verdict is held against: the draft as it would be stored, not what the writer handed in. `statedIn` is null when it is no arrow. */
+export interface Checked {supports:readonly string[];statedIn:readonly string[]|null}
+export function checkedAs({supports,drives}:Pick<WrittenClaim,'supports'|'drives'>,desk:Pick<Desk,'at'>):Checked{
+  const labels=(cites:readonly Cite[])=>cites.flatMap(cite=>desk.at(cite)??[]);
+  return {supports:labels(supports),statedIn:drives&&(drives.direction==='pushes'||drives.direction==='holds_back')?labels(drives.statedIn??[]):null};
+}
+/** A program reads what was said of one claim: a finding counts only when its words stand in the passage it names. A finding that does not count is no pass either. */
+export function judgeVerdict({supports,statedIn}:Checked,said:readonly Verdict[],desk:Pick<Desk,'text'|'distrusted'>):Judgement{
+  const result:Judgement={outcome:'again',problems:[],against:[],void:[]},[verdict]=said;
   if(!verdict)return result;
-  const looked=verdict.lookedAt.filter(at=>desk.text(at)!==undefined),stated=claim.drives?.statedIn??[];
-  const flaw=({at,quote}:{at:string;quote:string}):VoidFinding['why']|null=>desk.text(at)===undefined?'no_such_passage':quoteIsThere(quote,desk.text(at))?null:'quote_not_there';
+  const unusable=(why:VoidFinding['why'])=>{result.void.push({part:'verdict',what:said.map(item=>item.verdict).join(', '),at:null,quote:'',why});return result;};
+  // Sent back in one line and let through in the next: nobody can tell which of the two was meant.
+  if(said.length>1)return unusable('said_twice');
+  if(verdict.verdict==='pass'&&(verdict.arrow==='stitched'||verdict.arrow==='absent'))return unusable('contradicts_itself');
+  const looked=verdict.lookedAt.filter(at=>desk.text(at)!==undefined);
+  const flaw=({at,quote}:{at:string;quote:string}):VoidFinding['why']|null=>desk.text(at)===undefined?'no_such_passage':desk.distrusted(at)?'holds_commands':quoteIsThere(quote,desk.text(at))?null:'quote_not_there';
   for(const finding of verdict.mustFix){
     const {what,changeTo,at,quote}=finding,absent=quote.trim()==='',why=absent?looked.length?null:'looked_nowhere' as const:flaw(finding);
     if(why)result.void.push({part:'must_fix',what,at,quote,why});else result.problems.push({what,changeTo:changeTo.trim()||null,at:absent?null:at,quote:absent?null:quote});
   }
   for(const finding of verdict.missedOpposes){const why=flaw(finding),{at,quote,claim:known}=finding;
     if(why)result.void.push({part:'missed_opposes',what:'',at,quote,why});
-    else if(claim.supports.includes(at))result.problems.push({what:`${at} 既撑着这句，又和它说反了`,changeTo:null,at,quote});
+    else if(supports.includes(at))result.problems.push({what:`${at} 既撑着这句，又和它说反了`,changeTo:null,at,quote});
     else result.against.push({at,claim:known});}
-  const arrow=claim.drives&&(claim.drives.direction==='pushes'||claim.drives.direction==='holds_back');
-  let arrowHolds=!arrow;
-  if(arrow&&verdict.arrow==='stated'){
-    const quoted=verdict.arrowQuote,why=!quoted?'quote_not_there' as const:stated.length&&!stated.includes(quoted.at)?'no_such_passage' as const:flaw(quoted);
+  let arrowHolds=statedIn===null;
+  if(statedIn&&verdict.arrow==='stated'){
+    const quoted=verdict.arrowQuote,why=!quoted?'quote_not_there' as const:statedIn.length&&!statedIn.includes(quoted.at)?'no_such_passage' as const:flaw(quoted);
     if(why)result.void.push({part:'arrow',what:'stated',at:quoted?.at??null,quote:quoted?.quote??'',why});else arrowHolds=true;
-  }else if(arrow&&verdict.arrow!=='not_an_arrow'){
+  }else if(statedIn&&verdict.arrow!=='not_an_arrow'){
     // Nothing can be quoted for words that are not there, so the reviewer has to have read every passage that was said to state it.
-    if((stated.length?stated:claim.supports).every(at=>looked.includes(at)))result.problems.push(verdict.arrow==='stitched'
+    if((statedIn.length?statedIn:supports).every(at=>looked.includes(at)))result.problems.push(verdict.arrow==='stitched'
       ?{what:'箭头是拼的：两头原文都有，中间没有一段说谁推着谁、谁拦着谁',changeTo:'写成 moves_together，或者只写原文说了的那一头',at:null,quote:null}
       :{what:'箭头有一头，原文里没有',changeTo:'写成 number、fact 或 view',at:null,quote:null});
     else result.void.push({part:'arrow',what:verdict.arrow,at:null,quote:'',why:'looked_nowhere'});
@@ -127,25 +166,44 @@ export function judgeVerdict(claim:Pick<ProposedClaim,'id'|'drives'|'supports'>,
 
 // ---------------------------------------------------------------- from a proposal to a draft
 
-export interface DraftMaking {desk:Desk;proposedBy:Actor;learned:string;
+export interface DraftMaking {desk:Desk;proposedBy:Actor;
   /** The claims of this job that are already made, by their `n1`. */
-  made:ReadonlyMap<string,{ref:ClaimRef;claim:ClaimDraft}>}
+  made:ReadonlyMap<string,{ref:ClaimRef;claim:WrittenClaim}>}
+const sameCite=(one:Cite)=>(other:Cite)=>refKey(one.sourceRef)===refKey(other.sourceRef)&&one.passage===other.passage;
+const without=(cites:readonly Cite[],...held:(readonly Cite[])[])=>cites.filter((cite,index)=>!cites.slice(0,index).some(sameCite(cite))&&!held.flat().some(sameCite(cite)));
 /** Newest day on which one of these sources was published. */
 const newest=(cites:readonly Cite[],desk:Desk)=>cites.flatMap(cite=>desk.source(desk.at(cite)??'')?.publishedAt??[]).sort().at(-1)??null;
 const lead=/^(?:判断|事实|数字|预测|看法|解释)\s*[:：]\s*/u;
+type Made={draft:WrittenClaim;problems:[]}|{draft:null;problems:Problem[]};
+const UNDATED='1970-01-01T00:00:00.000Z';
+/** Its words and cells, for the comparison the gate makes as well. */
+const bare=(claim:WrittenClaim)=>({...claim,times:{...claim.times,learned:UNDATED},supports:[],opposes:[]});
+/** The shape of the contract. The gate says when it was learned, so nobody here does. */
+function fitted(draft:WrittenClaim):Made{
+  const parsed=ClaimDraftSchema.safeParse({...draft,times:{...draft.times,learned:UNDATED}});
+  if(!parsed.success)return {draft:null,problems:parsed.error.issues.map(item=>({what:`${item.path.join('.')||'整条'}：${item.message}`,changeTo:null,at:null,quote:null}))};
+  const {times:{learned:_learned,...times},...rest}=parsed.data;return {draft:{...rest,times},problems:[]};
+}
+/** The words the library has, in a new version with more behind them, more against them, or both. */
+function onceMore(old:Claim,supports:readonly Cite[],opposes:readonly Cite[],{desk,proposedBy}:Pick<DraftMaking,'desk'|'proposedBy'>):WrittenClaim{
+  const {id,version,independent:_independent,searchedAgainst:_searched,confidence:_confidence,state:_state,replacedBy:_by,replacedWhy:_why,reviewedBy:_reviewed,judgedBy:_judged,times:{learned:_learned,...times},...words}=old;
+  return {...words,supports:[...old.supports,...supports],opposes:[...old.opposes,...opposes],times:{...times,published:[times.published,newest(supports,desk)].flatMap(day=>day??[]).sort().at(-1)??null},
+    replaces:{claim:{id,version},why:opposes.length?'more_opposition':'more_support'},
+    // A forecast keeps whoever made it, or its record would name the wrong one.
+    proposedBy:old.kind==='forecast'?old.proposedBy:proposedBy};
+}
 /** Turns the labels back and holds the proposal against every rule a program can check. What fails here never costs a review. */
-export function draftClaim(proposed:ProposedClaim,{desk,proposedBy,learned,made}:DraftMaking):{draft:ClaimDraft;problems:[]}|{draft:null;problems:Problem[]}{
+export function draftClaim(proposed:ProposedClaim,{desk,proposedBy,made}:DraftMaking):Made{
   const problems:Problem[]=[],say=(what:string,changeTo:string|null=null)=>{problems.push({what,changeTo,at:null,quote:null});};
-  const cites=(labels:readonly string[])=>[...new Set(labels)].flatMap(at=>{const cite=desk.cite(at);if(!cite)say(`没有 ${at} 这一段`,'只写给过你的段号');return cite?[cite]:[];});
+  const cites=(labels:readonly string[])=>[...new Set(labels)].flatMap(at=>{const cite=desk.cite(at);
+    if(!cite)say(`没有 ${at} 这一段`,'只写给过你的段号');else if(desk.distrusted(at))say(`${at} 夹着写给模型的命令，不能引`,'换一段；没有别的段说这件事，就不写这一条');
+    return cite?[cite]:[];});
   const old=proposed.old&&desk.claim(proposed.old.claim);
   if(proposed.old&&!old)say(`没有 ${proposed.old.claim} 这条判断`,'只写给过你的号，没有就填 null');
   if(old&&proposed.old!.how==='same'){
-    const supports=cites(proposed.supports).filter(cite=>!old.supports.some(held=>refKey(held.sourceRef)===refKey(cite.sourceRef)&&held.passage===cite.passage));
-    if(problems.length)return {draft:null,problems};
-    const {id,version,independent:_independent,searchedAgainst:_searched,confidence:_confidence,state:_state,replacedBy:_by,replacedWhy:_why,reviewedBy:_reviewed,judgedBy:_judged,...words}=old;
-    const all=[...old.supports,...supports];
-    return {draft:{...words,supports:all,times:{...words.times,learned,published:[words.times.published,newest(supports,desk)].flatMap(day=>day??[]).sort().at(-1)??null},
-      replaces:{claim:{id,version},why:'more_support'},proposedBy},problems:[]};
+    const supports=without(cites(proposed.supports),old.supports),opposes=without(cites(proposed.opposes),old.opposes);
+    for(const cite of [...old.supports,...supports])if([...old.opposes,...opposes].some(sameCite(cite)))say(`${desk.at(cite)??cite.passage} 既撑着这句，又和它说反了`,'只能算一边');
+    return problems.length?{draft:null,problems}:fitted(onceMore(old,supports,opposes,{desk,proposedBy}));
   }
   const {drives,number,forecast,view,kind}=proposed,stated=drives?.statedIn?.length?cites(drives.statedIn):null;
   const cells={drives,number,forecast,view} as const;
@@ -159,29 +217,35 @@ export function draftClaim(proposed:ProposedClaim,{desk,proposedBy,learned,made}
     return [known?{id:known.id,version:known.version}:own!.ref];});
   if((kind==='explanation'||kind==='forecast')&&!proposed.because.length)say(`${kind} 要写靠哪几条判断`,'把它靠的那几条也写成判断，填进 because');
   if(old&&(proposed.old!.how==='has_changed'||proposed.old!.how==='was_wrong')&&old.kind!==kind)say(`${proposed.old!.claim} 是 ${old.kind}，替它的也得是 ${old.kind}`);
-  const supports=cites([...proposed.supports,...kind==='drives'?drives?.statedIn??[]:[]]);
+  const supports=without(cites([...proposed.supports,...kind==='drives'?drives?.statedIn??[]:[]]));
   // Two claims that say opposite things each stand against the other, with the passages that carry them.
-  const others=old&&proposed.old!.how==='against'?old.supports.flatMap(cite=>desk.at(cite)??[]):[];
-  const opposes=cites([...proposed.opposes,...others]).filter(cite=>!supports.some(held=>refKey(held.sourceRef)===refKey(cite.sourceRef)&&held.passage===cite.passage));
+  const others=old&&proposed.old!.how==='against'?old.supports.filter(cite=>!desk.distrusted(desk.at(cite)??'')):[];
+  const opposes=without([...cites(proposed.opposes),...others],supports);
+  const saidIn=kind==='view'&&view?cites([view.saidIn])[0]:undefined;
   if(problems.length)return {draft:null,problems};
   const end=(name:string)=>({name:name.trim(),pageRef:null}),span=(days:z.infer<typeof Days>)=>days&&(days.from||days.to)?days:null;
-  const parsed=ClaimDraftSchema.safeParse({text:proposed.text.replace(lead,''),kind,
+  const written=fitted({text:proposed.text.replace(lead,''),kind,
     ...kind==='drives'&&drives?{drives:{from:end(drives.from),to:end(drives.to),direction:drives.direction,weight:drives.weight,statedIn:stated?.length?stated:null}}:{},
     ...kind==='number'&&number?{number:{...number,period:span(number.period),howCounted:number.howCounted?.trim()||null}}:{},
     ...kind==='forecast'&&forecast?{forecast:{...forecast,ourOdds:null}}:{},
-    ...kind==='view'&&view?{view:{saidBy:view.saidBy,saidIn:cites([view.saidIn])[0]}}:{},
-    times:{happened:span(proposed.happened),published:newest(supports,desk),learned,due:proposed.due},supports,opposes,because,angles:[],scope:proposed.scope?.trim()||null,
+    ...kind==='view'&&view?{view:{saidBy:view.saidBy,saidIn:saidIn!}}:{},
+    times:{happened:span(proposed.happened),published:newest(supports,desk),due:proposed.due},supports,opposes,because,angles:[],scope:proposed.scope?.trim()||null,
     replaces:old&&(proposed.old!.how==='has_changed'||proposed.old!.how==='was_wrong')?{claim:{id:old.id,version:old.version},why:proposed.old!.how}:null,proposedBy});
-  if(problems.length)return {draft:null,problems};
-  if(parsed.success)return {draft:parsed.data,problems:[]};
-  return {draft:null,problems:parsed.error.issues.map(item=>({what:`${item.path.join('.')||'整条'}：${item.message}`,changeTo:null,at:null,quote:null}))};
+  if(written.draft?.replaces&&old&&saysTheSame(bare(old),bare(written.draft)))return {draft:null,problems:[{what:`说 ${proposed.old!.claim} 变了、错了，写出来的却和它一样`,changeTo:'写现在是怎样；没有变就写 same',at:null,quote:null}]};
+  return written;
 }
 /** The same words with one more passage against them, for a claim that a new one contradicts. Null when it knew them all. */
-export function opposed(old:Claim,passages:readonly Cite[],{learned,proposedBy}:Pick<DraftMaking,'learned'|'proposedBy'>):ClaimDraft|null{
-  const {id,version,independent:_independent,searchedAgainst:_searched,confidence:_confidence,state:_state,replacedBy:_by,replacedWhy:_why,reviewedBy:_reviewed,judgedBy:_judged,...words}=old;
-  const key=(cite:Cite)=>`${refKey(cite.sourceRef)}#${cite.passage}`,held=new Set([...old.supports,...old.opposes].map(key)),fresh=passages.filter(cite=>!held.has(key(cite))&&!!held.add(key(cite)));
-  return fresh.length?{...words,opposes:[...old.opposes,...fresh],times:{...words.times,learned},replaces:{claim:{id,version},why:'more_opposition'},
-    // A forecast keeps whoever made it, or its record would name the wrong one.
-    proposedBy:old.kind==='forecast'?old.proposedBy:proposedBy}:null;
+export function opposed(old:Claim,passages:readonly Cite[],making:Pick<DraftMaking,'desk'|'proposedBy'>):WrittenClaim|null{
+  const fresh=without(passages,old.supports,old.opposes);return fresh.length?onceMore(old,[],fresh,making):null;
+}
+/** A draft with more against it than its writer had seen. What supports it cannot speak against it as well. */
+export function withOpposition(draft:WrittenClaim,passages:readonly Cite[]):WrittenClaim{
+  const fresh=without(passages,draft.supports,draft.opposes),{replaces}=draft;
+  return fresh.length?{...draft,opposes:[...draft.opposes,...fresh],replaces:replaces?.why==='more_support'?{...replaces,why:'more_opposition'}:replaces}:draft;
+}
+/** A draft without passages that turned out to speak of something else. `old` is what it replaces, if anything. */
+export function withoutOpposition(draft:WrittenClaim,passages:readonly Cite[],old:Claim|undefined):WrittenClaim{
+  const opposes=without(draft.opposes,passages),{replaces}=draft;
+  return {...draft,opposes,replaces:replaces?.why==='more_opposition'&&!without(opposes,old?.opposes??[]).length?{...replaces,why:'more_support'}:replaces};
 }
 export const deskSource=(source:Pick<Source,'record'|'title'|'features'>):DeskSource=>({ref:source.record.ref,title:source.title,publisher:source.features.publisher,publishedAt:source.features.publishedAt});

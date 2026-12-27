@@ -9,7 +9,7 @@ import {seededRandom} from '../../../scripts/runtime/test-random.ts';
 
 /** Every source, name and number here is synthetic. */
 const scope={projectId:'synthetic',spaceId:'synthetic-space'},T0=Date.parse('2026-03-01T00:00:00.000Z'),DAY=86_400_000;
-const writer:Actor={principalId:'synthetic-writer',kind:'agent',model:'model-a'},reviewer:Actor={principalId:'synthetic-reviewer',kind:'agent',model:'model-b'};
+const writer:Actor={principalId:'synthetic-writer',kind:'agent',model:'claude-sonnet-5-6'},reviewer:Actor={principalId:'synthetic-reviewer',kind:'agent',model:'claude-haiku-5-5'};
 const uuid=(group:number,index:number)=>`${String(group).padStart(8,'0')}-0000-4000-8000-${String(index).padStart(12,'0')}`;
 const code=(value:string,status?:number)=>(error:unknown)=>{const {code:found,status:held}=error as {code?:string;status?:number};assert.equal(found,value,String(error));if(status)assert.equal(held,status);return true;};
 const refOf=({id,version}:ClaimRef)=>({id,version}),keyOf=({id,version}:ClaimRef)=>`${id}/${version}`;
@@ -65,7 +65,7 @@ const searched=(...passages:Cite[]):ClaimSubmission['searchedAgainst']=>({querie
 
 test('the demo goes through the gate claim by claim and comes out as it is written',async()=>{
   const demo=createDemo(),sources=demo.sources.map((item):CountableSource=>({ref:item.record.ref,revoked:false,features:item.features,passages:item.passages}));
-  const book=library(sources,{rules:demo.rules,scope:{projectId:sources[0]!.ref.projectId,spaceId:sources[0]!.ref.spaceId}}),ours=new Map<string,Claim>(),theirs=new Map<string,Claim>();
+  const book=library(sources,{rules:{...demo.rules,reviewerModel:'may_match'},scope:{projectId:sources[0]!.ref.projectId,spaceId:sources[0]!.ref.spaceId}}),ours=new Map<string,Claim>(),theirs=new Map<string,Claim>();
   const mine=(ref:ClaimRef)=>refOf(ours.get(ref.version)!);
   for(const item of [...demo.claims].sort((a,b)=>Date.parse(a.times.learned)-Date.parse(b.times.learned))){
     const {id:_id,version,independent:_independent,searchedAgainst,confidence:_confidence,state:_state,replacedBy:_by,replacedWhy:_why,reviewedBy,judgedBy:_judged,times:{learned:_learned,...times},...draft}=item;
@@ -101,6 +101,24 @@ test('the demo goes through the gate claim by claim and comes out as it is writt
   assert.deepEqual(await book.restate(),[]);assert.match(SYNTHETIC_NOTICE,/synthetic/);
 });
 
+test('a claim is checked by another family of models than the one that wrote it, unless the owner of the space lets it be',async()=>{
+  const book=library(two()),of=(model:string|null,kind:Actor['kind']='agent')=>({...writer,kind,model}),checked=(model:string|null,kind:Actor['kind']='agent')=>({reviewedBy:{...reviewer,kind,model}});
+  for(const [wrote,looked] of [['claude-sonnet-5-6','claude-sonnet-5-6'],['claude-sonnet-5-6','claude-sonnet-5-5'],['claude-sonnet-5-6','synthetic-model'],['synthetic-model','claude-haiku-5-5'],[null,'claude-haiku-5-5'],['claude-sonnet-5-6',null]] as const){
+    await assert.rejects(book.publish(draftOf('合成事实',{proposedBy:of(wrote)}),checked(looked)),code('CLAIM_SAME_MODEL',403),`${wrote} checked by ${looked}`);
+    await assert.rejects(book.publish(draftOf('合成事实',{proposedBy:of(wrote,'service')}),checked(looked,'unspecified')),code('CLAIM_SAME_MODEL',403),'only a person needs no model');}
+  assert.equal(book.state.claims.length,0);
+  await book.publish(draftOf('合成一',{proposedBy:of(null,'human')}),checked('claude-sonnet-5-6'));await book.publish(draftOf('合成二'),checked(null,'human'));
+
+  // The one who made a forecast stays on it when somebody else finds more. The forecast itself went through this gate before.
+  const base=await book.publish(draftOf('合成底')),guess=draftOf('合成预测',{kind:'forecast',because:[refOf(base)],proposedBy:of('claude-haiku-5-5')}),made=await book.publish(guess,checked('claude-sonnet-5-6')),same=checked('claude-haiku-5-5');
+  const more=await book.replace(made,'more_support',{...guess,supports:[cite(1),cite(2)]},same),doubted=await book.replace(more,'more_opposition',{...guess,supports:[cite(1),cite(2)],opposes:[cite(3)]},same);
+  for(const why of ['has_changed','was_wrong'] as const)await assert.rejects(book.replace(doubted,why,{...guess,text:'合成别的预测'},same),code('CLAIM_SAME_MODEL',403),'other words are another forecast');
+  await assert.rejects(book.publish(guess,same),code('CLAIM_SAME_MODEL',403));
+  await assert.rejects(book.replace(base,'more_support',draftOf('合成底',{supports:[cite(1),cite(2)],proposedBy:of('claude-haiku-5-5')}),same),code('CLAIM_SAME_MODEL',403),'only a forecast keeps its maker');
+
+  const open=library(two(),{rules:{...DEFAULT_RULES,reviewerModel:'may_match'}});await open.publish(draftOf('合成事实'),checked('claude-sonnet-5-6'));
+  await assert.rejects(open.publish(draftOf('合成事实'),{reviewedBy:{...reviewer,principalId:writer.principalId}}),code('CLAIM_SELF_REVIEWED',403),'two principals, there too');
+});
 test('the gate names what is wrong, each time with a code of its own',async()=>{
   const book=library([...two(),{...source(4,'合成丁',[own('合成丁')]),revoked:true},source(5,'合成戊',[null])]);
   const fact=await book.publish(draftOf('合成事实')),contested=await book.publish(draftOf('合成争议',{opposes:[cite(2)]}));
@@ -498,5 +516,8 @@ test('reading needs its own action and the purpose one came in with; a malformed
   assert.deepEqual(seen,[['claims',2],['changes',2]]);
   assert.deepEqual((await internal.publish(context(),[submission],'synthetic-key') as unknown as unknown[]).slice(2),[[submission],rules,'synthetic-key']);
   assert.deepEqual((await internal.restate(context()) as unknown as unknown[]).at(-1),rules);
+  for(const [spaces,expected] of [[[scope.spaceId,'x'],'may_match'],[['x'],'must_differ']] as const){
+    const named=createClaimApplication({port,rules,sameModelSpaces:spaces}).internal,relaxed={...rules,reviewerModel:expected};
+    assert.deepEqual([(await named.publish(context(),[submission],'synthetic-key') as unknown as unknown[])[3],(await named.restate(context()) as unknown as unknown[]).at(-1)],[relaxed,relaxed],'only where the space is named');}
   await assert.rejects(internal.settle(context(),{id:randomUUID(),version:randomUUID()},'withdrawn',{} as Actor,'synthetic-key'));
 });
