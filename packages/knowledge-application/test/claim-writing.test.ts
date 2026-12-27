@@ -56,20 +56,31 @@ test('what a reviewer says counts only with words that are there; what does not 
 
   const against=plain({verdict:'fix',missedOpposes:[{at:'S2 p1',quote:'一天也没停',claim:'C1'}]});
   assert.deepEqual([judge(against,fact()).outcome,judge(against,fact()).against],['pass',[{at:'S2 p1',claim:'C1'}]],'the words are fine, there is just more to say against them');
-  assert.equal(judge({...against,verdict:'reject'},fact()).outcome,'again','a refusal without a reason that stands');
+  assert.deepEqual([judge({...against,verdict:'reject'},fact()).outcome,judge({...against,verdict:'reject'},fact()).against.length],['again',1],'a refusal without a reason that stands');
   assert.equal(judge(plain({verdict:'fix'}),fact()).outcome,'again','sent back for nothing');
   assert.equal(judge(plain({missedOpposes:[{at:'S2 p1',quote:'停了一天',claim:null}]}),fact()).outcome,'again','a pass that names opposition nobody can find');
   assert.equal(judge(plain({verdict:'fix',missedOpposes:[{at:'S1 p7',quote:'要等两年',claim:null}]}),fact()).outcome,'mend','the passage that carries it cannot speak against it');
 });
-test('a verdict that says two things says nothing, and one is held against the claim as it would be stored',()=>{
-  const desk=bench(),arrow:Checked={supports:['S1 p6'],statedIn:['S1 p6']},fact:Checked={supports:['S1 p7'],statedIn:null},sentBack=verdict({verdict:'fix',mustFix:[finding('S1 p7','要等两年')]});
-  for(const both of [[sentBack,verdict()],[verdict(),sentBack],[verdict(),verdict()]]){
-    const {outcome,problems,void:void_}=judgeVerdict(arrow,both,desk);
-    assert.deepEqual([outcome,problems,void_.map(item=>[item.part,item.why,item.what])],['again',[],[['verdict','said_twice',both.map(item=>item.verdict).join(', ')]]],'whichever came last');}
-  for(const said of [[verdict()],[sentBack],[]]){const {outcome,problems,void:void_}=judgeVerdict(arrow,said,desk,true);assert.deepEqual([outcome,problems,void_.map(item=>item.why)],['again',[],['unreadable']],'there was more, and nobody can read it');}
-  for(const said of ['stitched','absent'] as const)for(const claim of [arrow,fact]){
-    const {outcome,void:void_}=judgeVerdict(claim,[verdict({arrow:said,arrowQuote:null})],desk);
-    assert.deepEqual([outcome,void_.map(item=>item.why)],['again',['contradicts_itself']],`${said}, and still let through`);}
+test('only a pass can be void as a whole: what stands in the lines beside it counts, whoever said it and however often',()=>{
+  const desk=bench(),arrow:Checked={supports:['S1 p6'],statedIn:['S1 p6']},fact:Checked={supports:['S1 p7'],statedIn:null},sentBack=verdict({verdict:'fix',mustFix:[finding('S1 p7','要等两年')]}),told=[{what:'日子错了',changeTo:'两年',at:'S1 p7',quote:'要等两年'}];
+  const whys=({void:void_}:{void:{part:string;why:string;what:string}[]})=>void_.map(item=>[item.part,item.why,item.what]);
+  for(const [both,outcome,problems] of [[[sentBack,verdict()],'mend',told],[[verdict(),sentBack],'mend',told],[[sentBack,sentBack],'mend',told],[[verdict(),verdict()],'again',[]]] as const){
+    const judged=judgeVerdict(arrow,both,desk);
+    assert.deepEqual([judged.outcome,judged.problems,whys(judged)],[outcome,problems,[['verdict','said_twice',both.map(item=>item.verdict).join(', ')]]],'whichever came last');}
+  for(const [said,outcome,problems] of [[[verdict()],'again',[]],[[sentBack],'mend',told],[[],'again',[]]] as const){const judged=judgeVerdict(arrow,said,desk,true);
+    assert.deepEqual([judged.outcome,judged.problems,judged.void.map(item=>item.why)],[outcome,problems,['unreadable']],'there was more, and nobody can read it');}
+  for(const said of ['stitched','absent'] as const){const itself=verdict({arrow:said,arrowQuote:null});
+    for(const [claim,line,outcome,why] of [[arrow,itself,'mend',['contradicts_itself']],[arrow,{...itself,lookedAt:['S1 p7']},'again',['contradicts_itself','looked_nowhere']],[fact,itself,'again',['contradicts_itself']]] as [Checked,Verdict,string,string[]][]){
+      const judged=judgeVerdict(claim,[line],desk);assert.deepEqual([judged.outcome,judged.problems.length,judged.void.map(item=>item.why)],[outcome,outcome==='mend'?1:0,why],`${said}, and still let through`);}}
+
+  const opposite=(at:string,quote:string,claim:string|null=null)=>({at,quote,claim}) as Verdict['missedOpposes'][number],customs=plain({verdict:'fix',missedOpposes:[opposite('S2 p1','一天也没停','C1')]}),wind=plain({missedOpposes:[opposite('S1 p8','环评没过'),opposite('S1 p9','编的话')]});
+  const both=judgeVerdict(fact,[customs,wind,customs],desk);
+  assert.deepEqual([both.outcome,both.against,both.void.map(item=>[item.part,item.why])],['again',[{at:'S2 p1',claim:'C1'},{at:'S1 p8',claim:null}],[['verdict','said_twice'],['missed_opposes','quote_not_there']]],'line by line, and each of them once');
+  for(const judged of [judgeVerdict(fact,[customs],desk,true),judgeVerdict(fact,[{...customs,verdict:'reject'}],desk),judgeVerdict(fact,[{...customs,mustFix:[finding('S1 p7','要等三年')]}],desk),judgeVerdict(fact,[{...customs,verdict:'pass',arrow:'stitched'}],desk)])
+    assert.deepEqual([judged.outcome,judged.against],['again',[{at:'S2 p1',claim:'C1'}]],'no pass, and what speaks against it is not lost');
+});
+test('one is held against the claim as it would be stored',()=>{
+  const desk=bench(),fact:Checked={supports:['S1 p7'],statedIn:null};
   assert.equal(judgeVerdict(fact,[plain()],desk).outcome,'pass');
   // An arrow that the library has already, and that rests on two sources without one passage that says it.
   const old:Checked={supports:['S1 p6','S2 p1'],statedIn:[]},reject=verdict({verdict:'reject',arrow:'stitched',arrowQuote:null});
@@ -100,8 +111,12 @@ test('two numbers are told apart by a cell that both fill, not by the word of a 
   const all=['of','unit','scope','period','howCounted','revised'] as const,apart=(other:Parameters<typeof countedApart>[1],differsIn:readonly (typeof all)[number][]=all,same:'yes'|'no'|'unknown'='no')=>countedApart(mine,other,{howCountedA:null,howCountedB:null,same,differsIn:[...differsIn]});
   for(const [other,cells] of [[number(),[]],[number({howCounted:'海关放行的实数'}),['howCounted']],[number({of:'在建的泊位'}),['of']],[number({unit:'艘'}),['unit']],[number({},'东码头'),['scope']],[number({period:{from:'2024-01-01',to:'2025-12-31'}}),['period']],[number({period:{from:'2025-01-01',to:'2025-06-30'}}),['period']],
     // One of them does not say, says more of the same, or counts in thousands.
-    [number({howCounted:null}),[]],[number({howCounted:' 设计 能力，含在建 '}),[]],[number({howCounted:'设计'}),[]],[number({},null),[]],[number({period:null}),[]],[number({period:{from:null,to:null}}),[]],[number({unit:'箱'}),[]],[number({unit:'千箱'}),[]]] as const)
+    [number({howCounted:null}),[]],[number({howCounted:' 设计 能力，含在建 '}),[]],[number({howCounted:'设计'}),[]],[number({},null),[]],[number({period:null}),[]],[number({period:{from:null,to:null}}),[]],[number({unit:'箱'}),[]],[number({unit:'千箱'}),[]],[number({unit:'亿箱'}),[]],[number({unit:'箱（亿）'}),[]],[number({unit:'万'}),[]],[number({unit:'亿'}),[]]] as const)
     assert.deepEqual(apart(other),cells,JSON.stringify(other));
+  // Two amounts whose units differ by noughts alone can be brought to one, so they may well contradict each other.
+  for(const [one,two,cells] of [['万','亿',[]],['亿元','万元',[]],['million','billion',[]],['US$ million','US$ billion',[]],['US$ Millions','US$ bn',[]],['million TEU','thousand TEU',[]],['trillion yen','yen',[]],['兆瓦','吉瓦',[]],['MW','GW',[]],['ＴＷｈ','ＧＷｈ',[]],['US$ mn','US$ bn',[]],['bn tonnes','mn tonnes',[]],['$M','$B',[]],['US$ m','US$ k',[]],['€M','€bn',[]],['￥m','￥b',[]],['USD M','USD B',[]],['USDmn','USDbn',[]],['M$','B$',[]],['m US$','b US$',[]],['Gbps','Tbps',[]],['Mbit/s','Gbit/s',[]],['MiB','GiB',[]],['億元','万元',[]],
+    ['万艘','亿箱',['unit']],['million tonnes','billion TEU',['unit']],['US$ bn','元',['unit']],['MW','TEU',['unit']],['kg','km',['unit']],['m','TEU',['unit']],['m','b',['unit']],['$M','€B',['unit']],['Gbps','GW',['unit']],['百分点','亿元',['unit']]] as const)
+    for(const [mine,theirs] of [[one,two],[two,one]] as const)assert.deepEqual(countedApart(number({unit:mine}),number({unit:theirs}),{howCountedA:null,howCountedB:null,same:'no',differsIn:['unit']}),cells,`${mine} and ${theirs}`);
   const other=number({howCounted:'海关放行的实数',unit:'艘'});
   assert.deepEqual([apart(other,['howCounted','howCounted']),apart(other,['of']),apart(other,[]),apart(other,all,'yes'),apart(other,all,'unknown'),apart({scope:'东码头',number:undefined}),countedApart({scope:'东码头',number:undefined},mine,{howCountedA:null,howCountedB:null,same:'no',differsIn:['scope']})],[['howCounted'],[],[],[],[],[],[]],'only what was named, and only when it said no');
 });
@@ -123,7 +138,12 @@ test('one cell with a word that may not be there costs that one item, and says w
 
   const read=siftAnswer.reading({kind:'news',side:null,mentions:['青石港'],passages:[{id:'p1',heardFrom:'港务局'},{id:'p2',heardFrom:['港务局']}],renamed:[{name:'新港'}]})!;
   assert.deepEqual(read.value,{kind:'unknown',side:null,mentions:['青石港'],passages:[{id:'p1',heardFrom:'港务局'}],renamed:[]});assert.deepEqual(read.misfits.map(item=>[item.item,item.id,item.cell]),[['kind',null,'whole'],['passage','p2','heardFrom'],['renamed',null,'was'],['renamed',null,'passage']]);
-  const reviewed=siftAnswer.review({verdicts:[verdict(),{...verdict({claimId:'n2'}),arrow:'clear'}]})!;assert.deepEqual([reviewed.value.map(item=>item.claimId),reviewed.misfits.map(item=>[item.item,item.id,item.cell,item.value])],[['n1'],[['verdict','n2','arrow','"clear"']]]);
+  const reviewed=siftAnswer.review({verdicts:[verdict(),{...verdict({claimId:'n2'}),arrow:'clear'}]})!;assert.deepEqual([reviewed.value.map(item=>[item.claimId,item.arrow]),reviewed.misfits.map(item=>[item.item,item.id,item.cell,item.value])],[[['n1','stated'],['n2','not_an_arrow']],[['verdict','n2','arrow','"clear"']]]);
+  // One cell nobody can read, and beside it what stands against the claim.
+  const kept=finding('S1 p7','要等两年'),missed={at:'S2 p1',quote:'一天也没停',claim:null},line={...verdict({claimId:'n3',verdict:'fix'}),minor:[{what:'换了叫法',at:'S1p6'}],mustFix:[kept,{...kept,at:'S1p7'}],missedOpposes:[missed,{at:'S2 p1'}],lookedAt:['S1 p6','p7']};
+  const torn=siftAnswer.review({verdicts:[line,{...line,claimId:'第三条'},{claimId:'n4'},'一句话']})!;
+  assert.deepEqual(torn.value,[{...line,minor:[],mustFix:[kept],missedOpposes:[missed],lookedAt:['S1 p6']},{claimId:'n4',verdict:'fix',arrow:'not_an_arrow',arrowQuote:null,mustFix:[],minor:[],missedOpposes:[],lookedAt:[]}],'what can be read is read');
+  assert.deepEqual([...new Set(torn.misfits.map(item=>item.id))],['n3','第三条','n4',null],'and every such line is named, so that it lets nothing through');
   const compared=siftAnswer.comparison({howCountedA:'甲',howCountedB:'乙',same:'maybe',differsIn:[]})!;assert.deepEqual([compared.value,compared.misfits.map(item=>item.cell)],[{howCountedA:null,howCountedB:null,same:'unknown',differsIn:[]},['same']]);
   assert.deepEqual(siftAnswer.comparison({howCountedA:'甲',howCountedB:null,same:'no',differsIn:['unit']}),{value:{howCountedA:'甲',howCountedB:null,same:'no',differsIn:['unit']},misfits:[]});
   assert.equal(siftAnswer.comparison({howCountedA:null,howCountedB:null,same:'no',differsIn:['单位']})!.value.same,'unknown','a program cannot look up what has no name');

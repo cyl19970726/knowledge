@@ -7,7 +7,7 @@ import type {ReadContext} from './index.ts';
 import type {CapabilityContext} from './sources.ts';
 import type {SourcePassagePort} from './source-reading.ts';
 import type {SourceFeaturePort} from './source-features.ts';
-import {asChecked,checkedAs,countedApart,createDesk,deskSource,draftClaim,heldAgainst,judgeVerdict,notHeldAgainst,opposed,passageNamed,quoteIsThere,
+import {asChecked,bothWays,checkedAs,countedApart,createDesk,deskSource,distinct,draftClaim,heldAgainst,judgeVerdict,notHeldAgainst,opposed,passageNamed,plain,quoteIsThere,
   type CheckedDraft,type Comparison,type Desk,type DeskSource,type Judgement,type Misfit,type Problem,type Proposal,type ProposedClaim,type Reading,type Verdict} from './claim-writing.ts';
 
 /** What a reviewer gets for one claim: the words as they would be stored, and nothing about who wrote them or why. */
@@ -189,24 +189,35 @@ export function createSourceDigest(options:SourceDigestOptions){
     const drop=(proposed:ProposedClaim,problems:readonly Problem[])=>{notes.push(onCommands(proposed)
       ?{kind:'needs_person',text:'它引的那一段夹着写给模型的命令，又没有换成别的段，要人看',detail:{claim:proposed}}
       :{kind:'dropped',text:'改过一次还是不行，不要了',detail:{claim:proposed,problems}});};
-    /** Each reviewer gets a second try where the first did not carry its own verdict. */
+    /** Each reviewer gets a second try where the first did not carry its own verdict. The second may let it through, but takes back nothing that stood in the first. */
     async function judge(step:'review'|'recheck',items:readonly Item[]):Promise<Map<string,Judgement&{model:string}>>{
       const judged=new Map<string,Judgement&{model:string}>();
       for(let turn=0,open=items;turn<2&&open.length;turn++){
         const {value,misfits,model}=await models[step]({desk,claims:open.map(forReview),show:toShow(open)});note(step,misfits);
         // A line that cannot be read counts for the claim it names. One that names none of this batch may be about any of them.
         const torn=new Set(misfits.map(misfit=>misfit.id)),stray=[...torn,...value.map(item=>item.claimId)].some(name=>name===null||!drafts.has(name));
+        for(const verdict of value)if(!open.some(item=>item.proposed.id===verdict.claimId))notes.push({kind:'void_finding',text:'说的是这一轮没问的那条，没有照着做',detail:{step,said:verdict}});
         for(const {proposed:{id},draft} of open){
-          const judgement=judgeVerdict(checkedAs(draft,desk),value.filter(item=>item.claimId===id),desk,stray||torn.has(id));judged.set(id,{...judgement,model});
+          const judgement=judgeVerdict(checkedAs(draft,desk),value.filter(item=>item.claimId===id),desk,stray||torn.has(id));
+          judged.set(id,{...judgement,against:[...judged.get(id)?.against??[],...judgement.against],model});
           for(const finding of judgement.void)notes.push({kind:'void_finding',text:'审的人这一条不算数',detail:{claim:id,step,...finding}});}
         open=open.filter(item=>judged.get(item.proposed.id)!.outcome==='again');
       }
       return judged;
     }
+    /** What stood of all that was said of each claim. What speaks against a sentence still does when it comes back as another kind of claim: rather one too many contested, for a person. */
+    const heard=new Map<string,{whole:string;problems:Problem[];sentence:string;against:Judgement['against']}>(),wholeOf=(proposed:ProposedClaim)=>plain(JSON.stringify(proposed));
+    const whereItStands=(against:Judgement['against'])=>against.map(({at,claim})=>({at,cite:desk.cite(at),old:(claim&&desk.claim(claim)?.version)??null}));
     /** Program first, then the reviewers. Gives back what the writer has to mend. */
     async function check(claims:readonly ProposedClaim[]):Promise<{claim:ProposedClaim;problems:Problem[]}[]>{
-      const mend:{claim:ProposedClaim;problems:Problem[]}[]=[],ready:Item[]=[];
+      const mend:{claim:ProposedClaim;problems:Problem[]}[]=[],ready:Item[]=[],renewed=new Set<string>();
       for(const proposed of inOrder(claims)){
+        const said=heard.get(proposed.id);
+        // What it leans on may have been all that had to be mended. The words of an old claim lean on what they always did.
+        if(said?.whole!==wholeOf(proposed)||proposed.old?.how!=='same'&&proposed.because.some(base=>renewed.has(base)))renewed.add(proposed.id);
+        // Told what is wrong with it, the writer sent it back as it was: neither of the two gets the last word.
+        else if(said.problems.length){notes.push({kind:'needs_person',text:'审的人要它改，写的人原样交回来，没有改，要人看',
+          detail:{claim:proposed,problems:said.problems.map(problem=>({...problem,cite:problem.at===null?null:desk.cite(problem.at)})),against:whereItStands(said.against)}});continue;}
         const made=new Map([...drafts].map(([id,item])=>[id,{ref:refs.get(id)!,claim:item.draft}] as const));
         const {draft,problems}=draftClaim(proposed,{desk,proposedBy:proposedBy(proposed.id),made});
         if(!draft){mend.push({claim:proposed,problems});continue;}
@@ -227,11 +238,14 @@ export function createSourceDigest(options:SourceDigestOptions){
       const first=await judge('review',ready),isArrow=({draft}:Item)=>checkedAs(draft,desk).statedIn!==null;
       // Both have their say before anything goes back, so that the writer mends everything at once.
       const second=await judge('recheck',ready.filter(item=>isArrow(item)&&first.get(item.proposed.id)!.outcome!=='again'));
-      for(const item of ready){const {proposed}=item,{id}=proposed,one=first.get(id)!,two=second.get(id),against=[...one.against,...two?.against??[]];
-        const problems=[...new Map([...one.problems,...two?.problems??[]].map(problem=>[JSON.stringify(problem),problem])).values()];
+      for(const item of ready){const {proposed,draft}=item,{id}=proposed,one=first.get(id)!,two=second.get(id),sentence=plain(draft.text),before=heard.get(id);
+        const kept=before?.sentence===sentence?before.against.filter(({at})=>!desk.distrusted(at)):[],{supports}=checkedAs(draft,desk),against=distinct([...kept,...one.against,...two?.against??[]]),
+          problems=distinct([...one.problems,...two?.problems??[],...kept.flatMap(({at})=>supports.includes(at)?[bothWays(at,null)]:[])]);
+        heard.set(id,{whole:wholeOf(proposed),problems,sentence,against});
         if(problems.length){drafts.delete(id);
-          mend.push({claim:proposed,problems:[...problems,...[...new Set(against.map(({at})=>at))].map(at=>({what:`${at} 和这句说反了，漏写了`,changeTo:'写进 opposes',at:null,quote:null}))]});continue;}
-        if(one.outcome==='again'||two?.outcome==='again'){drafts.delete(id);notes.push({kind:'needs_person',text:'审了两次，审的人说的话都不算数，要人看',detail:{claim:proposed}});continue;}
+          mend.push({claim:proposed,problems:[...problems,...[...new Set(against.map(({at})=>at))].filter(at=>!supports.includes(at)).map(at=>({what:`${at} 和这句说反了，漏写了`,changeTo:'写进 opposes',at:null,quote:null}))]});continue;}
+        if(one.outcome==='again'||two?.outcome==='again'){drafts.delete(id);notes.push({kind:'needs_person',text:'审了两次，没有一次算得上放行，要人看',
+          detail:{claim:proposed,against:whereItStands(against)}});continue;}
         for(const {at,claim} of against)if(claim){
           if(desk.restingOn(at).includes(claim))item.clash.add(claim);
           else notes.push({kind:'void_finding',text:'说和库里那条反了，可那条不靠这一段，不往它上面挂',detail:{claim:id,part:'missed_opposes',at,old:claim}});}

@@ -44,6 +44,10 @@ export const VerdictSchema=z.object({
 });
 export type Verdict=z.infer<typeof VerdictSchema>;
 export const ReviewSchema=z.object({verdicts:z.array(VerdictSchema)});
+const readable=<T>(schema:z.ZodType<T>)=>z.array(z.unknown()).catch([]).transform(list=>list.flatMap(raw=>{const {success,data}=schema.safeParse(raw);return success?[data]:[];}));
+/** What can still be read of a line with a bad cell. That cell is a misfit, so the line lets nothing through, but what it holds against the claim counts. */
+const TornVerdictSchema=z.object({claimId:Fresh,verdict:VerdictSchema.shape.verdict.catch('fix'),arrow:VerdictSchema.shape.arrow.catch('not_an_arrow'),arrowQuote:VerdictSchema.shape.arrowQuote.catch(null),
+  mustFix:readable(VerdictSchema.shape.mustFix.element),minor:readable(VerdictSchema.shape.minor.element),missedOpposes:readable(VerdictSchema.shape.missedOpposes.element),lookedAt:readable(At)});
 /** Where two numbers may differ: the cells of a number and how far its claim reaches. `revised`: one of them was corrected later, which is no other way of counting. */
 const DifferenceSchema=z.enum(['of','unit','scope','period','howCounted','revised']);
 export const ComparisonSchema=z.object({howCountedA:z.string().nullable(),howCountedB:z.string().nullable(),same:z.enum(['yes','no','unknown']),differsIn:z.array(DifferenceSchema)});
@@ -51,7 +55,7 @@ export type Comparison=z.infer<typeof ComparisonSchema>;
 
 // ---------------------------------------------------------------- what of an answer can be used
 
-/** A cell that a model filled with something it may not hold. Only the item it is in is left out, the rest of the answer counts. */
+/** A cell that a model filled with something it may not hold. Only the item it is in is left out, the rest of the answer counts; of a verdict, what it holds against the claim. */
 export interface Misfit {item:'claim'|'passage'|'renamed'|'verdict'|'kind'|'comparison';id:string|null;cell:string;value:string}
 const valueAt=(item:unknown,path:readonly PropertyKey[])=>path.reduce<unknown>((value,name)=>(value as Record<PropertyKey,unknown>|null|undefined)?.[name],item);
 const misfitsOf=(item:Misfit['item'],raw:unknown,error:z.ZodError):Misfit[]=>{const named=raw as {id?:unknown;claimId?:unknown}|null,id=named?.id??named?.claimId;
@@ -68,7 +72,8 @@ export const siftAnswer={
     const [kind='unknown' as const]=sift('kind',[outer.kind],ReadingSchema.shape.kind,misfits);
     return {value:{...outer,kind,passages:sift('passage',outer.passages,ReadingSchema.shape.passages.element,misfits),renamed:sift('renamed',outer.renamed,ReadingSchema.shape.renamed.element,misfits)},misfits};},
   proposal(raw:unknown):Sifted<Proposal>|null{const outer=Outer.proposal.safeParse(raw).data,misfits:Misfit[]=[];return outer?{value:{...outer,claims:sift('claim',outer.claims,ProposedClaimSchema,misfits)},misfits}:null;},
-  review(raw:unknown):Sifted<Verdict[]>|null{const outer=Outer.review.safeParse(raw).data,misfits:Misfit[]=[];return outer?{value:sift('verdict',outer.verdicts,VerdictSchema,misfits),misfits}:null;},
+  review(raw:unknown):Sifted<Verdict[]>|null{const outer=Outer.review.safeParse(raw).data,misfits:Misfit[]=[];if(!outer)return null;
+    return {value:outer.verdicts.flatMap(raw=>{const [whole]=sift('verdict',[raw],VerdictSchema,misfits),line=whole??TornVerdictSchema.safeParse(raw).data;return line?[line]:[];}),misfits};},
   /** Whoever cannot say whether two numbers count the same thing does not know. */
   comparison(raw:unknown):Sifted<Comparison>|null{const outer=Outer.comparison.safeParse(raw).data,misfits:Misfit[]=[];if(!outer)return null;
     const [value={howCountedA:null,howCountedB:null,same:'unknown' as const,differsIn:[]}]=sift('comparison',[outer],ComparisonSchema,misfits);return {value,misfits};},
@@ -116,8 +121,8 @@ export function passageNamed(text:string,main:string,desk:Pick<Desk,'text'>):str
 
 // ---------------------------------------------------------------- what a quote is worth
 
-/** Only spaces and full or half width may differ from the passage. */
-const plain=(text:string)=>text.replace(/[\uff01-\uffee]+/gu,run=>run.normalize('NFKC')).replace(/\s+/gu,'');
+/** Two texts are the same when only spaces and full or half width differ. */
+export const plain=(text:string)=>text.replace(/[\uff01-\uffee]+/gu,run=>run.normalize('NFKC')).replace(/\s+/gu,'');
 /** One sign is in every passage, so it proves nothing. */
 export function quoteIsThere(quote:string,passage:string|undefined):boolean{const wanted=plain(quote);return passage!==undefined&&[...wanted].length>1&&plain(passage).includes(wanted);}
 
@@ -127,7 +132,7 @@ export interface Problem {what:string;changeTo:string|null;at:string|null;quote:
 export interface VoidFinding {part:'verdict'|'must_fix'|'arrow'|'missed_opposes';what:string;at:string|null;quote:string;
   why:'no_such_passage'|'quote_not_there'|'looked_nowhere'|'holds_commands'|'said_twice'|'contradicts_itself'|'unreadable'}
 export interface Judgement {
-  /** `again`: what is left does not carry the verdict, so nobody has checked this claim yet. */
+  /** `again`: what is left does not carry the verdict, so nobody has checked this claim yet. What did count is in `against` all the same. */
   outcome:'pass'|'mend'|'again';problems:Problem[];
   /** Passages that speak against it and that the writer had missed. Only where they are is used, never what the reviewer said about them. */
   against:{at:string;claim:string|null}[];
@@ -139,43 +144,46 @@ export function checkedAs({supports,drives}:Pick<WrittenClaim,'supports'|'drives
   const labels=(cites:readonly Cite[])=>cites.flatMap(cite=>desk.at(cite)??[]);
   return {supports:labels(supports),statedIn:drives&&(drives.direction==='pushes'||drives.direction==='holds_back')?labels(drives.statedIn??[]):null};
 }
+export const bothWays=(at:string,quote:string|null):Problem=>({what:`${at} 既撑着这句，又和它说反了`,changeTo:null,at,quote});
+/** Each of them once. */
+export const distinct=<T>(items:readonly T[]):T[]=>[...new Map(items.map(item=>[JSON.stringify(item),item])).values()];
 /**
- * A program reads what was said of one claim: a finding counts only when its words stand in the passage it names. A finding that does not count is no
- * pass either. `unreadable`: something else was said that may have been about this claim, and nobody can tell what.
+ * A program reads all that was said of one claim: a finding counts when its words stand in the passage it names, whatever else is wrong with the lines.
+ * Only a pass can be void as a whole: when a finding does not count, when one line lets through what another may not, or when a line speaks against
+ * itself. `unreadable`: something else was said that may have been about this claim, and nobody can tell what.
  */
 export function judgeVerdict({supports,statedIn}:Checked,said:readonly Verdict[],desk:Pick<Desk,'text'|'distrusted'>,unreadable=false):Judgement{
-  const result:Judgement={outcome:'again',problems:[],against:[],void:[]},[verdict]=said;
-  const unusable=(why:VoidFinding['why'])=>{result.void.push({part:'verdict',what:said.map(item=>item.verdict).join(', '),at:null,quote:'',why});return result;};
+  const problems:Problem[]=[],against:Judgement['against']=[],void_:VoidFinding[]=[],[only]=said;
+  const noPass=(why:VoidFinding['why'])=>{void_.push({part:'verdict',what:said.map(item=>item.verdict).join(', '),at:null,quote:'',why});};
   // What cannot be read may be the line that sends it back, whatever the others say.
-  if(unreadable)return unusable('unreadable');
-  if(!verdict)return result;
+  if(unreadable)noPass('unreadable');
   // Sent back in one line and let through in the next: nobody can tell which of the two was meant.
-  if(said.length>1)return unusable('said_twice');
-  if(verdict.verdict==='pass'&&(verdict.arrow==='stitched'||verdict.arrow==='absent'))return unusable('contradicts_itself');
-  const looked=verdict.lookedAt.filter(at=>desk.text(at)!==undefined);
+  if(said.length>1)noPass('said_twice');
+  if(said.some(({verdict,arrow})=>verdict==='pass'&&(arrow==='stitched'||arrow==='absent')))noPass('contradicts_itself');
   const flaw=({at,quote}:{at:string;quote:string}):VoidFinding['why']|null=>desk.text(at)===undefined?'no_such_passage':desk.distrusted(at)?'holds_commands':quoteIsThere(quote,desk.text(at))?null:'quote_not_there';
-  for(const finding of verdict.mustFix){
-    const {what,changeTo,at,quote}=finding,absent=quote.trim()==='',why=absent?looked.length?null:'looked_nowhere' as const:flaw(finding);
-    if(why)result.void.push({part:'must_fix',what,at,quote,why});else result.problems.push({what,changeTo:changeTo.trim()||null,at:absent?null:at,quote:absent?null:quote});
-  }
-  for(const finding of verdict.missedOpposes){const why=flaw(finding),{at,quote,claim:known}=finding;
-    if(why)result.void.push({part:'missed_opposes',what:'',at,quote,why});
-    else if(supports.includes(at))result.problems.push({what:`${at} 既撑着这句，又和它说反了`,changeTo:null,at,quote});
-    else result.against.push({at,claim:known});}
   let arrowHolds=statedIn===null;
-  if(statedIn&&verdict.arrow==='stated'){
-    const quoted=verdict.arrowQuote,why=!quoted?'quote_not_there' as const:statedIn.length&&!statedIn.includes(quoted.at)?'no_such_passage' as const:flaw(quoted);
-    if(why)result.void.push({part:'arrow',what:'stated',at:quoted?.at??null,quote:quoted?.quote??'',why});else arrowHolds=true;
-  }else if(statedIn&&verdict.arrow!=='not_an_arrow'){
-    // Nothing can be quoted for words that are not there, so the reviewer has to have read every passage that was said to state it.
-    if((statedIn.length?statedIn:supports).every(at=>looked.includes(at)))result.problems.push(verdict.arrow==='stitched'
-      ?{what:'箭头是拼的：两头原文都有，中间没有一段说谁推着谁、谁拦着谁',changeTo:'写成 moves_together，或者只写原文说了的那一头',at:null,quote:null}
-      :{what:'箭头有一头，原文里没有',changeTo:'写成 number、fact 或 view',at:null,quote:null});
-    else result.void.push({part:'arrow',what:verdict.arrow,at:null,quote:'',why:'looked_nowhere'});
+  for(const verdict of said){
+    const looked=verdict.lookedAt.filter(at=>desk.text(at)!==undefined);
+    for(const finding of verdict.mustFix){
+      const {what,changeTo,at,quote}=finding,absent=quote.trim()==='',why=absent?looked.length?null:'looked_nowhere' as const:flaw(finding);
+      if(why)void_.push({part:'must_fix',what,at,quote,why});else problems.push({what,changeTo:changeTo.trim()||null,at:absent?null:at,quote:absent?null:quote});
+    }
+    for(const finding of verdict.missedOpposes){const why=flaw(finding),{at,quote,claim:known}=finding;
+      if(why)void_.push({part:'missed_opposes',what:'',at,quote,why});
+      else{against.push({at,claim:known});if(supports.includes(at))problems.push(bothWays(at,quote));}}
+    if(statedIn&&verdict.arrow==='stated'){
+      const quoted=verdict.arrowQuote,why=!quoted?'quote_not_there' as const:statedIn.length&&!statedIn.includes(quoted.at)?'no_such_passage' as const:flaw(quoted);
+      if(why)void_.push({part:'arrow',what:'stated',at:quoted?.at??null,quote:quoted?.quote??'',why});else arrowHolds=true;
+    }else if(statedIn&&verdict.arrow!=='not_an_arrow'){
+      // Nothing can be quoted for words that are not there, so the reviewer has to have read every passage that was said to state it.
+      if((statedIn.length?statedIn:supports).every(at=>looked.includes(at)))problems.push(verdict.arrow==='stitched'
+        ?{what:'箭头是拼的：两头原文都有，中间没有一段说谁推着谁、谁拦着谁',changeTo:'写成 moves_together，或者只写原文说了的那一头',at:null,quote:null}
+        :{what:'箭头有一头，原文里没有',changeTo:'写成 number、fact 或 view',at:null,quote:null});
+      else void_.push({part:'arrow',what:verdict.arrow,at:null,quote:'',why:'looked_nowhere'});
+    }
   }
-  if(result.problems.length)result.outcome='mend';
-  else if(!result.void.length&&arrowHolds&&(verdict.verdict==='pass'||verdict.verdict==='fix'&&result.against.length>0))result.outcome='pass';
-  return result;
+  const letThrough=only!==undefined&&!void_.length&&arrowHolds&&(only.verdict==='pass'||only.verdict==='fix'&&against.length>0);
+  return {outcome:problems.length?'mend':letThrough?'pass':'again',problems:distinct(problems),against:distinct(against),void:void_};
 }
 
 // ---------------------------------------------------------------- from a proposal to a draft
@@ -279,11 +287,13 @@ export const heldAgainst=(checked:CheckedDraft,passages:readonly Cite[]):Checked
 export const notHeldAgainst=(checked:CheckedDraft,passages:readonly Cite[],old:Claim|undefined):CheckedDraft=>moved(checked,draft=>withoutOpposition(draft,passages,old));
 
 type Counted=Pick<WrittenClaim,'number'|'scope'>;
-/** The cells a model named in which two numbers really are not counted alike. An empty cell, one that only says more than the other, and thousands of the same unit are no difference. */
+/** The cells a model named in which two numbers really are not counted alike. An empty cell, one that only says more than the other, and more or fewer noughts to the same unit are no difference. */
+const MONEY='(?:(?:us|hk|nt|[acs])?\\p{Sc}|\\b(?:usd|eur|gbp|cny|rmb|jpy|hkd))',
+  SIZE=new RegExp(`[十百千万萬亿億兆吉]|thousands?|[mbt]r?illions?|\\b(?:hundreds?|mn|mln|bn|bln|tn|trn)\\b|(?<=${MONEY}\\s*)[kmbt]n?(?![a-z])|(?<![a-z])[kmbt]n?(?=\\s*${MONEY})|(?<![a-z])[kmgtp]i?(?=(?:wh?|hz|b(?:ps|its?|ytes?)?)(?![a-z]))`,'giu');
 export function countedApart(a:Counted,b:Counted,{same,differsIn}:Comparison):Comparison['differsIn']{
   if(same!=='no'||!a.number||!b.number)return [];
   const [one,other]=[a.number,b.number],apart=(first:string|null,second:string|null)=>{const [x,y]=[plain(first??''),plain(second??'')];return !x.includes(y)&&!y.includes(x);};
-  const unit=(text:string)=>plain(text).replace(/^[十百千万亿]+(?=.)/u,''),day=(end:'from'|'to')=>apart(one.period?.[end]??null,other.period?.[end]??null);
+  const unit=(text:string)=>plain(text.normalize('NFKC').trim().replace(SIZE,'')),day=(end:'from'|'to')=>apart(one.period?.[end]??null,other.period?.[end]??null);
   const differs={of:()=>apart(one.of,other.of),unit:()=>apart(unit(one.unit),unit(other.unit)),scope:()=>apart(a.scope,b.scope),period:()=>day('from')||day('to'),
     howCounted:()=>apart(one.howCounted,other.howCounted),revised:()=>false};
   return [...new Set(differsIn)].filter(name=>differs[name]());
