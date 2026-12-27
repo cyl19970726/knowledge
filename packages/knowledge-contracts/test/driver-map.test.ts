@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ClaimSchema, DriverMapSchema, MAP_MAX_NODES, PageSchema, PlacementSchema, buildDriverMap, driveIsBacked, momentsOfChange, placeKey, type Claim, type DriverMapInput, type Endpoint, type Placement, type Question } from '../src/v2/index.js';
+import { ClaimSchema, DriverMapSchema, MAP_MAX_NODES, ONE_SPOT, PageSchema, PlacementSchema, buildDriverMap, driveIsBacked, momentsOfChange, placeKey, type Claim, type DriverMapInput, type Endpoint, type Placement, type Question } from '../src/v2/index.js';
 import { DEMO_SCOPE, createDemo } from '../src/v2/demo.js';
 
 const demo = createDemo();
@@ -225,6 +225,15 @@ test('two spots in one province are two, unless they have one name of their own,
   const gap = { ...demo.questions[1]!, about: [named('海风码头')] }, map = build([a, b], { placements: [spot(a, '海风码头'), spot(b)], questions: [gap] }); assert.deepEqual(map.nodes.find(node => node.id === map.nodes.find(({ kind }) => kind === 'unknown')!.near)!.spot, { called: '海风码头' });
 });
 
+test('one spot is told by the words for it, also in a row from before there was a cell for that, and a stretch of land is none', () => {
+  for (const where of ['临海省一处', '临海省的一座码头', '临海省一个园区', '临海省一家厂', '白沙市唯一一家船厂']) assert.ok(ONE_SPOT.test(where), where);
+  for (const where of ['临海省一片', '临海省的一片', '第一家园集团', '万一家具厂', '十一个省', '一个省', '每一处', '统一处理区', '临海省']) assert.ok(!ONE_SPOT.test(where), where);
+  const [a, b, c] = ['a', 'b', 'c'].map(name => drive(named(name), named(`${name} yard`))) as [Claim, Claim, Claim], places = (map: ReturnType<typeof build>) => map.nodes.filter(node => node.kind === 'place').map(node => [node.name, node.spot]);
+  assert.deepEqual(places(build([a, b, c], { placements: [a, b, c].map(claim => place(claim, '临海省一处')) })), Array.from({ length: 3 }, () => ['临海省一处', { called: null }]), 'each on a spot of its own');
+  assert.deepEqual(places(build([a, b, c], { placements: [a, b, c].map(claim => place(claim, '临海省的一片')) })), [['临海省的一片', null]]);
+  assert.deepEqual(shown(build([a], { placements: [place(a, null), place(a, '全部', { at: '2026-12-02T00:00:00Z' })] })), [['a', 'thing', 1]]);
+});
+
 test('places are one only where every name is the very same, and several named together whichever way they are joined', () => {
   const same = (...names: string[]) => new Set(names.map(placeKey)).size === 1;
   for (const names of [['青石省、白沙省和东湾省', '东湾省，青石省,白沙省', '白沙省与青石省以及东湾省', '青石省；东湾省；白沙省'], [' ＡＢ 省', 'ab 省'], ['青石省、青石省', '青石省']]) assert.ok(same(...names), names.join(' | '));
@@ -233,11 +242,16 @@ test('places are one only where every name is the very same, and several named t
   assert.deepEqual(shown(map).filter(([, kind]) => kind === 'place').map(([name]) => name).sort(), ['青石、白沙', '青石省、白沙省'], 'called as whoever wrote of it first called it');
 });
 
-test('what leads to the topic by its names goes on doing so when it is placed, and only what points at the topic itself moves', () => {
+test('what leads to the topic by its names goes on doing so when it is placed, unless that would push it off the map', () => {
   const a = drive(named('a'), named('m')), m = drive(named('m'), named('topic')), n = drive(named('n'), named('a')), rows = [place(a, '青石省'), place(m, '白沙省'), place(n, '赤岭省')];
   const map = build([a, m, n], { placements: rows }), name = names(map);
-  assert.deepEqual([shown(map), map.edges.map(edge => [name.get(edge.from), name.get(edge.to), edge.what]).sort()], [[['白沙省', 'place', 1], ['m', 'thing', 2], ['a', 'thing', 3]], [['a', 'm', null], ['m', '白沙省', '停工']]], 'n is one step too far, as it would be by name');
-  assert.equal(map.hidden, 1);
+  assert.deepEqual(shown(build([a, m, n])), [['m', 'thing', 1], ['a', 'thing', 2], ['n', 'thing', 3]]);
+  assert.deepEqual([shown(map).sort(), map.edges.map(edge => [name.get(edge.from), name.get(edge.to), edge.what]).sort(), map.hidden], [[['a', 'thing', 3], ['m', 'thing', 2], ['n', 'thing', 2], ['白沙省', 'place', 1], ['赤岭省', 'place', 1]], [['a', 'm', null], ['m', '白沙省', '停工'], ['n', '赤岭省', '停工']], 0], 'the place of m takes a layer, so n goes to its own');
+  assert.deepEqual([shown(build([a, m, n], { placements: rows.slice(0, 2) })).map(([it]) => it), build([a, m, n], { placements: rows.slice(0, 2) }).hidden], [['白沙省', 'm', 'a'], 1], 'without one it stays where it is, a step too far');
+  // One that was too far by its names already goes to its place as well, and a line whose two ends are both on the map stays, however far out they are.
+  const far = drive(named('f'), named('n')); assert.ok(shown(build([a, m, n, far], { placements: [place(far, '青石省')] })).some(([it]) => it === 'f'));
+  const along = drive(named('a'), named('z'), {}, 'moves_together'), both = build([a, m, along], { placements: [rows[1]!, place(along, '青石省')] }); assert.deepEqual([shown(both).map(([it]) => it), both.hidden], [['白沙省', '青石省', 'a', 'm'], 0]);
+  const beside = drive(named('q'), named('topic')), across = drive(named('q'), named('a')), kept = build([a, m, beside, across], { placements: [rows[1]!, place(across, '青石省')] }), called = names(kept); assert.ok(kept.edges.some(edge => called.get(edge.from) === 'q' && called.get(edge.to) === 'a'));
   // Once somebody finds what the middle thing does to the topic, the arrow into it leaves its place, and that is new.
   const then = { claims: [a], questions: [], placements: rows }, now = build([a, m], { placements: rows, previous: then }); assert.deepEqual([shown(build([a], { placements: rows })).map(([it]) => it), now.edges.filter(edge => edge.changed).length], [['青石省', 'a'], 2]);
   assert.equal(build([a, m], { placements: rows, previous: { ...then, claims: [a, m] } }).edges.filter(edge => edge.changed).length, 0);

@@ -1,4 +1,4 @@
-import { DriverMapSchema, MAP_MAX_LOOPS, MAP_MAX_MOMENTS, MAP_MAX_NODES, ONE_SPOT, PLACE_WHOLE, type Claim, type DriverMap, type Endpoint, type MapEdge, type MapNode, type Placement, type Question, type Rules } from './schema.js';
+import { DriverMapSchema, MAP_MAX_LAYER, MAP_MAX_LOOPS, MAP_MAX_MOMENTS, MAP_MAX_NODES, ONE_SPOT, PLACE_WHOLE, type Claim, type DriverMap, type Endpoint, type MapEdge, type MapNode, type Placement, type Question, type Rules } from './schema.js';
 
 export interface DriverMapInput {
   /** The topic. Every endpoint that names its page, or something it is `about`, is the topic node. */
@@ -70,6 +70,8 @@ export function sameWordsFinder(claims: readonly Claim[]): (claim: Claim) => str
     return [...passed];
   };
 }
+/** A row that was written before there was a cell for it says in its own words that it is about one spot. */
+const asRead = (row: Placement): Placement => row.lands && row.where !== PLACE_WHOLE && !row.spot && ONE_SPOT.test(row.where!) ? { ...row, spot: true } : row;
 /**
  * The row that counts for a claim in this topic, or null where nobody has placed it yet. A person's word goes before a model's, whichever came first, and then the later row before the earlier.
  * A version with the words of the one before it lies where that one lay.
@@ -77,7 +79,7 @@ export function sameWordsFinder(claims: readonly Claim[]): (claim: Claim) => str
 export function placementFinder(questionId: string, placements: readonly Placement[], claims: readonly Claim[]): (claim: Claim) => Placement | null {
   const sameWords = sameWordsFinder(claims), rows = new Map<string, Placement>();
   const later = (one: Placement, other: Placement) => (Number(one.by.kind === 'human') - Number(other.by.kind === 'human') || Date.parse(one.at) - Date.parse(other.at)) >= 0 ? one : other;
-  for (const row of placements) if (row.questionId === questionId) { const key = `${row.claim.id}/${row.claim.version}`, seen = rows.get(key); rows.set(key, seen ? later(row, seen) : row); }
+  for (const row of placements.map(asRead)) if (row.questionId === questionId) { const key = `${row.claim.id}/${row.claim.version}`, seen = rows.get(key); rows.set(key, seen ? later(row, seen) : row); }
   return claim => sameWords(claim).flatMap(key => rows.get(key) ?? []).reduce<Placement | null>((found, row) => found ? later(found, row) : row, null);
 }
 /** Whether a row may move an arrow on the map. What a model placed has to have passed its reviewer, and what somebody was unsure of stays off. */
@@ -85,7 +87,8 @@ export const placementHolds = ({ lands, sure, wrong, by, reviewedBy }: Placement
 
 /**
  * Every line with its two ends, the topic under its own id, and how far each thing is from the topic. An arrow that was placed points at its place and no longer at what its source calls it; the place is a part of the topic, one step
- * from it. But whatever leads to the topic by its names goes on doing so: only an arrow whose right end is the topic itself, or hangs nowhere, moves to its place. What the topic itself drives is never placed: it does not happen to the topic.
+ * from it. But whatever leads to the topic by its names goes on doing so: an arrow whose right end is the topic itself, or hangs nowhere, moves to its place, and then so does each that this has pushed off the map. What the topic itself drives is never placed: it does
+ * not happen to the topic.
  */
 function trace(topic: Question, topicId: string, claims: readonly Drive[], idOf: (endpoint: Endpoint) => string, placed: (claim: Claim) => Placement | null) {
   const aliases = new Set(topic.about.map(idOf));
@@ -111,11 +114,13 @@ function trace(topic: Question, topicId: string, claims: readonly Drive[], idOf:
     }
     return { towards, distance };
   };
-  const byName = walk(named).distance;
-  const links = named.map((link): Link => {
-    const found = link.from === topicId || link.to !== topicId && byName.has(link.to) ? null : placed(link.claim);
+  const settle = (links: readonly Link[], stays: (link: Link) => boolean) => links.map((link): Link => {
+    const found = link.row || link.from === topicId || stays(link) ? null : placed(link.claim);
     return found && placementHolds(found) ? { ...link, to: placeId(found, link.claim), row: found } : link;
-  }).filter(({ from, to }) => from !== to);
+  });
+  const byName = walk(named).distance, moved = settle(named, ({ to }) => to !== topicId && byName.has(to));
+  // A place takes up a layer, so whatever hangs behind one by its names is a step further off than it was.
+  const now = walk(moved).distance, links = settle(moved, ({ from, to }) => now.get(from)! <= MAP_MAX_LAYER && now.get(to)! <= MAP_MAX_LAYER).filter(({ from, to }) => from !== to);
   return { nodeId, links, ...walk(links) };
 }
 
@@ -168,7 +173,7 @@ export function buildDriverMap(input: DriverMapInput): DriverMap {
     const near = question.about.map(nodeId).map(id => distance.has(id) ? id : landed.get(id)).find(id => id !== undefined);
     if (question.id === input.question.id || near === undefined) continue;
     const at = distance.get(near)!;
-    candidates.push({ id: `question:${question.id}`, layer: at < 3 ? at + 1 : at, impact: question.impact, anchors: [near], question });
+    candidates.push({ id: `question:${question.id}`, layer: at < MAP_MAX_LAYER ? at + 1 : at, impact: question.impact, anchors: [near], question });
   }
   const score = (item: Candidate) => item.impact * (4 - item.layer);
   candidates.sort((a, b) => score(b) - score(a) || a.layer - b.layer || order(a.id, b.id));
@@ -178,7 +183,7 @@ export function buildDriverMap(input: DriverMapInput): DriverMap {
   /** A place that nothing kept points at would stand there bare. */
   const bare = (id: string) => causes.has(id) && ![...causes.get(id)!].some(cause => kept.has(cause));
   while (kept.size < MAP_MAX_NODES) {
-    const best = candidates.find(item => item.layer <= 3 && !kept.has(item.id) && item.anchors.some(id => kept.has(id)) && !(kept.size === MAP_MAX_NODES - 1 && bare(item.id)));
+    const best = candidates.find(item => item.layer <= MAP_MAX_LAYER && !kept.has(item.id) && item.anchors.some(id => kept.has(id)) && !(kept.size === MAP_MAX_NODES - 1 && bare(item.id)));
     if (!best) break;
     const cause = bare(best.id) && candidates.find(item => !kept.has(item.id) && causes.get(best.id)!.has(item.id));
     kept.set(best.id, best); if (cause) kept.set(cause.id, cause);

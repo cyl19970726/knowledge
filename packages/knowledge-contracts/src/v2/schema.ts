@@ -372,8 +372,8 @@ export const DEFAULT_RULES: Rules = Object.freeze(RulesSchema.parse({
 
 /** What `where` holds when an arrow speaks of all of the thing the topic asks about. */
 export const PLACE_WHOLE = '全部';
-/** Words for one spot in a place: 临海省一处, 一座码头. */
-export const ONE_SPOT = /一[处座个家片]/u;
+/** Words for one spot in a place: 临海省一处, 一座码头. A stretch of a province is no spot but a part of it: 临海省的一片. Nor is every 一家 one: 第一家园 is a name, 十一个省 are eleven, and 一个省 is a whole one. */
+export const ONE_SPOT = /(?<![第万十百千每统])一(?:[处座家]|个(?![国省州市县]))/u;
 export const PLACEMENT_MAX = Object.freeze({ where: 40, called: 40, what: 60, cause: 40 });
 /**
  * Where one arrow lands in one topic. A claim keeps the names of its source, each longer than the next, so arrows about the same thing never meet by name. This says it once more, short,
@@ -430,6 +430,8 @@ export const MapEdgeSchema = z.strictObject({
   changed: z.boolean(),
 });
 export type MapEdge = z.infer<typeof MapEdgeSchema>;
+/** How many steps from the topic a thing may be and still be on the map. */
+export const MAP_MAX_LAYER = 3;
 export const MAP_MAX_NODES = 14;
 export const MAP_MAX_LOOPS = 3;
 export const MAP_MAX_MOMENTS = 1000;
