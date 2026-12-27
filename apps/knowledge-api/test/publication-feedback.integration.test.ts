@@ -20,7 +20,7 @@ dbTest('publication feedback without a use: accepted for agent-reviewed explorat
   await admin.query(`CREATE SCHEMA "${schema}"`);const pool=new pg.Pool({connectionString:url!,max:10,options:`-c search_path=${schema}`});let server:Server|undefined;
   try{
     const seed=await seedKnowledgeSyntheticFixture(pool,`synthetic-${randomUUID()}`),purpose='exploration_reading',scope={projectId:seed.projectId,spaceId:seed.spaceId};
-    const compiler:WikiCompiler={id:'synthetic-compiler',model:'synthetic-no-model',methodVersion:'pub-feedback-v1',execution:'local_deterministic',async compile(input){
+    const compiler:WikiCompiler={id:'synthetic-compiler',model:'claude-haiku-5-5',methodVersion:'pub-feedback-v1',execution:'local_deterministic',async compile(input){
       return {proposal:{outcome:'proposed',drafts:[{targetEvidenceId:null,profile:input.profiles.find(item=>item.id==='synthesis')??input.profiles[0],identityKey:`claim:${randomUUID()}`,
         title:input.question,summary:'合成摘要，仅用于发布反馈接线测试。',conditions:['claim_status:attributed'],counterexamples:[],unknowns:[],nextQuestions:[],
         supportEvidenceIds:input.evidence.filter(item=>item.kind==='source_content').map(item=>item.id),rationale:'synthetic'}],reason:'synthetic',gaps:[]},cost:zero,modelReturned:null,requestId:null};}};

@@ -6,7 +6,7 @@ import {readTestDatabase} from '../../../scripts/runtime/test-database.mjs';
 import {seedKnowledgeSyntheticFixture} from '../../../scripts/runtime/knowledge-synthetic-fixture.ts';
 import {assertKnowledgeWriterAuthority} from '../../../packages/knowledge/src/writer-authority.ts';
 import {SourceUpsertSchema,type SourceUpsert} from '../../../packages/knowledge-contracts/src/index.ts';
-import {programFeatures,type CapabilityContext,type FeatureProposal} from '../../../packages/knowledge-application/src/index.ts';
+import {UNDECLARED,firstFeatures,type CapabilityContext,type FeatureProposal} from '../../../packages/knowledge-application/src/index.ts';
 import {createPgSourceRegistry} from '../../../packages/adapters/knowledge-service/src/sources.ts';
 import {createPgSourcePassages} from '../../../packages/adapters/knowledge-service/src/passages.ts';
 import {createPgSourceFeatures} from '../../../packages/adapters/knowledge-service/src/source-features.ts';
@@ -45,7 +45,8 @@ const proposal=(over:Partial<FeatureProposal>={}):FeatureProposal=>({model:'mode
 dbTest('a stored source reads as record, title, features and passages',{timeout:60_000},async()=>fixture(async({context,registry,features,write})=>{
   const {ref}=await registry.upsert(context,input(),randomUUID()),source=(await features.readSource(context,ref))!;
   assert.deepEqual(source.record,await registry.readRecord(context.scope,ref,context));
-  assert.equal(source.title,'合成图书船公告');assert.deepEqual(source.features,programFeatures(input(),TEXT));
+  assert.equal(source.title,'合成图书船公告');assert.deepEqual(source.features,firstFeatures(input(),TEXT,UNDECLARED));
+  assert.deepEqual([source.features.by.publisher,source.features.by.language],[UNDECLARED,'program'],'this sender never said what it is');
   assert.equal(source.features.publishedAt,'2026-04-30','the day as its source wrote it');
   assert.deepEqual(source.passages.map(item=>[item.id,item.heardFrom]),[['p1',null],['p2',null]],'a passage nobody looked at is not its own words');
   assert.deepEqual((await features.readSource(context,ref,['p2']))!.passages,[source.passages[1]]);
@@ -63,21 +64,26 @@ dbTest('correcting a wrong guess moves no epoch and unsettles no page',{timeout:
   const before=await standing(pool);assert.ok(before.heads!.length>0&&before.deps!.length>0);
   const key=randomUUID(),guess=proposal({features:{kind:'report',publisher:'合成别家'},heardFrom:[{passage:'p1',heardFrom:{name:'合成船务'}},{passage:'p2',heardFrom:{name:'合成船员'}}]});
   const first=await features.propose(context,ref,guess,key);
-  assert.deepEqual(first.kept,['publisher']);assert.deepEqual(await features.propose(context,ref,guess,key),first,'the same key answers the same');
+  assert.deepEqual(first.kept,[]);assert.deepEqual(await features.propose(context,ref,guess,key),first,'the same key answers the same');
   await assert.rejects(features.propose(context,ref,proposal(),key),hasCode('IDEMPOTENCY_CONFLICT'));
   await features.propose(context,ref,proposal({model:'model-b',features:{kind:'original_document'},heardFrom:[{passage:'p2',heardFrom:null}]}),randomUUID());
   await features.propose(context,leanedOn,proposal({features:{kind:'commentary'},heardFrom:[{passage:'p1',heardFrom:{sourceRef:ref}}]}),randomUUID());
   const source=(await features.readSource(context,ref))!;
-  assert.equal(source.features.kind,'original_document');assert.deepEqual(source.features.by.kind,{model:'model-b'});assert.equal(source.features.publisher,'合成船务');
+  assert.equal(source.features.kind,'original_document');assert.deepEqual(source.features.by.kind,{model:'model-b'});assert.equal(source.features.publisher,'合成别家','the word of a sender without a name can be corrected');
   assert.deepEqual(source.passages.map(item=>item.heardFrom),[{name:'合成船务'},null],'one changed, the other left alone');
   assert.deepEqual((await features.readSource(context,leanedOn))!.passages[0]!.heardFrom,{sourceRef:ref});
   assert.deepEqual(await standing(pool),before,'epoch, pages, invalidities, events and sources are untouched');
-  assert.deepEqual((await pool.query('SELECT proposed_by FROM ccl_knowledge_source_features WHERE object_id=$1',[ref.objectId])).rows,[{proposed_by:{kind:context.principal.id}}]);
+  assert.deepEqual((await pool.query('SELECT proposed_by FROM ccl_knowledge_source_features WHERE object_id=$1',[ref.objectId])).rows,[{proposed_by:{publisher:context.principal.id,publishedAt:context.principal.id,kind:context.principal.id}}]);
 }));
 
 dbTest('a person has the last word',{timeout:60_000},async()=>fixture(async({context,registry,features})=>{
   const {ref}=await registry.upsert(context,input(),randomUUID());
-  const person:CapabilityContext={...context,principal:{...context.principal,actor:{kind:'human',model:null}}};
+  const as=(actor:NonNullable<CapabilityContext['principal']['actor']>):CapabilityContext=>({...context,principal:{...context.principal,actor}}),person=as({kind:'human',model:null});
+  // The same holds for what came along with the source.
+  const sent=async(who:CapabilityContext)=>{const stored=(await registry.upsert(who,input(),randomUUID())).ref;
+    const {kept}=await features.propose(context,stored,proposal({features:{publisher:'合成别家'}}),randomUUID()),held=(await features.readSource(context,stored))!.features;return [kept,held.publisher,held.by.publisher,held.by.publishedAt];};
+  assert.deepEqual(await sent(person),[['publisher'],'合成船务',undefined,undefined]);
+  assert.deepEqual(await sent(as({kind:'agent',model:'model-c'})),[[],'合成别家',{model:'model-a'},{model:'model-c'}]);
   const settle=proposal({model:null,features:{publisher:'合成船务局',kind:'data'},heardFrom:[{passage:'p1',heardFrom:null}]});
   await assert.rejects(features.propose(context,ref,settle,randomUUID()),hasCode('FEATURE_MODEL_REQUIRED'));
   assert.deepEqual((await features.propose(person,ref,settle,randomUUID())).kept,[]);

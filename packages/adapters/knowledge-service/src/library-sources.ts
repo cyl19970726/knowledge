@@ -1,7 +1,7 @@
 import type {Pool,PoolClient} from 'pg';
 import type {KnowledgeRef,SourceUpsert} from '@commerce/knowledge-contracts';
 import type {Question} from '@commerce/knowledge-contracts/v2';
-import {fillKnown,leaseHolds,programFeatures,sameSource,type CapabilityContext,type LibrarySourcePort,type SourcePutBack} from '@commerce/knowledge-application';
+import {UNDECLARED,fillKnown,firstFeatures,leaseHolds,reportedFeatures,sameSource,type CapabilityContext,type LibrarySourcePort,type SourcePutBack} from '@commerce/knowledge-application';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import type {KnowledgeWriterGrant} from '@commerce/knowledge-core/writer-authority';
 import {readableSource} from './passages.ts';
@@ -33,8 +33,9 @@ export function createPgLibrarySources(pool:Pool,options:{writerGrant:KnowledgeW
     await assertQuestion(client,context,input,options.now?.()??new Date());
     const ref=await storedVersion(client,context,input.source)??(await upsertSourceInTransaction(client,context,input.source,id,options)).ref;
     const {payload,text}=await readableSource(client,context,ref);
-    const {features,kept}=fillKnown(await storedFeatures(client,ref)??{features:programFeatures(payload,text),proposedBy:{}},input.features,context.principal);
-    const filled=Object.keys(input.features).filter(name=>!kept.includes(name));
+    const known={...reportedFeatures(input.source),...input.features};
+    const {features,kept}=fillKnown(await storedFeatures(client,ref)??{features:firstFeatures(payload,text,UNDECLARED),proposedBy:{}},known,context.principal);
+    const filled=Object.keys(known).filter(name=>!kept.includes(name));
     await storeSourceFeatures(client,ref,features,Object.fromEntries(filled.map(name=>[name,context.principal.id])),input.title);
     return ref;
   },async(ref,client)=>{await readableSource(client,context,ref);}),
