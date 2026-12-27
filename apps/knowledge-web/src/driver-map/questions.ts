@@ -5,9 +5,9 @@ import type { HomeData } from './types.ts';
 export const LANES: Question['lane'][] = ['fix', 'person', 'self'];
 /** Every question split from the topic, however deep. The space may hold other topics too. */
 export function splitFrom(data: HomeData): Question[] {
-  const under = new Set([data.now.question.id]);
+  const under = new Set([data.topic.id]);
   for (let size = 0; size !== under.size;) { size = under.size; for (const question of data.questions) if (question.parent && under.has(question.parent)) under.add(question.id); }
-  return data.questions.filter(question => question.id !== data.now.question.id && under.has(question.id));
+  return data.questions.filter(question => question.id !== data.topic.id && under.has(question.id));
 }
 const RANK: Record<Question['state'], number> = { taken: 0, digesting: 1, waiting: 2, answered: 3, parked: 4 };
 /**

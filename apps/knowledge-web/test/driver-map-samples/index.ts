@@ -5,7 +5,7 @@ import { rooftopGardens } from './rooftop-gardens.ts';
 import { townBookshop } from './town-bookshop.ts';
 
 export const syntheticHomes: Record<string, Sample> = {
-  'rooftop-gardens': buildHome(rooftopGardens),
-  'town-bookshop': buildHome(townBookshop),
-  'city-cycling': buildHome(cityCycling),
+  'rooftop-gardens': await buildHome(rooftopGardens),
+  'town-bookshop': await buildHome(townBookshop),
+  'city-cycling': await buildHome(cityCycling),
 };
