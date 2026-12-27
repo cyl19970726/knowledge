@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {DEFAULT_RULES,type Claim,type DriverMap,type Question} from '@commerce/knowledge-contracts/v2';
+import {DEFAULT_RULES,type Claim,type DriverMap,type Placement,type Question} from '@commerce/knowledge-contracts/v2';
 import {createDemo} from '@commerce/knowledge-contracts/v2/demo';
 import type {KnowledgeError} from '@commerce/knowledge-core/types';
 import {createMapReader,mapFrom,type MapHistory,type Stood} from '../src/driver-map.ts';
@@ -16,18 +16,20 @@ const topic:Question={...demo.question,pageRef:null,about:[{name:'合成的题',
 /** `from` pushes the topic, or whatever `to` names. */
 const arrow=(index:number,from:string,change:Partial<Claim>={},to='合成的题'):Claim=>({...template,id:uuid(3,index),version:uuid(4,index),replaces:null,state:'standing',drives:{from:{name:from,pageRef:null},to:{name:to,pageRef:null},direction:'pushes',weight:2,statedIn:null},...change});
 const stood=<T>(hours:number,value:T):Stood<T>=>({at:at(hours),value});
-const read=(history:Partial<MapHistory>,asOf:number|null=null,now=100)=>mapFrom({rounds:[],claims:[],questions:[stood(0,topic)],...history},{questionId:topicId,asOf:asOf===null?null:at(asOf),now:at(now),staleBasis:'hide'});
+const read=(history:Partial<MapHistory>,asOf:number|null=null,now=100)=>mapFrom({rounds:[],claims:[],places:[],elsewhere:new Set(),questions:[stood(0,topic)],...history},{questionId:topicId,asOf:asOf===null?null:at(asOf),now:at(now),staleBasis:'hide'});
+/** Says that the arrow lands on `where`. */
+const placed=(hours:number,{id,version}:Claim,where:string,change:Partial<Placement>={}):Stood<Placement>=>stood(hours,{claim:{id,version},questionId:topicId,lands:true,where,spot:false,called:null,what:'合成的事',cause:'合成的缘故',sure:true,by:{principalId:'writer',kind:'agent',model:'small'},reviewedBy:{principalId:'reviewer',kind:'agent',model:'large'},wrong:null,at:at(hours),...change});
 const things=(map:ReturnType<typeof read>)=>map!.nodes.slice(1).map(node=>node.name).sort(),stops=(map:ReturnType<typeof read>)=>map!.goBackTo.map(stop=>[(Date.parse(stop.asOf)-T0)/HOUR,stop.round]);
 
 test('read row by row, the ledgers of the demo give the very maps the demo shows after each of its rounds',()=>{
-  const claims:Stood<Claim>[]=[],questions:Stood<Question>[]=[];
+  const claims:Stood<Claim>[]=[],questions:Stood<Question>[]=[],places=demo.moments.at(-1)!.placements.map(value=>({at:value.at,value}));
   demo.moments.forEach((moment,index)=>{
     const before=demo.moments[index-1],moved=<T extends {id:string}>(now:readonly T[],then:readonly T[]|undefined)=>now.filter(item=>!then?.some(old=>JSON.stringify(old)===JSON.stringify(item))).map(value=>({at:moment.asOf,value}));
     // A moment lists what is in force. Whatever has left it was replaced.
     for(const claim of before?.claims??[])if(!moment.claims.some(item=>item.version===claim.version))claims.push({at:moment.asOf,value:{...claim,state:'replaced'}});
     claims.push(...moved(moment.claims,before?.claims));questions.push(...moved(moment.questions,before?.questions));
   });
-  const history={rounds:demo.rounds,claims,questions},options={questionId:topicId,now:demo.now,staleBasis:demo.rules.staleBasis};
+  const history={rounds:demo.rounds,claims,places,elsewhere:new Set<string>(),questions},options={questionId:topicId,now:demo.now,staleBasis:demo.rules.staleBasis};
   const utc=(map:DriverMap)=>({...map,goBackTo:map.goBackTo.map(stop=>({...stop,asOf:new Date(stop.asOf).toISOString()}))});
   for(const {asOf,map} of [{asOf:null,map:demo.map},...demo.moments])assert.deepEqual(utc(mapFrom(history,{...options,asOf})!),utc(map),`as of ${asOf}`);
 });
@@ -65,20 +67,37 @@ test('one moment belongs to the round that ended in it, also when the next one o
 });
 
 test('whatever happens when, every moment that is offered leads back to the map and the round it was offered with',t=>{
-  const seen={offered:0,between:0,first:0,shared:0};
+  const seen={offered:0,between:0,first:0,shared:0,placed:0};
   for(let seed=1;seed<=1_500;seed++){
-    const {next}=seededRandom(seed),rounds:MapHistory['rounds'][number][]=[],claims:Stood<Claim>[]=[];let hour=next(3);
+    const {next}=seededRandom(seed),rounds:MapHistory['rounds'][number][]=[],claims:Stood<Claim>[]=[],places:Stood<Placement>[]=[];let hour=next(3);
     for(let round=1;round<=1+next(4);round++){const from=hour+next(3),to=from+1+next(2);rounds.push(ended(round,from,to));hour=to;}
     if(!next(3))rounds.push(ended(rounds.length+1,hour+next(3),null));
-    for(let index=0;index<1+next(6);index++)claims.push(stood(next(hour+4),arrow(next(3),`合成${'甲乙丙'[next(3)]}`,next(3)?{}:{state:'needs_review'})));
-    const until=next(2)?null:next(hour+5),shown=read({rounds,claims},until),offered=stops(shown);
+    for(let index=0;index<1+next(6);index++)claims.push(stood(next(hour+4),arrow(next(3),`合成${'甲乙丙'[next(3)]}`,next(3)?{}:{state:'needs_review'},next(4)?'合成的题':'合成的别处')));
+    for(let index=0,moment=0;index<next(5);index++)places.push(placed(moment+=next(4),arrow(next(3),''),['合成东','合成西','全部'][next(3)]!,next(3)?{}:{wrong:'不对'}));
+    const until=next(2)?null:next(hour+5),shown=read({rounds,claims,places},until),offered=stops(shown);
     for(const [index,[moment,round]] of offered.entries()){
-      const back=read({rounds,claims},moment!)!,why=`seed ${seed}: back to hour ${moment}`;seen.offered++;
+      const back=read({rounds,claims,places},moment!)!,why=`seed ${seed}: back to hour ${moment}`;seen.offered++;if(back.nodes.some(node=>node.kind==='place'))seen.placed++;
       assert.equal(back.round,round,why);if(index===offered.length-1)assert.deepEqual([things(back),back.underReview],[things(shown),shown!.underReview],why);
       if(!round)seen.first++;else if(Date.parse(rounds[round!-1]!.endedAt??at(999))<Date.parse(at(moment!)))seen.between++;
       if(rounds.some(item=>item.round===round!+1&&item.startedAt===at(moment!)))seen.shared++;}
   }
   t.diagnostic(JSON.stringify(seen));assert.ok(Object.values(seen).every(count=>count>50),'every kind of moment was among them');
+});
+
+test('two arrows of other names meet at the place they were said to land on, from the moment somebody said so',()=>{
+  const cranes=arrow(1,'合成的吊机坏了',{},'合成的东湾码头装船能力'),welders=arrow(2,'合成的焊工返乡',{},'合成的东湾新泊位开工时间'),steel=arrow(3,'合成的新码头用钢',{},'合成的钢价'),claims=[stood(1.5,cranes),stood(3.5,welders),stood(3.5,steel)];
+  const rounds=[ended(1,1,2),ended(2,3,5)],places=[placed(1.6,cranes,'东湾'),placed(4,welders,'东湾'),placed(4,steel,'东湾',{lands:false,where:null,what:null})],history={rounds,claims,places},now=read(history)!;
+  const shape=(map:ReturnType<typeof read>)=>map!.nodes.slice(1).map(({id,layer,kind,partOf})=>[id,layer,kind,partOf]);
+  assert.deepEqual(shape(now),[['place:东湾',1,'place',`question:${topicId}`],['name:合成的吊机坏了',2,'thing',null],['name:合成的焊工返乡',2,'thing',null]]);assert.deepEqual(now.unplaced,[]);
+  assert.deepEqual([now.edges.map(edge=>[edge.to,edge.what,edge.changed]),now.nodes.filter(node=>node.changed).map(node=>node.name)],[[['place:东湾','合成的事',false],['place:东湾','合成的事',true]],['合成的焊工返乡']]);
+  // What came in for another topic is none of its loose ends, at any moment.
+  const loose=[cranes,welders,steel].map(({id,version})=>`${id}/${version}`),left=(asOf:number|null,...elsewhere:string[])=>read({...history,places:[],elsewhere:new Set(elsewhere)},asOf)!.unplaced.length;assert.deepEqual([left(null),left(null,loose[2]!),left(3.9,loose[0]!),left(null,...loose)],[3,2,2,0]);
+  // Going back leaves out what was said later, and says which arrows hung nowhere then.
+  assert.deepEqual([shape(read(history,3.9)),read(history,3.9)!.unplaced.length,shape(read(history,1.55)),stops(now)],[shape(read({rounds,claims:claims.slice(0,1),places:places.slice(0,1)})),2,[],[[2,1],[5,2]]]);
+  // A person comes before a model, whichever wrote first. A row about another topic is none here.
+  const person={by:{principalId:'person',kind:'human' as const,model:null},reviewedBy:null},where=(...more:Stood<Placement>[])=>read({...history,places:[...places,...more]})!.nodes.filter(node=>node.kind==='place').map(node=>node.name).sort();
+  assert.deepEqual([where(placed(6,cranes,'西湾',person),placed(7,cranes,'北湾')),where(placed(6,cranes,'西湾')),where(placed(6,cranes,'西湾',{wrong:'不对'})),where(placed(6,cranes,'西湾',{questionId:uuid(6,7)}))],[['东湾','西湾'],['东湾','西湾'],['东湾'],['东湾']]);
+  assert.deepEqual(stops(read({...history,places:[...places,placed(6,cranes,'西湾')]})),[[2,1],[5,2],[6,2]],'and it is a moment of its own when it comes after the last round');
 });
 
 test('of several rows about one thing the last one written counts, also when a clock was set back',()=>{
@@ -97,7 +116,7 @@ test('a topic has no map before it was asked, and rounds that ended before that 
 test('the map is for whoever may read both lists, and a question that is not there says so',async()=>{
   const purpose='exploration_reading',scope={projectId:'synthetic',spaceId:'synthetic'},asked:unknown[]=[];
   const context=(...actions:string[])=>({scope,purpose,principal:{id:'a',projectId:'synthetic',spaceIds:['synthetic'],purposes:[purpose]},authorization:{actions,adapterIds:[],rightsPolicyIds:[]}}) as unknown as CapabilityContext;
-  const history:MapHistory={rounds:[],claims:[stood(1,arrow(1,'合成甲',{state:'needs_review'}))],questions:[stood(0,topic)]};
+  const history:MapHistory={rounds:[],places:[],elsewhere:new Set(),claims:[stood(1,arrow(1,'合成甲',{state:'needs_review'}))],questions:[stood(0,topic)]};
   const port={history:async(_:unknown,request:unknown)=>{asked.push(request);return history;}},reader=createMapReader({port,now:()=>new Date(at(9))}),both=context('claims:read','questions:read');
   for(const some of [context('claims:read'),context('questions:read'),context('rounds:read')])await assert.rejects(reader(some,{questionId:topicId}),(error:KnowledgeError)=>error.status===403);
   assert.deepEqual(asked,[]);

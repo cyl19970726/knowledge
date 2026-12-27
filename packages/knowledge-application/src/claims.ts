@@ -323,6 +323,13 @@ export function hiddenClaims(claims:readonly (ClaimRef&{sources:readonly string[
   return hidden;
 }
 
+/** Who hears of each claim, by `id/version`: exactly those from whom `hiddenClaims` keeps nothing of it. In the same order, and with whoever may read each source. */
+export function claimReaders(claims:Parameters<typeof hiddenClaims>[0],readersOf:ReadonlyMap<string,readonly string[]>):Map<string,string[]>{
+  const readers=new Map<string,string[]>();
+  for(const claim of claims){const [first=[],...others]=[...claim.sources.map(id=>readersOf.get(id)??[]),...claim.because.map(ref=>readers.get(keyOf(ref))??[])];readers.set(keyOf(claim),first.filter(id=>others.every(list=>list.includes(id))));}
+  return readers;
+}
+
 /** The rules as they hold in one space: its owner may let a model check what its own kind wrote. Two principals it takes there as well. */
 export const rulesIn=(rules:Rules,sameModelSpaces:readonly string[],{spaceId}:Pick<Scope,'spaceId'>):Rules=>sameModelSpaces.includes(spaceId)?{...rules,reviewerModel:'may_match'}:rules;
 /** One ledger per space: every version of every claim, frozen, with what a program works out about it beside it. */

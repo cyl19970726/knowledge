@@ -302,7 +302,9 @@ export function readText(text:string,publishedAt:string|null=null,guess=true):{n
   const {numbers,rough,days}=readAll(text,publishedAt,guess);
   return {numbers:numbers.map(withoutPlace),rough:rough.map(({said})=>said),days:days.map(({ends:_ends,turned:_turned,months:_months,...day})=>withoutPlace(day))};
 }
-const PART_AFTER=/^份?的?\s*(?:(下旬|下半月|[底末])|[上中]旬|上半月|初|中(?!国)|[春夏秋冬]|第.{1,2}周)/u,PART_BEFORE=/\b(?:(late|end)|early|mid|middle|spring|summer|autumn|fall|winter)(?:\s+(?:in|of))?[\s-]+(?:[a-z]+\.?,?\s*(?:of\s+)?)?(?:\d{4})?$/iu;
+// 年初步 and the 年中期 of 中期业绩 are half of another word, and 年中美 is two countries where no 国 follows. Things fall far more often than it is fall, so that is a season only right before its year, or as the fall of it.
+const PART_AFTER=/^份?的?\s*(?:(下旬|下半月|[底末])|[上中]旬|上半月|初(?![步次级始])|中(?!国|[美英德法韩](?![国院])|日(?!本)|俄(?!罗)|欧(?![洲盟元])|[东央小型标止断]|期(?!起|前(?![景瞻途])|后|以[前后来]|之[前后]|左右|至|到(?!期)|开[始工]|完[工成]|投产|才|就(?!业)|已|将|\P{L}|$))|[春夏秋冬]|第.{1,2}周)/u,
+  PART_BEFORE=/\b(?:(late|end)|early|mid|middle|spring|summer|autumn|winter)(?:\s+(?:in|of))?[\s-]+(?:[a-z]+\.?,?\s*(?:of\s+)?)?(?:\d{4})?$|\b(?:the\s+fall\s+of|(?<!\b(?:will|to|not|do|does|did|may|might|can|could|would|should|must)\s+)fall)\s+\d{4}$/iu;
 /** The months and years of which a text speaks only in part: mid-April, 4 月中旬, 2025 年底. `late`: it may be the last day. */
 export function partsIn(text:string):{year:number|null;month:number|null;late:boolean}[]{
   const {plain,days}=readAll(text,null,false);

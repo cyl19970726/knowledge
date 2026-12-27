@@ -1,5 +1,5 @@
 import type {z} from 'zod';
-import {DEFAULT_RULES,buildDriverMap,momentsOfChange,type Claim,type DriverMap,type Question,type Round,type Rules,type V2_PORTS} from '@commerce/knowledge-contracts/v2';
+import {DEFAULT_RULES,buildDriverMap,momentsOfChange,type Claim,type DriverMap,type Placement,type Question,type Round,type Rules,type V2_PORTS} from '@commerce/knowledge-contracts/v2';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import type {ReadContext} from './index.ts';
 import {authorizeCapability,type CapabilityContext} from './sources.ts';
@@ -12,6 +12,10 @@ export interface MapHistory {
   rounds:readonly Pick<Round,'round'|'startedAt'|'endedAt'>[];
   /** Only the claims that are arrows; nothing else is drawn. */
   claims:readonly Stood<Claim>[];
+  /** Where those arrows land in this topic. */
+  places:readonly Stood<Placement>[];
+  /** By `id/version`, the arrows that came in for a question which is not under this topic. That never changes, so it has no moments. */
+  elsewhere:ReadonlySet<string>;
   /** The topic, and every question that hangs next to something. */
   questions:readonly Stood<Question>[];
 }
@@ -47,17 +51,19 @@ function roundAt(rounds:MapHistory['rounds'],moment:number):number{
  */
 export function mapFrom(history:MapHistory,{questionId,asOf,now,staleBasis}:{questionId:string;asOf:string|null;now:string;staleBasis:Rules['staleBasis']}):DriverMap|null{
   const claims=readAlong(history.claims,({id,version})=>`${id}/${version}`),questions=readAlong(history.questions,({id})=>id);
+  // What a model writes later stands beside what a person wrote. The map knows which of the two counts.
+  const places=readAlong(history.places,({claim:{id,version},questionId:topic,by})=>`${id}/${version}/${topic}/${by.kind==='human'}`),stood=()=>({claims:claims.all(),questions:questions.all(),placements:places.all()});
   const until=asOf===null?Infinity:Date.parse(asOf),{rounds}=history,round=roundAt(rounds,until);
-  const looks:DriverMap[]=[];let before:{claims:Claim[];questions:Question[]}|null=null;
-  const readTo=(moment:number)=>{const moved=[claims.to(moment),questions.to(moment)].filter(at=>at!==null);return moved.length?Math.max(...moved):null;};
+  const looks:DriverMap[]=[];let before:ReturnType<typeof stood>|null=null;
+  const readTo=(moment:number)=>{const moved=[claims.to(moment),questions.to(moment),places.to(moment)].filter(at=>at!==null);return moved.length?Math.max(...moved):null;};
   const look=(at:string,inRound:number,previous:typeof before)=>{
     const question=questions.get(questionId);
-    return question?buildDriverMap({question,claims:claims.all(),questions:questions.all(),previous,asOf:at,round:inRound,goBackTo:[],staleBasis}):null;
+    return question?buildDriverMap({question,...stood(),elsewhere:history.elsewhere,previous,asOf:at,round:inRound,goBackTo:[],staleBasis}):null;
   };
   for(const {round:ended,endedAt} of rounds){
     if(endedAt===null||Date.parse(endedAt)>until)continue;
     const moved=readTo(Date.parse(endedAt)),seen=moved===null?null:look(endedAt,ended,null);if(seen)looks.push(seen);
-    if(ended===round-1)before={claims:claims.all(),questions:questions.all()};
+    if(ended===round-1)before=stood();
   }
   const moved=readTo(until),shown=look(asOf??now,round,before);if(!shown)return null;
   // What came after the last round is dated by its own last change, and belongs to the round of that moment, so that asking twice gives the same moments.

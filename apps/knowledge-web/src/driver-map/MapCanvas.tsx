@@ -1,13 +1,13 @@
 import type { DriverMap, MapEdge } from '@commerce/knowledge-contracts/v2';
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from 'react';
-import { besideId, layoutMap, lineId, type Layout, type Size } from './layout.ts';
+import { besideId, labelOf, layoutMap, lineId, whatOf, type Layout, type Size } from './layout.ts';
 import { sinceThen } from './past.ts';
 import type { Picked } from './picked.ts';
 import { AskGlyph, Head, INK, LineGlyph, Stroke, widthOf } from './stroke.tsx';
 import { placeTags, type Tag } from './tags.ts';
 import type { MapData } from './types.ts';
 import { step, type Spot } from './walk.ts';
-import { claimOf, LAYER, loopEdges, nameIn, nodeSentence, sentenceOf, topicOf, unsaid, wordsIn } from './words.ts';
+import { claimOf, LAYER, loopEdges, nodeSentence, ringWords, sentenceOf, topicOf, unsaid, wordsIn } from './words.ts';
 
 type Props = { data: MapData; map: DriverMap; picked: Picked; onPick: (picked: Picked) => void; /** The room is being resized by hand: keep the layout until it is let go. */ still?: boolean; /** The room below the headings, when there is no browser to measure it. */ initialSize?: Size };
 const SINCE = { wrong: '看错了', moved: '后来变了', review: '在重看', gone: '后来不算了' } as const;
@@ -107,16 +107,16 @@ function Stage({ data, map, layout, picked, onPick, current, shown, setShown, se
         tab={current.kind === 'line' && current.id === lineId(edge)}
         onPick={() => { setSpot({ kind: 'line', id: lineId(edge) }); onPick({ kind: 'line', id: lineId(edge) }); }} onSpot={() => setSpot({ kind: 'line', id: lineId(edge) })} onShow={setShown} />)}
     </svg>
-    {map.nodes.map(node => { const box = layout.boxes.get(node.id)!; return <button key={node.id} type="button" className={`dm-node dm-${node.kind}`} data-spot={`node:${node.id}`}
+    {map.nodes.map(node => { const box = layout.boxes.get(node.id)!, what = whatOf(map, node); return <button key={node.id} type="button" className={`dm-node dm-${node.kind}`} data-what={what !== null || undefined} data-spot={`node:${node.id}`}
       style={{ transform: `translate(${box.x}px, ${box.y}px)`, width: box.w, height: box.h }} tabIndex={current.kind === 'node' && current.id === node.id ? 0 : -1}
       data-on={ends.includes(node.id) || undefined} aria-pressed={picked?.kind === 'node' && picked.id === node.id} aria-label={nodeSentence(map, node)} onFocus={() => setSpot({ kind: 'node', id: node.id })}
       onClick={() => { onPick(node.kind === 'topic' ? null : { kind: 'node', id: node.id }); }}>
-      {node.kind === 'unknown' && <i aria-hidden="true">?</i>}<span>{wordsIn(node.name).map((word, i) => <Fragment key={i}>{i > 0 && <wbr />}{word}</Fragment>)}</span>{node.changed && <b className="dm-new" aria-hidden="true">变</b>}
+      {node.kind === 'unknown' && <i aria-hidden="true">?</i>}<span>{wordsIn(labelOf(node)).map((word, i) => <Fragment key={i}>{i > 0 && <wbr />}{word}</Fragment>)}</span>{what && <small>{what}</small>}{node.changed && <b className="dm-new" aria-hidden="true">变</b>}
     </button>; })}
     {map.nodes.filter(node => node.near !== null).map(node => { const route = routes.get(besideId(node.id))!; return <i key={node.id} className="dm-socket" aria-hidden="true" style={{ left: route.end.x, top: route.end.y }}>?</i>; })}
     {map.edges.filter(edge => edge.changed && spots.has(`new:${lineId(edge)}`)).map(edge => <b key={lineId(edge)} className="dm-new dm-on-line" aria-hidden="true" style={place(`new:${lineId(edge)}`)}>变</b>)}
     {map.loops.map((loop, index) => spots.has(`loop:${index}`) && <button key={index} type="button" className="dm-loop-tag" data-focus={`loop:${index}`} style={place(`loop:${index}`)}
-      aria-pressed={picked?.kind === 'loop' && picked.id === String(index)} aria-label={`自己推自己的圈：${loop.map(id => nameIn(map, id)).join('，推着')}，又推着${nameIn(map, loop[0])}`}
+      aria-pressed={picked?.kind === 'loop' && picked.id === String(index)} aria-label={`自己推自己的圈：${ringWords(map, loop, '又推着')}`}
       onClick={() => onPick({ kind: 'loop', id: String(index) })}>自己推自己{map.loops.length > 1 ? ` ${index + 1}` : ''}</button>)}
     {since.map(item => spots.has(`since:${lineId(item.then!)}`) && <span key={lineId(item.then!)} className={`dm-since dm-since-${item.kind}`} style={place(`since:${lineId(item.then!)}`)} aria-hidden="true">{SINCE[item.kind as keyof typeof SINCE]}</span>)}
     {bubble && <p className="dm-bubble" aria-hidden="true" data-below={bubble.at.y < 90 || undefined} style={{ left: Math.min(Math.max(bubble.at.x, 128), layout.width - 128), top: bubble.at.y }}>{claimOf(data, bubble.edge.claim)?.text ?? unsaid(data)}</p>}

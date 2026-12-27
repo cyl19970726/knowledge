@@ -3,6 +3,7 @@ import type {KnowledgeRef} from '@commerce/knowledge-contracts';
 import type {Actor,Cite,Claim,ClaimRef,Source} from '@commerce/knowledge-contracts/v2';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {groundsOf,type ClaimSubmission,type WrittenClaim} from './claims.ts';
+import type {PlaceLine,PlaceVerdict,PlacesAsked} from './placing.ts';
 import type {AskedFor} from './questions.ts';
 import type {ReadContext} from './index.ts';
 import type {CapabilityContext} from './sources.ts';
@@ -24,7 +25,7 @@ export interface ClaimForReview {id:string;draft:WrittenClaim;supports:string[];
 /** What came back: what can be used of it, what had to be left out, and the model that really answered. */
 export interface Answer<T> {value:T;misfits:readonly Misfit[];model:string}
 interface ToCheck {desk:Desk;claims:readonly ClaimForReview[];show:readonly string[]}
-/** The six things a model is asked for. The first four are the writer's, the last two the reviewer's. Whoever runs a call also counts it. */
+/** The eight things a model is asked for: six for the claims of one part, the first four of them the writer's and the last two the reviewer's, and two for where the arrows of a whole source land. Whoever runs a call also counts it. */
 export interface ClaimModels {
   read(input:{source:DeskSource;passages:readonly {id:string;text:string}[]}):Promise<Answer<Reading>>;
   propose(input:{desk:Desk;main:string;questions:readonly AskedFor[]}):Promise<Answer<Proposal>>;
@@ -34,10 +35,14 @@ export interface ClaimModels {
   review(input:ToCheck):Promise<Answer<Verdict[]>>;
   /** Arrows only, by a larger model that does not hear what the first one said. */
   recheck(input:ToCheck):Promise<Answer<Verdict[]>>;
+  /** Where each arrow lands in the topic. */
+  place(input:PlacesAsked):Promise<Answer<PlaceLine[]>>;
+  /** By another model than the one that placed them: whether each line holds. */
+  checkPlaces(input:PlacesAsked&{lines:readonly PlaceLine[]}):Promise<Answer<PlaceVerdict[]>>;
 }
 export interface NamedSubmission extends ClaimSubmission {id:string;made:ClaimRef}
 /** Everything that did not become a claim, and why; and who checked an arrow the second time. Kept for people to look at and never shown to a model again. */
-export interface DigestNote {kind:'void_finding'|'needs_person'|'dropped'|'said_already'|'same_words'|'refused'|'commands_in_source'|'not_in_source'|'compared'|'rechecked'|'too_many'|'misfit'|'unknown'|'same_family';text:string;detail:unknown}
+export interface DigestNote {kind:'void_finding'|'needs_person'|'dropped'|'said_already'|'same_words'|'refused'|'commands_in_source'|'not_in_source'|'compared'|'rechecked'|'too_many'|'misfit'|'unknown'|'same_family'|'not_placed';text:string;detail:unknown}
 export interface DigestResult {submissions:NamedSubmission[];notes:DigestNote[];
   /** What the writer left open. Where the claim it came up with is one the library has, it may become a question. Out of a part with commands in it none does: nobody checks these words, and whoever takes a question acts on them. */
   unknowns:{text:string;claim:ClaimRef|null}[];
@@ -46,8 +51,10 @@ export interface DigestResult {submissions:NamedSubmission[];notes:DigestNote[];
 
 /** Passages that go to a model at once. A longer source is worked through a part at a time. */
 export const PART_CHARS=40_000;
-/** One part takes at most this many calls: read, write, mend and compare once each, and both reviews twice, before and after the mending. */
-export const CALLS_PER_PART=12;
+/** With the last part of a source its arrows are placed, and that is checked: one call each. */
+export const CALLS_TO_PLACE=2;
+/** One part takes at most this many calls: read, write, mend and compare once each, and both reviews twice, before and after the mending. Any part may be the last. */
+export const CALLS_PER_PART=12+CALLS_TO_PLACE;
 const MAX_CLAIMS=8,MAX_NEARBY=20,FOUND_PER_CLAIM=5,AROUND=2;
 export function partsOf<T extends {text:string}>(passages:readonly T[],limit=PART_CHARS):T[][]{
   const parts:T[][]=[];let size=0;

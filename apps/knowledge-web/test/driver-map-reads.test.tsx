@@ -292,8 +292,8 @@ test('something on the map without a page opens the claims that name it and thei
   const named = now.nodes.find(item => item.kind === 'thing' && item.pageRef)!, { markup } = await settled(over({ 'read-page': closed }).library, { open: [{ kind: 'page', id: named.pageRef!.objectId, said: null }] });
   assert.ok(markup.includes(`<h2>${named.name}</h2>`) && markup.includes('还没有它的页'));
   for (const each of claimsOn(first, first.claims.filter(item => item.state !== 'replaced'), named.id)) assert.ok(markup.includes(each.text), each.text);
-  // Everything drawn on a line of the map is found under both of its ends.
-  for (const edge of now.edges) for (const id of [edge.from, edge.to]) if (id !== topicOf(now).id) assert.ok(claimsOn(first, first.claims, id).some(item => lineId({ claim: item }) === lineId(edge)), id);
+  // Everything drawn on a line of the map is found under both of its ends. No claim names a place: it was said apart where the line lands.
+  for (const edge of now.edges) for (const id of [edge.from, edge.to]) if (now.nodes.find(item => item.id === id)!.kind === 'thing') assert.ok(claimsOn(first, first.claims, id).some(item => lineId({ claim: item }) === lineId(edge)), id);
   assert.deepEqual(readView(writeView({ ...HOME, open: [{ kind: 'thing', id: node.id, said: lineId(line) }] })).open, [{ kind: 'thing', id: node.id, said: lineId(line) }]);
 });
 

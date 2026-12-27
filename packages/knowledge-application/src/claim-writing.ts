@@ -62,11 +62,11 @@ export type Comparison=z.infer<typeof ComparisonSchema>;
 // ---------------------------------------------------------------- what of an answer can be used
 
 /** A cell that a model filled with something it may not hold. Only the item it is in is left out, the rest of the answer counts; of a verdict, what it holds against the claim. */
-export interface Misfit {item:'claim'|'passage'|'renamed'|'verdict'|'kind'|'comparison';id:string|null;cell:string;value:string}
+export interface Misfit {item:'claim'|'passage'|'renamed'|'verdict'|'kind'|'comparison'|'arrow';id:string|null;cell:string;value:string}
 const valueAt=(item:unknown,path:readonly PropertyKey[])=>path.reduce<unknown>((value,name)=>(value as Record<PropertyKey,unknown>|null|undefined)?.[name],item);
-const misfitsOf=(item:Misfit['item'],raw:unknown,error:z.ZodError):Misfit[]=>{const named=raw as {id?:unknown;claimId?:unknown}|null,id=named?.id??named?.claimId;
-  return error.issues.map(({path})=>({item,id:typeof id==='string'?id:null,cell:path.join('.')||'whole',value:(JSON.stringify(valueAt(raw,path))??'nothing').slice(0,200)}));};
-function sift<T>(item:Misfit['item'],list:readonly unknown[],schema:z.ZodType<T>,misfits:Misfit[]):T[]{
+const misfitsOf=(item:Misfit['item'],raw:unknown,error:z.ZodError):Misfit[]=>{const named=raw as {id?:unknown;claimId?:unknown;n?:unknown}|null,id=named?.id??named?.claimId??named?.n;
+  return error.issues.map(({path})=>({item,id:typeof id==='string'?id:typeof id==='number'?String(id):null,cell:path.join('.')||'whole',value:(JSON.stringify(valueAt(raw,path))??'nothing').slice(0,200)}));};
+export function sift<T>(item:Misfit['item'],list:readonly unknown[],schema:z.ZodType<T>,misfits:Misfit[]):T[]{
   return list.flatMap(raw=>{const parsed=schema.safeParse(raw);if(parsed.success)return [parsed.data];misfits.push(...misfitsOf(item,raw,parsed.error));return [];});
 }
 const Items=z.array(z.unknown()),Outer={reading:z.object({kind:z.unknown(),side:z.string().nullable(),mentions:z.array(z.string()),passages:Items,renamed:Items}),
@@ -313,8 +313,8 @@ export function draftClaim(proposed:ProposedClaim,{desk,proposedBy,made}:DraftMa
   if(drives&&kind==='drives'&&(drives.direction==='pushes'||drives.direction==='holds_back')&&!stated?.length)
     say('推着、拦着要写明是哪一段说的，statedIn 空着','有一段明说就填上，没有就写 moves_together');
   // Whoever mends may add no claim to lean on. A forecast that leans on nothing is still what somebody thinks, and the other kinds need nothing to lean on.
-  // Nor may a view take the place of a forecast. It can stand against it, and then somebody sees both.
-  const inPlace=!!old&&(proposed.old!.how==='has_changed'||proposed.old!.how==='was_wrong'),otherwise=kind==='forecast'?`就改成 view${inPlace?'，old 的 how 写 against':''}`:kind==='explanation'?'就不写这一条':'because 就空着';
+  // Nor may a view take the place of a forecast. It can stand against it, and then somebody sees both. Of an older view it takes the place.
+  const inPlace=!!old&&(proposed.old!.how==='has_changed'||proposed.old!.how==='was_wrong'),otherwise=kind==='forecast'?`就改成 view${inPlace&&old.kind==='forecast'?'，old 的 how 写 against':''}`:kind==='explanation'?'就不写这一条':'because 就空着';
   const because=[...new Set(proposed.because)].flatMap(label=>{
     const known=label.startsWith('C')?desk.claim(label):undefined,own=made.get(label),on=known??own?.claim;
     if(!on){say(`because 里的 ${label} 不在`,`只写给过你的判断，或者排在前面、自己也站得住的那几条；一条也没有，${otherwise}`);return [];}

@@ -5,6 +5,7 @@ import {KnowledgeError} from '@commerce/knowledge-core/types';
 import type {ReadContext} from './index.ts';
 import type {OnStored,PutBackJob} from './library-sources.ts';
 import {LANE_ORDER,type AskedFor} from './questions.ts';
+import {createPlacer,type PlacedRow,type PlacesToFill} from './placing.ts';
 import {CALLS_PER_PART,partsOf,type ClaimModels,type DigestNote,type DigestResult,type NamedSubmission,type createSourceDigest} from './source-digest.ts';
 import type {SourceFeaturePort} from './source-features.ts';
 import {authorizeCapability,type CapabilityContext} from './sources.ts';
@@ -81,9 +82,13 @@ export interface RoundPort {
   /**
    * The claims, what did not become one, and that the part is done: all of it or nothing, and only by the attempt that has the part now. An `unfinished` part keeps its claims and is worked through
    * once more in a later round; when it stays that way the source is left for a person.
+   * With the last part the source is through, unless there are arrows to place: then these come back, and the job stays open until `place` or `giveBack`. Its claims are in by then, whatever becomes of that.
    */
-  finish(context:ReadContext,task:DigestTask,done:{last:boolean;submissions:readonly NamedSubmission[];notes:readonly DigestNote[];unfinished:boolean}):Promise<void>;
+  finish(context:ReadContext,task:DigestTask,done:{last:boolean;submissions:readonly NamedSubmission[];notes:readonly DigestNote[];unfinished:boolean}):Promise<PlacesToFill|null>;
+  /** Where the arrows land, and that the source is through. */
+  place(context:ReadContext,task:DigestTask,placed:{rows:readonly PlacedRow[];notes:readonly DigestNote[]}):Promise<void>;
   /**
+   * A source of which only the placing is left is never given up over it: it is through then, and its arrows are asked about with the next one under their topic.
    * `reason` begins with a code, and only that is ever told outside. With `endRound` the round ends as well, and leaves the rest in line. Changes nothing
    * once this attempt no longer has the part, so it can be said late.
    */
@@ -95,6 +100,9 @@ export interface RoundPort {
 const LATER=new Set(['MODEL_LOGIN_REQUIRED','MODEL_RATE_LIMITED','MODEL_UNAVAILABLE','MODEL_CALL_LIMIT_REACHED','MODEL_LANE_BUDGET_EXCEEDED','MODEL_DAILY_BUDGET_EXCEEDED','MODEL_LEDGER_DAMAGED','MODEL_COMMAND_UNCHECKED']);
 /** The writer may not read the source, not show it to a model, or not work for what it was handed in for. No other attempt would change that. */
 const NEVER=new Set(['SOURCE_UNREADABLE','SOURCE_FORBIDDEN','SOURCE_PURPOSE_FORBIDDEN','PURPOSE_FORBIDDEN','MODEL_DISCLOSURE_FORBIDDEN']);
+/** A model did answer, and nothing of it could be used. Whatever else goes wrong, a model that is out of reach or a process that ends, says nothing about what was asked. */
+const OF_NO_USE=new Set(['PROVIDER_OUTPUT_INVALID','PROVIDER_OUTPUT_TRUNCATED','MODEL_ADDED_ADDRESS']);
+export const isOfNoUse=(code:string)=>OF_NO_USE.has(code);
 export function howToGiveBack(error:unknown):GiveBack{
   if(!(error instanceof KnowledgeError))return 'again';
   return LATER.has(error.code)?'later':NEVER.has(error.code)?'never':'again';
@@ -114,7 +122,7 @@ const reasonOf=(error:unknown)=>(error instanceof KnowledgeError?`${error.code}:
 export function createRoundRunner(options:{port:RoundPort;digest:ReturnType<typeof createSourceDigest>;features:Pick<SourceFeaturePort,'readSource'>;
   mayShare:(source:Source)=>boolean;models:LibraryModels;writer:Omit<CapabilityContext,'purpose'|'scope'>;reviewer:Actor;scopes:readonly Scope[];
   now:()=>Date;rules?:Rules;report?:(message:string)=>void;realNow?:()=>number}){
-  const {port,digest,features,mayShare,models,writer,reviewer,scopes,now,rules=DEFAULT_RULES,report=()=>undefined,realNow=Date.now}=options,{limits}=rules;
+  const {port,digest,features,mayShare,models,writer,reviewer,scopes,now,rules=DEFAULT_RULES,report=()=>undefined,realNow=Date.now}=options,{limits}=rules,placeArrows=createPlacer({features,mayShare});
   // A round that has not enough calls for one part could never do anything, and neither could the next.
   if(limits.modelCallsPerRound<CALLS_PER_PART)throw new Error(`A round needs at least ${CALLS_PER_PART} model calls`);
   const stopping=new AbortController(),working=new Map<string,Promise<void>>(),again=new Set<string>(),pauses=new Map<string,{failures:number;until:number}>();
@@ -128,21 +136,25 @@ export function createRoundRunner(options:{port:RoundPort;digest:ReturnType<type
     try{await run();}finally{const next=inLine.shift();if(next)next();else busy--;}
   }
 
-  async function work(scope:Scope,task:DigestTask,halt:AbortSignal):Promise<{last:boolean}&DigestResult>{
-    const context:CapabilityContext={...writer,scope,purpose:task.purpose},operation=`${task.job}/${task.part}/${task.attempt}`;
+  const operationOf=({job,part,attempt}:DigestTask)=>`${job}/${part}/${attempt}`;
+  /** The models for one attempt at one part. Each call has its own number, whichever step it is for. */
+  function modelsFor(scope:Scope,task:DigestTask,halt:AbortSignal):ClaimModels{
+    let calls=0;
+    return models.forRound(`${keyOf(scope)}/${task.round}`,async call=>{
+      halt.throwIfAborted();
+      const {end}=await port.begin(scope,task,call),deadline=realNow()+limits.secondsPerCall*1000;
+      return {call:{operationId:`${operationOf(task)}/${++calls}`,spaceId:scope.spaceId,lane:task.lane,deadline:new Date(deadline).toISOString(),
+        signal:AbortSignal.any([halt,AbortSignal.timeout(Math.max(1,deadline-realNow()))]),maxMoneyUsd:null},end};});
+  }
+  async function work(context:CapabilityContext,task:DigestTask,models:ClaimModels):Promise<{last:boolean}&DigestResult>{
     if(!writer.principal.purposes.includes(task.purpose))throw new KnowledgeError('PURPOSE_FORBIDDEN','The writer may not work for the purpose this was handed in for',403);
     const source=await features.readSource(context,task.sourceRef);
     if(!source)throw new KnowledgeError('SOURCE_UNREADABLE','The writer cannot read this source',404);
     if(!mayShare(source))throw new KnowledgeError('MODEL_DISCLOSURE_FORBIDDEN','The rules for using this source do not let a model see it',403);
     const parts=partsOf(source.passages),part=parts[task.part],last=task.part>=parts.length-1;
+    // Nothing of it is left to read, only to place.
     if(!part)return {last,submissions:[],notes:[],unknowns:[],unfinished:false};
-    let calls=0;
-    const begin:BeginCall=async call=>{
-      halt.throwIfAborted();
-      const {end}=await port.begin(scope,task,call),deadline=realNow()+limits.secondsPerCall*1000;
-      return {call:{operationId:`${operation}/${++calls}`,spaceId:scope.spaceId,lane:task.lane,deadline:new Date(deadline).toISOString(),
-        signal:AbortSignal.any([halt,AbortSignal.timeout(Math.max(1,deadline-realNow()))]),maxMoneyUsd:null},end};};
-    return {last,...await digest({writer:context,reviewer,models:models.forRound(`${keyOf(scope)}/${task.round}`,begin),source,part,first:task.part===0,questions:task.questions,now:now(),operation})};
+    return {last,...await digest({writer:context,reviewer,models,source,part,first:task.part===0,questions:task.questions,now:now(),operation:operationOf(task)})};
   }
   async function run(scope:Scope):Promise<void>{
     if(stopping.signal.aborted)return;
@@ -153,9 +165,11 @@ export function createRoundRunner(options:{port:RoundPort;digest:ReturnType<type
       const halt=AbortSignal.any([stopping.signal,lost]);
       const giveBack=async(task:DigestTask,why:GiveBack,reason:string,options?:{endRound:boolean})=>port.giveBack(context,task,why,reason,options).catch((error:unknown)=>{owed.set(key,task);throw error;});
       for(let task=await port.next(context);task;task=lost.aborted?null:await port.next(context)){
-        try{const {last,submissions,notes,unknowns,unfinished}=await work(scope,task,halt);
+        let doing=`Digesting ${task.job}, part ${task.part},`;
+        try{const at={...writer,scope,purpose:task.purpose},asked=modelsFor(scope,task,halt),{last,submissions,notes,unknowns,unfinished}=await work(at,task,asked);
           lost.throwIfAborted();
-          await port.finish({...context,purpose:task.purpose},task,{last,submissions,unfinished,notes:[...notes,...unknowns.map(({text,claim})=>({kind:'unknown' as const,text,detail:{claim}}))]});
+          const toFill=await port.finish(at,task,{last,submissions,unfinished,notes:[...notes,...unknowns.map(({text,claim})=>({kind:'unknown' as const,text,detail:{claim}}))]});
+          if(toFill){doing=`Placing the arrows of ${task.job}`;const placed=await placeArrows({writer:at,reviewer,models:asked,toFill,unusable:error=>error instanceof KnowledgeError&&isOfNoUse(error.code)});lost.throwIfAborted();await port.place(at,task,placed);}
           pauses.delete(key);
         }catch(error){
           const why=howToGiveBack(error);
@@ -163,7 +177,7 @@ export function createRoundRunner(options:{port:RoundPort;digest:ReturnType<type
           if(why==='again'&&!halt.aborted)await look();
           // Told to stop, or no longer alone: the round stays open, and whoever looks next goes on with it.
           if(halt.aborted){await giveBack(task,'later',lost.aborted?LOST:'SERVICE_STOPPED: The service was stopped');return;}
-          report(`Digesting ${task.job}, part ${task.part}, came to nothing (${why}): ${reasonOf(error)}`);
+          report(`${doing} came to nothing (${why}): ${reasonOf(error)}`);
           await giveBack(task,why,reasonOf(error),{endRound:why==='later'});
           if(why==='later'){
             // Whatever is handed in during a pause is tried at once. That it fails as well is no news, so the pause stays what it was.

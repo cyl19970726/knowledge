@@ -5,6 +5,7 @@ import {DEFAULT_RULES,type Source} from '@commerce/knowledge-contracts/v2';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {ProviderOutputError} from '../src/provider-execution.ts';
 import {RETRY_MINUTES,SPACES_AT_ONCE,createRoundReader,createRoundRunner,howToGiveBack,lanesOpen,limitReached,sumCost,type BeginCall,type DigestTask,type RoundPort} from '../src/rounds.ts';
+import type {PlacedRow,PlacesToFill} from '../src/placing.ts';
 import {CALLS_PER_PART,PART_CHARS} from '../src/source-digest.ts';
 import type {CapabilityContext} from '../src/sources.ts';
 
@@ -16,10 +17,10 @@ const failed=(code:ConstructorParameters<typeof ProviderOutputError>[0])=>new Pr
 test('part of the day stays for people, and of the rest the library\'s own wondering gets half',()=>{
   const day={...limits,modelCallsPerDay:200,personShare:0.5},open=(fix:number,person:number,self:number,amount?:number)=>lanesOpen({fix,person,self},day,amount).join(' ');
   assert.equal(open(0,0,0),'fix person self');
-  assert.deepEqual([open(0,0,38),open(0,0,39)],['fix person self','fix person'],'fifty is its part, and a part of a source takes twelve');
-  assert.deepEqual([open(49,0,39),open(50,0,39)],['fix person','person'],'mending what is wrong still had room');
-  assert.deepEqual([open(88,0,0),open(88,0,1),open(89,0,0)],['fix person self','person','person']);
-  assert.deepEqual([open(0,188,0),open(0,189,0)],['fix person self',''],'people may use all of it, and then nobody gets more');
+  assert.deepEqual([open(0,0,36),open(0,0,37)],['fix person self','fix person'],'fifty is its part, and a part of a source takes fourteen');
+  assert.deepEqual([open(49,0,37),open(50,0,37)],['fix person','person'],'mending what is wrong still had room');
+  assert.deepEqual([open(86,0,0),open(86,0,1),open(87,0,0)],['fix person self','person','person']);
+  assert.deepEqual([open(0,186,0),open(0,187,0)],['fix person self',''],'people may use all of it, and then nobody gets more');
   assert.equal(open(0,199,0,1),'fix person self');
   assert.equal(limitReached({used:60,usedByOthers:60,amount:1,cap:200,lane:'self',personShare:0.5}),null,'a ledger that does not count that lane apart holds it to the shared part only');
   assert.equal(limitReached({used:60,usedByOthers:60,usedBySelf:60,amount:1,cap:200,lane:'fix',personShare:0.5}),null);
@@ -42,10 +43,10 @@ test('what a failure says about the source, if anything',()=>{
 
 const NOTHING={rounds:[],unfinished:{count:0,items:[]}};
 /** A port that hands out the given parts, and a digest that does what it is told. */
-function runner(jobs:{texts?:string[];question?:string}[],digest:(input:{begin:BeginCall;part:string;first:boolean;operation:string})=>Promise<void>=async()=>undefined,over:{closed?:boolean;purposes?:string[];perRound?:number;unfinished?:(part:string)=>boolean}={}){
-  let closing=async():Promise<void>=>undefined;const log:string[]=[],reports:string[]=[],time={at:0},state={begun:[] as string[],ended:[] as unknown[],lost:new AbortController(),look:():void=>undefined};
+function runner(jobs:{texts?:string[];question?:string}[],digest:(input:{begin:BeginCall;part:string;first:boolean;operation:string})=>Promise<void>=async()=>undefined,over:{closed?:boolean;purposes?:string[];perRound?:number;unfinished?:(part:string)=>boolean;toFill?:PlacesToFill;models?:(begin:BeginCall)=>object}={}){
+  let closing=async():Promise<void>=>undefined;const log:string[]=[],reports:string[]=[],time={at:0},state={placed:[] as PlacedRow[],begun:[] as string[],ended:[] as unknown[],lost:new AbortController(),look:():void=>undefined};
   const texts=(index:number)=>jobs[index]?.texts??['合成的一段'],left=jobs.map((_,index)=>({index,part:0,attempt:0}));
-  const source=(index:number)=>({passages:texts(index).map((text,at)=>({id:`p${at+1}`,text}))}) as unknown as Source;
+  const source=(index:number)=>({title:null,features:{publisher:null},passages:texts(index).map((text,at)=>({id:`p${at+1}`,text}))}) as unknown as Source;
   const port:RoundPort={
     async enqueue(_context,stored){left.push({index:Number(stored.sourceRef.objectId),part:0,attempt:0});return {id:stored.sourceRef.objectId,state:'queued'};},
     async open(){log.push('open');return true;},
@@ -54,12 +55,14 @@ function runner(jobs:{texts?:string[];question?:string}[],digest:(input:{begin:B
       return {round:1,job:`j${next.index}`,sourceRef:{...scope,domain:'source',objectId:String(next.index),versionId:'v',contentDigest:null},purpose,lane:'person',part:next.part,attempt:next.attempt,questions:[]} satisfies DigestTask;},
     async begin(_scope,_task,{step,model}){state.begun.push(`${step} ${model}`);return {end:async outcome=>{state.ended.push(outcome);}};},
     async rename(){},async rounds(){return NOTHING;},
-    async finish(_context,task,{last,submissions,notes,unfinished}){log.push(`${unfinished?'unfinished':'finish'} ${task.job}/${task.part}${last?' last':''}${submissions.length?` claims:${submissions.length}`:''}${notes.length?` ${notes.map(note=>`${note.kind}:${note.text}`)}`:''}`);if(last||unfinished)left.shift();else Object.assign(left[0]!,{part:task.part+1,attempt:0});},
+    async finish(_context,task,{last,submissions,notes,unfinished}){log.push(`${unfinished?'unfinished':'finish'} ${task.job}/${task.part}${last?' last':''}${submissions.length?` claims:${submissions.length}`:''}${notes.length?` ${notes.map(note=>`${note.kind}:${note.text}`)}`:''}`);
+      if(last&&!unfinished&&over.toFill)return over.toFill;if(last||unfinished)left.shift();else Object.assign(left[0]!,{part:task.part+1,attempt:0});return null;},
+    async place(_context,task,{rows,notes}){log.push(`place ${task.job}/${task.part}#${task.attempt}${notes.length?` ${notes.map(note=>note.kind)}`:''}`);state.placed.push(...rows);left.shift();},
     async giveBack(_scope,task,why,reason,options){log.push(`${why} ${task.job}/${task.part}#${task.attempt}${options?.endRound?' end':''}`);if(why==='never'||why==='again'&&task.attempt>1)left.shift();assert.ok(reason);},
   };
   const purposes=over.purposes??[purpose],round=createRoundRunner({port,mayShare:()=>!over.closed,scopes:[scope],now:()=>new Date(0),realNow:()=>time.at,report:message=>{reports.push(message);},
     rules:{...DEFAULT_RULES,limits:{...limits,modelCallsPerRound:over.perRound??40}},
-    models:{writer:'small',reviewer:'large',forRound:(name,begin)=>{assert.equal(name,'synthetic/synthetic/1');return {begin} as never;}},reviewer:{principalId:'reviewer',kind:'agent',model:'large'},
+    models:{writer:'small',reviewer:'large',forRound:(name,begin)=>{assert.equal(name,'synthetic/synthetic/1');return {begin,...over.models?.(begin)} as never;}},reviewer:{principalId:'reviewer',kind:'agent',model:'large'},
     writer:{principal:{id:'writer',clientInstallationId:'writer',projectId:'synthetic',spaceIds:['synthetic'],purposes,actor:{kind:'agent',model:'small'}},authorization:{actions:[],adapterIds:[],rightsPolicyIds:[]}},
     features:{readSource:async(_context,ref)=>source(Number(ref.objectId))},
     digest:async({models,part,first,operation})=>{await digest({begin:(models as unknown as {begin:BeginCall}).begin,part:part.map(item=>item.text).join('|'),first,operation});return {submissions:over.unfinished?[{id:'n1'} as never]:[],notes:[],unknowns:part.some(item=>item.text.includes('？'))?[{text:'合成的问题？',claim:null}]:[],unfinished:over.unfinished?.(part[0]!.text)??false};}});
@@ -123,14 +126,14 @@ test('three spaces at most are worked in at once, and after each part the next o
   const names=['a','b','c','d','e'],spaces=names.map(spaceId=>({...scope,spaceId})),left=new Map(names.map(name=>[name,3])),done:string[]=[],turn=()=>new Promise(resolve=>setTimeout(resolve,2));let inside=0,most=0,begun=0;
   const port={open:async()=>true,async alone(_scope:unknown,run:(lost:AbortSignal,look:()=>Promise<void>)=>Promise<void>){most=Math.max(most,++inside);begun++;try{await run(new AbortController().signal,async()=>undefined);}finally{inside--;}return true;},
     next:async({scope:{spaceId}}:{scope:{spaceId:string}})=>left.get(spaceId)?{round:1,job:spaceId,sourceRef:{...scope,spaceId,domain:'source',objectId:'0',versionId:'v',contentDigest:null},purpose,lane:'self',part:0,attempt:1,questions:[]}:null,
-    async finish({scope:{spaceId}}:{scope:{spaceId:string}}){left.set(spaceId,left.get(spaceId)!-1);done.push(spaceId);},async giveBack(){}} as unknown as RoundPort;
+    async finish({scope:{spaceId}}:{scope:{spaceId:string}}){left.set(spaceId,left.get(spaceId)!-1);done.push(spaceId);return null;},async giveBack(){}} as unknown as RoundPort;
   const make=()=>createRoundRunner({port,mayShare:()=>true,scopes:spaces,now:()=>new Date(0),models:{writer:'small',reviewer:'large',forRound:()=>({}) as never},reviewer:{principalId:'reviewer',kind:'agent',model:'large'},
     writer:{principal:{id:'writer',clientInstallationId:'writer',projectId:'synthetic',spaceIds:names,purposes:[purpose],actor:{kind:'agent',model:'small'}},authorization:{actions:[],adapterIds:[],rightsPolicyIds:[]}},
     features:{readSource:async()=>({passages:[{id:'p1',text:'合成'}]}) as unknown as Source},digest:async()=>{await turn();return {submissions:[],notes:[],unknowns:[],unfinished:false};}});
   const round=make();await round.tick();await round.idle();
   assert.deepEqual([SPACES_AT_ONCE,most],[3,3]);assert.deepEqual([[...left.values()],inside],[[0,0,0,0,0],0]);assert.deepEqual([...done.slice(0,5)].sort(),names,'the last two do not wait until the first three have nothing left');
   // A space that fails gives its place back, and whoever still waits when the service stops does not begin.
-  for(const name of names)left.set(name,1);const finish=port.finish;let broken=3;port.finish=async(...given)=>{if(broken-->0)throw new Error('synthetic');await finish(...given);};port.giveBack=async()=>{throw new Error('synthetic');};
+  for(const name of names)left.set(name,1);const finish=port.finish;let broken=3;port.finish=async(...given)=>{if(broken-->0)throw new Error('synthetic');return finish(...given);};port.giveBack=async()=>{throw new Error('synthetic');};
   const next=make();await next.tick();await next.idle();assert.deepEqual([[...left.values()].filter(count=>count===0).length,inside],[2,0]);
   for(const name of names)left.set(name,1);port.finish=finish;begun=0;const last=make();await last.tick();await last.stop();assert.deepEqual([begun,inside],[SPACES_AT_ONCE,0]);
 });
@@ -164,11 +167,32 @@ test('once it is no longer alone it stops at once and writes nothing down, and g
   await round.tick();await round.idle();assert.deepEqual([log.slice(3),reports],[['open','alone','finish j0/0 last','finish j1/0 last','done'],[]],'it was nobody\'s fault, so there is no pause');
   const late=runner([{},{}],async({operation})=>{if(operation==='j0/0/1')late.state.lost.abort();});await late.round.tick();await late.round.idle();
   assert.deepEqual(late.log,['open','alone','later j0/0#1'],'what is ready is not written either: somebody else may be at it');
-  const between=runner([{},{}]);const {finish}=between.port;between.port.finish=async(...given)=>{await finish(...given);between.state.lost.abort();};await between.round.tick();await between.round.idle();
+  const between=runner([{},{}]);const {finish}=between.port;between.port.finish=async(...given)=>{const toFill=await finish(...given);between.state.lost.abort();return toFill;};await between.round.tick();await between.round.idle();
   assert.deepEqual(between.log,['open','alone','finish j0/0 last'],'nor is the next part taken');
 });
+test('once a source is in, its arrows are placed by one model and checked by another, and counted with the rest of it',async()=>{
+  const ref={...scope,domain:'source' as const,objectId:'0',versionId:'v',contentDigest:null},claim={id:'c',version:'v1',text:'缺焊工，拦着青石港的新码头',scope:null,times:{published:null},supports:[{sourceRef:ref,passage:'p1'}],drives:{from:{name:'缺焊工',pageRef:null},to:{name:'青石港的新码头',pageRef:null}}} as never;
+  const toFill:PlacesToFill={topic:{id:'q',text:'什么在拖慢新码头？',about:[]} as never,arrows:[{claim,tried:null,doubted:false,readers:['writer']}],known:[],again:false};let down:string|null=null;
+  const models=(begin:BeginCall)=>{const asked=async(step:'place'|'checkPlaces',model:string,value:unknown)=>{const {call,end}=await begin({step,model});if(down)throw failed(down as never);await end({cost:cost(),modelReturned:model});calls.push(call.operationId);return {value,misfits:[],model};};
+    return {place:()=>asked('place','small',[{n:1,lands:true,where:'青石港',spot:false,called:null,what:'停工',cause:'缺焊工',sure:true}]),checkPlaces:()=>asked('checkPlaces','large',[{n:1,ok:true,called:true,wrong:null}])};},calls:string[]=[];
+  const source=async({begin}:{begin:BeginCall})=>{const {end}=await begin({step:'read',model:'small'});await end({cost:cost(),modelReturned:'small'});};
+  const {round,log,state}=runner([{}],source as never,{toFill,models});await round.tick();await round.idle();
+  assert.deepEqual([log.slice(2),state.begun,calls],[['finish j0/0 last','place j0/0#1','done'],['read small','place small','checkPlaces large'],['j0/0/1/2','j0/0/1/3']]);
+  assert.deepEqual(state.placed,[{claim:{id:'c',version:'v1'},questionId:'q',lands:true,where:'青石港',spot:false,called:null,what:'停工',cause:'缺焊工',sure:true,by:{principalId:'writer',kind:'agent',model:'small'},reviewedBy:{principalId:'reviewer',kind:'agent',model:'large'},wrong:null}]);
+  // The claims are in before a model is asked, and the placing is handed back on its own.
+  for(const [code,why] of [['MODEL_LOGIN_REQUIRED','later j0/0#1 end'],['PROVIDER_OUTPUT_INVALID','again j0/0#1']] as const){down=code;
+    const away=runner([{}],source as never,{toFill,models});const {giveBack}=away.port;away.port.giveBack=async(...given)=>{await giveBack(...given);down=null;};await away.round.tick();await away.round.idle();
+    assert.deepEqual(away.log.slice(2,4),['finish j0/0 last',why]);assert.match(away.reports[0]!,/^Placing the arrows of j0 came to nothing/);
+    if(why.startsWith('again'))assert.deepEqual(away.log.slice(4),['finish j0/0 last','place j0/0#2','done']);}
+  // The last time an answer is of no use, that is written down and the source is through. A command that failed and a model that cannot be reached gave none.
+  for(const [code,log] of [...['PROVIDER_OUTPUT_INVALID','PROVIDER_OUTPUT_TRUNCATED','MODEL_ADDED_ADDRESS'].map(code=>[code,['place j0/0#1 not_placed','done']] as const),...['MODEL_COMMAND_FAILED','MODEL_CALL_STOPPED'].map(code=>[code,['again j0/0#1','finish j0/0 last','again j0/0#2','done']] as const),['MODEL_RATE_LIMITED',['later j0/0#1 end']] as const]){down=code;
+    const last=runner([{}],source as never,{toFill:{...toFill,again:true},models});await last.round.tick();await last.round.idle();assert.deepEqual(last.log.slice(3),log);}
+  // A service that is told to stop has no bad answer to write down.
+  down=null;const cut:ReturnType<typeof runner>=runner([{}],source as never,{toFill:{...toFill,again:true},models:begin=>({place:async()=>{await begin({step:'place',model:'small'});void cut.round.stop();throw failed('MODEL_CALL_STOPPED');}})});
+  await cut.round.tick();await cut.round.idle();assert.deepEqual(cut.log.slice(3),['later j0/0#1']);
+});
 test('a round that cannot hold one part is refused at the start',()=>{
-  assert.throws(()=>runner([],undefined,{perRound:CALLS_PER_PART-1}),/at least 12 model calls/);runner([],undefined,{perRound:CALLS_PER_PART});
+  assert.throws(()=>runner([],undefined,{perRound:CALLS_PER_PART-1}),/at least 14 model calls/);runner([],undefined,{perRound:CALLS_PER_PART});
 });
 test('only whoever may read the rounds gets them, with the limits beside them',async()=>{
   const read=createRoundReader({port:{rounds:async()=>NOTHING}}),context=(actions:string[])=>({scope,purpose,principal:{id:'a',projectId:'synthetic',spaceIds:['synthetic'],purposes:[purpose]},authorization:{actions,adapterIds:[],rightsPolicyIds:[]}}) as unknown as CapabilityContext;

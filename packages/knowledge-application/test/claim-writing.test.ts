@@ -240,6 +240,11 @@ test('a proposal becomes a draft of the contract, or says what a program found w
     assert.deepEqual(told({...guess([]),old:{claim:label,how}}),['填进 because，只填真写了的号；说不出靠哪条，就改成 view，old 的 how 写 against']);assert.deepEqual(told({...view,old:{claim:label,how}}),['写成 view 的替不了它，old 的 how 写 against']);
     assert.equal(draft({...guess(['n2']),old:{claim:label,how}}).replaces!.why,how);}
   assert.deepEqual(told({...guess([]),old:{claim:label,how:'against'}}),['填进 because，只填真写了的号；说不出靠哪条，就改成 view']);
+  // Where the older one is a view itself, the view takes its place, and nobody is told to put it beside.
+  const thought=desk.know(claimed(draft({...view,text:'港务局以为新吊机 2026 年到'}),17));
+  for(const how of ['has_changed','was_wrong'] as const){
+    assert.deepEqual(told({...guess([]),old:{claim:thought,how}}),['填进 because，只填真写了的号；说不出靠哪条，就改成 view',null]);
+    const {replaces,opposes}=draft({...view,old:{claim:thought,how}});assert.deepEqual([replaces,opposes],[{claim:{id:id(17),version:id(117)},why:how},[]]);}
   const beside=draft({...view,supports:['S2 p1'],view:{saidBy:'海关',saidIn:'S2 p1'},old:{claim:label,how:'against'}});assert.deepEqual([beside.kind,beside.replaces,beside.opposes],['view',null,[{sourceRef:source(1).ref,passage:'p7'}]]);
 
   desk.distrust(['S1 p8']);
