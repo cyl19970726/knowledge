@@ -20,7 +20,7 @@ export function service(library: Library, instead: Partial<Record<Port, Instead>
   const asked: Asked[] = [], base = V2_BASE_PATH.replace(':projectId', DEMO_SCOPE.projectId).replace(':spaceId', DEMO_SCOPE.spaceId), { unfinished } = createDemo();
   const part = (name: string, items: unknown[], { cursor }: { cursor?: string }) => { const from = Number(cursor ?? 0), next = from + PART; return { [name]: items.slice(from, next), nextCursor: next < items.length ? String(next) : null }; };
   const answers: Record<Port, (body: any) => Promise<unknown>> = {
-    questions: async body => part('questions', await library.questions(), body), map: body => library.map(body), rounds: async body => ({ ...await library.rounds(body), limits: createDemo().rules.limits, unfinished }),
+    questions: async body => ({ ...part('questions', await library.questions(), body), turnedDown: [], noWord: [] }), map: body => library.map(body), rounds: async body => ({ ...await library.rounds(body), limits: createDemo().rules.limits, unfinished }),
     claims: async body => part('claims', await library.claims(body), body), pages: async body => part('pages', await library.pages(), body), sources: async body => part('sources', await library.sources(), body),
     'read-page': body => library.readPage(body), 'read-source': body => library.readSource(body),
   };

@@ -139,7 +139,7 @@ test('a port that is not open yet is told apart, and nothing of the sample stand
 
 test('a topic in the address of a library that opens nothing yet is not there yet, and is not a failure', async () => {
   const topic = now.question.id, shut = { questions: closed, map: closed, rounds: closed, claims: closed, pages: closed, 'read-page': closed, sources: closed, 'read-source': closed };
-  const none = `role="status">还没有题${ask}</p>`, questions = () => reply({ questions: [], nextCursor: null });
+  const none = `role="status">还没有题${ask}</p>`, questions = () => reply({ questions: [], turnedDown: [], noWord: [], nextCursor: null });
   assert.ok(main((await settled(over(shut).library, { topic })).markup).includes(none));
   assert.ok(main((await settled(over(shut).library)).markup).includes(none));
   // It opens its questions, and has none.
