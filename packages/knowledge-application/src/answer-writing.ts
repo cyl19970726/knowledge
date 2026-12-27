@@ -32,6 +32,8 @@ export const SentenceVerdictSchema=z.object({
   thereSaidAs:SaidAsSchema,hereSaidAs:SaidAsSchema,
   /** Whatever the sentence says that is not behind it: another subject, place or time, or more than was said. */
   notBehindIt:z.string().nullable(),
+  /** A condition that the source puts on it and the sentence leaves out. Without its "if", a guess reads as a sure thing. */
+  conditionLeftOut:z.string().nullable(),
 });
 export type SentenceVerdict=z.infer<typeof SentenceVerdictSchema>;
 const Outer={split:z.object({points:z.array(z.unknown())}),written:z.object({sentences:z.array(z.unknown())}),
@@ -139,6 +141,7 @@ export function ruleOn(sentence:Sentence,point:Point,verdict:SentenceVerdict|und
   if(verdict.answers==='other')problems.push(`这句答的是“${clip(verdict.reallyAnswers,300)}”，不是问的“${clip(point.asks,300)}”`);
   if(there!=='fact'&&verdict.hereSaidAs!==there)problems.push(`原文是${SAID_AS[there]}，这句说成了${SAID_AS[verdict.hereSaidAs]}`);
   const beyond=tidy(verdict.notBehindIt);if(beyond)problems.push(`原文没有这么说：${clip(beyond,300)}`);
+  const condition=tidy(verdict.conditionLeftOut);if(condition)problems.push(`原文有前提，这句没带上：${clip(condition,300)}`);
   return problems.length?{outcome:'mend',problems}:{outcome:'keep',full:verdict.answers==='this',short:tidy(verdict.short)};
 }
 

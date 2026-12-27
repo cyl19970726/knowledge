@@ -23,7 +23,7 @@ const shown:Shown={text:at=>PASSAGES[at],source:at=>SOURCES[at.split(' ')[0]!],c
 const split=(asks:string,cells:object={})=>({asks,about:null,when:null,where:null,wants:'fact',words:[],...cells});
 const points:Point[]=pointsOf('东港停了几天，票价涨了多少？',{points:[split('东港停了几天？'),split('东港票价涨了多少？')]}).points;
 const sentence=(text:string,at:string[]=['S1 p1'],on:string|null=null,point='q1'):Sentence=>({id:'a1',point,text,at,claim:on});
-const verdict=(cells:Partial<SentenceVerdict>={}):SentenceVerdict=>({sentence:'a1',reallyAnswers:'东港停了几天？',answers:'this',short:null,thereSaidAs:'fact',hereSaidAs:'fact',notBehindIt:null,...cells});
+const verdict=(cells:Partial<SentenceVerdict>={}):SentenceVerdict=>({sentence:'a1',reallyAnswers:'东港停了几天？',answers:'this',short:null,thereSaidAs:'fact',hereSaidAs:'fact',notBehindIt:null,conditionLeftOut:null,...cells});
 
 test('a question falls into at most five points, and what is beyond that is named',()=>{
   const many=pointsOf('都说说',{points:Array.from({length:7},(_,index)=>split(`第${index}件？`))});
@@ -70,6 +70,7 @@ test('only a sentence that somebody checked, and that answers what was asked, st
   assert.deepEqual(rule({}),{outcome:'keep',full:true,short:null});assert.deepEqual(rule({answers:'part',short:' 差西港 '}),{outcome:'keep',full:false,short:'差西港'});
   assert.deepEqual(rule({answers:'other',reallyAnswers:'票价涨了多少？'}),{outcome:'mend',problems:['这句答的是“票价涨了多少？”，不是问的“东港停了几天？”']});
   assert.deepEqual(rule({notBehindIt:'说的是西港'}),{outcome:'mend',problems:['原文没有这么说：说的是西港']});assert.equal(rule({notBehindIt:' '}).outcome,'keep');
+  assert.deepEqual(rule({conditionLeftOut:'要是再停一天'}),{outcome:'mend',problems:['原文有前提，这句没带上：要是再停一天']});assert.equal(rule({conditionLeftOut:''}).outcome,'keep');
   assert.equal(rule(null).outcome,'mend');assert.equal(rule({},'停了 13 天').outcome,'mend','a reviewer does not overrule the program');
   const {verdicts,missed}=readReview({verdicts:[verdict(),verdict({sentence:' a2 '}),verdict({sentence:'a3'}),verdict({sentence:'a3',answers:'other'}),{sentence:'a4',answers:'this'},verdict({sentence:'a5'}),{sentence:'a5'},{sentence:'a6'},verdict({sentence:'a6'}),null,3],missed:[' 西港呢？ ','',4]});
   assert.deepEqual([[...verdicts.keys()],missed],[['a1','a2'],['西港呢？']]);assert.deepEqual(readReview('nonsense'),{verdicts:new Map(),missed:[]});
