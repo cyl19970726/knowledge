@@ -37,12 +37,15 @@ const isOpenGap = (question: Question) => (question.from === 'unknown' || questi
 
 /** Names every thing these claims and questions mention. A bare name is the same thing as a page of that name, unless two pages share it. */
 function naming(claims: readonly Drive[], questions: readonly Question[]): (endpoint: Endpoint) => string {
-  const pages = new Map<string, Set<string>>();
+  const pages = new Map<string, Set<string>>(), bare = new Map<string, string>();
   for (const { name, pageRef } of [...claims.flatMap(claim => [claim.drives.from, claim.drives.to]), ...questions.flatMap(question => question.about)])
     if (pageRef) pages.set(nameKey(name), (pages.get(nameKey(name)) ?? new Set()).add(pageRef.objectId));
   return ({ name, pageRef }) => {
-    const known = pages.get(nameKey(name)), page = pageRef?.objectId ?? (known?.size === 1 ? [...known][0] : undefined);
-    return page ? `page:${page}` : `name:${nameKey(name)}`;
+    if (pageRef) return `page:${pageRef.objectId}`;
+    // Many claims share a name, and bringing a name into its plain form is most of the work of a map.
+    let id = bare.get(name);
+    if (id === undefined) { const key = nameKey(name), known = pages.get(key); id = known?.size === 1 ? `page:${[...known][0]}` : `name:${key}`; bare.set(name, id); }
+    return id;
   };
 }
 

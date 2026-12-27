@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
 import {ClaimDraftSchema,ClaimSchema,type Actor,type Claim,type ClaimDraft,type ClaimRef,type Rules,type StateChange} from '@commerce/knowledge-contracts/v2';
-import {aliasesOf,hiddenClaims,publishClaims,restateClaims,settleClaim,type ClaimLedger,type ClaimLookup,type ClaimMove,type ClaimPort,type LedgerClaim,type NamedSubmission,type ReadContext} from '@commerce/knowledge-application';
+import {aliasesOf,hiddenClaims,publishClaims,restateClaims,settleClaim,type ClaimLedger,type ClaimLookup,type ClaimMove,type ClaimPort,type LedgerClaim,type NamedSubmission,type ReadContext,type Stood} from '@commerce/knowledge-application';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {digest} from '@commerce/knowledge-core/utils';
 import {assertKnowledgeWriterAuthority,type KnowledgeWriterGrant} from '@commerce/knowledge-core/writer-authority';
@@ -109,6 +109,14 @@ export async function asReader<T>(pool:Pool,context:ReadContext,apply:(client:Po
       FROM ccl_knowledge_claims WHERE ${here} ORDER BY seq`,args)).rows;
     const result=await apply(client,args,readable,[...hiddenClaims(claims,readable)]);await client.query('COMMIT');return result;
   }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
+}
+/** For a caller inside `asReader`: every arrow as each of its changes left it, in the order they were written. The words are read once, however often it changed. */
+export async function arrowHistory(client:Queryable,args:readonly string[],{asOf,hidden}:{asOf:string|null;hidden:readonly string[]}):Promise<Stood<Claim>[]>{
+  const arrows=new Map((await client.query<Omit<ClaimRow,'standing'>>(`SELECT seq,id,version,at,draft,searched_against,reviewed_by FROM ccl_knowledge_claims
+    WHERE ${here} AND draft->>'kind'='drives' AND id||'/'||version<>ALL($3::text[])`,[...args,hidden])).rows.map(row=>[`${row.id}/${row.version}`,row]));
+  const changes=(await client.query<{key:string;at:Date;standing:ClaimRow['standing']}>(`SELECT claim_id||'/'||claim_version AS key,at,standing FROM ccl_knowledge_claim_changes
+    WHERE ${here} AND ($3::timestamptz IS NULL OR at<=$3::timestamptz) AND claim_id||'/'||claim_version=ANY($4::text[]) ORDER BY seq`,[...args,asOf,[...arrows.keys()]])).rows;
+  return changes.map(({key,at,standing})=>({at:at.toISOString(),value:claimOf({...arrows.get(key)!,standing})}));
 }
 /** Two looks at the ledger for the ports beside it. Where no claims were ever kept there are none to see. */
 export function createPgClaimLookup(pool:Pool):ClaimLookup{
