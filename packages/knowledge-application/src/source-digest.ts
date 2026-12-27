@@ -3,6 +3,7 @@ import type {KnowledgeRef} from '@commerce/knowledge-contracts';
 import type {Actor,Cite,Claim,ClaimRef,Source} from '@commerce/knowledge-contracts/v2';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {groundsOf,type ClaimSubmission,type WrittenClaim} from './claims.ts';
+import type {AskedFor} from './questions.ts';
 import type {ReadContext} from './index.ts';
 import type {CapabilityContext} from './sources.ts';
 import {MAX_QUERY_CHARS,type SourcePassagePort} from './source-reading.ts';
@@ -26,7 +27,7 @@ interface ToCheck {desk:Desk;claims:readonly ClaimForReview[];show:readonly stri
 /** The six things a model is asked for. The first four are the writer's, the last two the reviewer's. Whoever runs a call also counts it. */
 export interface ClaimModels {
   read(input:{source:DeskSource;passages:readonly {id:string;text:string}[]}):Promise<Answer<Reading>>;
-  propose(input:{desk:Desk;main:string;questions:readonly string[]}):Promise<Answer<Proposal>>;
+  propose(input:{desk:Desk;main:string;questions:readonly AskedFor[]}):Promise<Answer<Proposal>>;
   mend(input:{desk:Desk;main:string;claims:readonly {claim:ProposedClaim;problems:readonly Problem[]}[]}):Promise<Answer<Proposal>>;
   compare(input:{desk:Desk;a:WrittenClaim;b:WrittenClaim}):Promise<Answer<Comparison>>;
   /** By another model than the one that wrote. */
@@ -158,7 +159,7 @@ export function createSourceDigest(options:SourceDigestOptions){
     /** What the library has in the same words. */
     readonly alike:readonly Alike[]}
   type Passed=Item&CheckedDraft&{readonly reviewedBy:Actor};
-  return async function digestPart(input:{writer:CapabilityContext;reviewer:Actor;models:ClaimModels;source:Source;part:Source['passages'];first:boolean;questions:readonly string[];now:Date;operation:string}):Promise<DigestResult>{
+  return async function digestPart(input:{writer:CapabilityContext;reviewer:Actor;models:ClaimModels;source:Source;part:Source['passages'];first:boolean;questions:readonly AskedFor[];now:Date;operation:string}):Promise<DigestResult>{
     const {writer,reviewer,models,source,part,questions,now,operation}=input,notes:DigestNote[]=[],desk=createDesk(),main=desk.show(deskSource(source),part)[0]!.split(' ')[0]!;
     const actor=writer.principal.actor;
     if(actor?.kind!=='agent'||!actor.model)throw new KnowledgeError('LIBRARY_WRITER_UNNAMED','The writer has to be an agent with a named model',403);

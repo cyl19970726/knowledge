@@ -2,10 +2,10 @@ import {randomUUID} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
 import type {Cost,Scope} from '@commerce/knowledge-contracts';
 import {DEFAULT_RULES,type Claim,type ClaimRef,type Question,type Round,type Rules,type StateChange,type Unfinished,type UnfinishedItem} from '@commerce/knowledge-contracts/v2';
-import {CALLS_PER_PART,LANE_ORDER,ProviderOutputError,areTwoFamilies,doubtSeed,lanesOpen,limitReached,rulesIn,sumCost,type CallsByLane,type DigestTask,type Lane,type ReadContext,type RoundPort} from '@commerce/knowledge-application';
+import {CALLS_PER_PART,LANE_ORDER,ProviderOutputError,areTwoFamilies,doubtSeed,lanesOpen,limitReached,rulesIn,sumCost,wondered,type CallsByLane,type DigestTask,type Lane,type ReadContext,type RoundPort} from '@commerce/knowledge-application';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {assertKnowledgeWriterAuthority,type KnowledgeWriterGrant} from '@commerce/knowledge-core/writer-authority';
-import {asReader,publishInto,restateInto} from './claims.ts';
+import {asReader,hiddenFromSome,publishInto,restateInto} from './claims.ts';
 import {askDoubts,handIn,raiseQuestions,takeBack} from './questions.ts';
 import {installCapabilityWriterGuards} from './transaction.ts';
 
@@ -81,7 +81,7 @@ export function createPgRounds(pool:Pool,options:{writerGrant:KnowledgeWriterGra
     SELECT $1,$2,COALESCE(max(round),0)+1,$3::timestamptz,'ingest' FROM ccl_knowledge_rounds WHERE ${here}`,[...args,now]);};
   /**
    * With a round ends what its writers left open: some of it becomes questions, out of the parts that are done and where the claim it came up with got in. The first that each part
-   * left open comes before the second of any.
+   * left open comes before the second of any. The rest stay notes.
    */
   const endRound=async(db:PoolClient,context:ReadContext,round:number,now:Date,stopped:string|null)=>{const args=argsOf(context.scope);
     const doubts=(await db.query<{text:string;parent:string|null;claim:ClaimRef;drives:Claim['drives']|null;object_id:string;version_id:string;digest:string}>(`SELECT n.note->>'text' AS text,q.id AS parent,n.note#>'{detail,claim}' AS claim,c.draft->'drives' AS drives,j.object_id,j.version_id,v.payload->>'contentDigest' AS digest
@@ -91,7 +91,10 @@ export function createPgRounds(pool:Pool,options:{writerGrant:KnowledgeWriterGra
       JOIN ccl_knowledge_source_heads h ON h.project_id=$1 AND h.space_id=$2 AND h.object_id=j.object_id AND NOT h.revoked
       LEFT JOIN ccl_knowledge_questions q ON q.project_id=$1 AND q.space_id=$2 AND q.id=j.question_id
       WHERE n.project_id=$1 AND n.space_id=$2 AND n.round=$3 AND n.note->>'kind'='unknown' ORDER BY row_number() OVER(PARTITION BY n.job_id,n.part ORDER BY n.seq),n.seq`,[...args,round])).rows;
-    await askDoubts(db,context,doubts.flatMap(({object_id:objectId,version_id:versionId,digest:contentDigest,...doubt})=>doubtSeed({...doubt,sourceRef:{...context.scope,domain:'source',objectId,versionId,contentDigest}})??[]),{round,atMost:limits.selfQuestionsPerRound},options);
+    // Its words may retell the claim, so everybody who may read the source has to hear of that claim as well.
+    const hidden=new Map<string,Set<string>>();for(const id of new Set(doubts.map(doubt=>doubt.object_id)))hidden.set(id,await hiddenFromSome(db,args,id));
+    await askDoubts(db,context,doubts.filter(({object_id,claim})=>!hidden.get(object_id)!.has(`${claim.id}/${claim.version}`)).flatMap(({object_id:objectId,version_id:versionId,digest:contentDigest,...doubt})=>
+      doubtSeed({...doubt,sourceRef:{...context.scope,domain:'source',objectId,versionId,contentDigest}})??[]),{round,atMost:limits.selfQuestionsPerRound},options);
     await db.query(`UPDATE ccl_knowledge_rounds SET ended_at=GREATEST($4,started_at),stopped=$5 WHERE ${here} AND round=$3`,[...args,round,now,stopped]);};
   const today=()=>new Date(realNow()).toISOString().slice(0,10);
   async function callsToday(db:Db,args:string[]):Promise<CallsByLane>{
@@ -125,10 +128,10 @@ export function createPgRounds(pool:Pool,options:{writerGrant:KnowledgeWriterGra
       state:row.state,why,reason:why==='models_unavailable'?stopped:codeOf(row.reason)};})};
   }
   /** What the source was fetched for, or else what people are waiting to hear. */
-  async function questionsFor(db:Db,args:string[],{question_id:id}:JobRow):Promise<string[]>{
-    return (await db.query<{text:string}>(id?`SELECT question->>'text' AS text FROM ccl_knowledge_questions WHERE ${here} AND id=$3`:
-      `SELECT question->>'text' AS text FROM ccl_knowledge_questions WHERE ${here} AND question->>'from' IN('person','chat') AND question->>'state' NOT IN('answered','parked')
-        ORDER BY (question->>'impact')::int DESC,seq LIMIT 5`,id?[...args,id]:args)).rows.map(row=>row.text);
+  async function questionsFor(db:Db,args:string[],{question_id:id}:JobRow):Promise<DigestTask['questions']>{
+    return (await db.query<{question:Question}>(id?`SELECT question FROM ccl_knowledge_questions WHERE ${here} AND id=$3`:
+      `SELECT question FROM ccl_knowledge_questions WHERE ${here} AND question->>'from' IN('person','chat') AND question->>'state' NOT IN('answered','parked')
+        ORDER BY (question->>'impact')::int DESC,seq LIMIT 5`,id?[...args,id]:args)).rows.map(({question})=>({text:question.text,wondered:wondered(question)}));
   }
   return {
     enqueue:(context,{sourceRef,questionId,leaseId})=>write(context.scope,async(client,args,now)=>{

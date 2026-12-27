@@ -98,16 +98,23 @@ export async function countAbove(client:Queryable,context:ReadContext,{id}:Pick<
       above(id) AS (SELECT $3::text UNION SELECT held.id FROM above JOIN held ON held.because @> jsonb_build_array(jsonb_build_object('id',above.id)))
     SELECT count(*)::int-1 AS above FROM above`,[...scoped(context),id])).rows[0]!.above;
 }
+/** What every claim rests on, oldest first, as `hiddenClaims` wants it. */
+const grounds=async(client:Queryable,args:readonly string[])=>(await client.query<ClaimRef&{sources:string[];because:ClaimRef[]}>(`SELECT id,version,draft->'because' AS because,jsonb_path_query_array(draft,'$.supports[*].sourceRef.objectId')
+    ||jsonb_path_query_array(draft,'$.opposes[*].sourceRef.objectId')||jsonb_path_query_array(draft,'$.view.saidIn.sourceRef.objectId') AS sources
+  FROM ccl_knowledge_claims WHERE ${here} ORDER BY seq`,[...args])).rows;
+/** For a caller that has a transaction open: the claims, by `id/version`, that not everybody hears of who may read this source. The readers of a source never change. */
+export async function hiddenFromSome(client:Queryable,args:readonly string[],objectId:string):Promise<Set<string>>{
+  const readable=(await client.query<{object_id:string}>(`SELECT x.object_id FROM ccl_knowledge_source_heads a JOIN ccl_knowledge_source_heads x ON x.project_id=$1 AND x.space_id=$2 AND x.readers @> a.readers
+    WHERE a.project_id=$1 AND a.space_id=$2 AND a.object_id=$3`,[...args,objectId])).rows.map(row=>row.object_id);
+  return hiddenClaims(await grounds(client,args),new Set(readable));
+}
 /** One snapshot for the rights and the rows, so that a claim published in between cannot slip past the first and into the second. */
 export async function asReader<T>(pool:Pool,context:ReadContext,apply:(client:PoolClient,args:[string,string],readable:ReadonlySet<string>,hidden:string[])=>Promise<T>):Promise<T>{
   const args=scoped(context),client=await pool.connect();
   try{await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
     // A source that was taken back still names its readers.
     const readable=new Set((await client.query<{object_id:string}>(`SELECT object_id FROM ccl_knowledge_source_heads WHERE ${here} AND readers ? $3`,[...args,context.principal.id])).rows.map(row=>row.object_id));
-    const claims=(await client.query<ClaimRef&{sources:string[];because:ClaimRef[]}>(`SELECT id,version,draft->'because' AS because,jsonb_path_query_array(draft,'$.supports[*].sourceRef.objectId')
-        ||jsonb_path_query_array(draft,'$.opposes[*].sourceRef.objectId')||jsonb_path_query_array(draft,'$.view.saidIn.sourceRef.objectId') AS sources
-      FROM ccl_knowledge_claims WHERE ${here} ORDER BY seq`,args)).rows;
-    const result=await apply(client,args,readable,[...hiddenClaims(claims,readable)]);await client.query('COMMIT');return result;
+    const result=await apply(client,args,readable,[...hiddenClaims(await grounds(client,args),readable)]);await client.query('COMMIT');return result;
   }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
 }
 /** For a caller inside `asReader`: every arrow as each of its changes left it, in the order they were written. The words are read once, however often it changed. */

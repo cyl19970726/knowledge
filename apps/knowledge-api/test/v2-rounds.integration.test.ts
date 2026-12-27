@@ -280,6 +280,42 @@ dbTest('a round adds no more questions than it may, the most important first, an
     const quiet=port({selfQuestionsPerRound:0});assert.equal(await quiet.open(writer.scope),true);const last=(await quiet.next(writer))!;await quiet.finish(writer,last,{...DONE,notes:[open('不许问的？',low)]} as never);assert.equal(await quiet.next(writer),null);assert.equal((await own()).length,5);
   });
 });
+dbTest('what a claim left open is no question where a reader of the source may not see that claim, or what is under it',{timeout:90_000},async()=>{
+  await withLibrary(null,async({port,context,pool,writerGrant,clock})=>{
+    const store=port(),person=context('person'),writer=context('writer'),outsider=context('outsider'),questions=createPgQuestions(pool,{writerGrant,now:()=>new Date(clock.at)}),take={taker:'合成',can:['find_sources' as const],leaseSeconds:60};
+    const keepFor=(text:string,...more:string[])=>createPgLibrarySources(pool,{writerGrant,readerIds:[writer.principal.id,...more]}).put(person,{title:'合成',source:upsert(text,'合成周刊'),features:{},questionId:null,leaseId:null},randomUUID(),()=>undefined);
+    const shut=await keepFor('合成的底子。'),open=await keepFor('合成的公告。',outsider.principal.id),end=(name:string)=>({name,pageRef:null}),drives=(from:string,to:string)=>({kind:'drives' as const,drives:{from:end(from),to:end(to),direction:'moves_together' as const,weight:2 as const,statedIn:null}});
+    const made=(id:string,ref:KnowledgeRef,text:string,over:Partial<WrittenClaim>={}):NamedSubmission=>{const draft=factFrom(writer,ref,text,over);return {id,made:{id:randomUUID(),version:randomUUID()},draft,searchedAgainst:null,reviewedDraft:claimFingerprint(draft,null),reviewedBy:{principalId:'library-reviewer',kind:'agent',model:SMALL}};};
+    const closed=made('n1',shut,'底子里的',drives('甲头','乙头')),above=made('n2',open,'靠着底子的',{kind:'explanation',supports:[],because:[closed.made]}),against=made('n3',open,'底子说反话的',{opposes:[{sourceRef:shut,passage:'p1'}]}),own=made('n4',open,'公告里的',drives('丙头','丁头'));
+    const left=(text:string,{made:claim}:NamedSubmission)=>({kind:'unknown' as const,text,detail:{claim}}),work=async(sourceRef:KnowledgeRef,done:object)=>{await store.enqueue(person,{sourceRef,questionId:null,leaseId:null});await store.finish(writer,(await store.next(writer))!,{...DONE,...done} as never);assert.equal(await store.next(writer),null);};
+    const seen=async(who:CapabilityContext)=>(await questions.list(who,{limit:10})).questions.map(({text})=>text),onMap=async(who:CapabilityContext,questionId:string)=>(await createPgMap(pool).history(who,{questionId})).questions.map(({value})=>value.text);
+    await work(open,{submissions:[closed,above,against,own],notes:[left('底子的？',closed),left('靠着底子的？',above),left('底子反对的？',against),left('公告的？',own)]});
+    assert.equal((await createPgClaimLookup(pool).inForce(person)).length,4);assert.deepEqual([await seen(person),await seen(outsider)],[['公告的？'],['公告的？']]);
+    assert.deepEqual((await pool.query(`SELECT note->>'text' AS text FROM ccl_knowledge_digest_notes WHERE note->>'kind'='unknown' ORDER BY seq`)).rows.map(row=>row.text),['底子的？','靠着底子的？','底子反对的？','公告的？'],'all of it stays written down');
+    // The other source has fewer readers, and all of them may see its claim. The outsider is not one of them, and hears of the question nowhere.
+    await work(shut,{notes:[left('底子的？',closed)]});assert.deepEqual([await seen(person),await seen(outsider)],[['公告的？','底子的？'],['公告的？']]);
+    const [mine,hidden]=(await questions.list(person,{limit:10})).questions;assert.deepEqual([await onMap(person,mine!.id),await onMap(outsider,mine!.id)],[['公告的？','底子的？'],['公告的？']]);
+    const nothing=(who:CapabilityContext,questionId:string)=>questions.nothingFound(who,{questionId,leaseId:null,why:'not_found',searched:['合成的词'],note:'合成'},randomUUID(),true);
+    await assert.rejects(nothing(outsider,hidden!.id),{code:'QUESTION_UNKNOWN'},'not by its id either');assert.equal((await nothing(outsider,mine!.id)).id,mine!.id);assert.equal((await nothing(person,hidden!.id)).id,hidden!.id);
+    assert.equal((await questions.take(outsider,take,null))!.question.id,mine!.id);assert.equal(await questions.take(outsider,take,null),null);
+    // What is found for it is read with these words among those of sources.
+    await store.enqueue(person,{sourceRef:await keepFor('合成的下一份。'),questionId:hidden!.id,leaseId:null});assert.deepEqual((await store.next(writer))!.questions,[{text:'底子的？',wondered:true}]);
+  });
+});
+dbTest('with thirty questions of its own waiting a library adds none, and what came up stays a note',{timeout:90_000},async()=>{
+  await withLibrary(null,async({port,keep,context,pool,writerGrant,clock})=>{
+    const store=port(),person=context('person'),writer=context('writer'),questions=createPgQuestions(pool,{writerGrant,now:()=>new Date(clock.at)}),draft=factFrom(writer,await keep('合成的底子。'),'合成的一条');
+    const low:NamedSubmission={id:'n1',made:{id:randomUUID(),version:randomUUID()},draft,searchedAgainst:null,reviewedDraft:claimFingerprint(draft,null),reviewedBy:{principalId:'library-reviewer',kind:'agent',model:SMALL}};
+    const round=async(source:string,texts:string[],done:object={})=>{await store.enqueue(person,{sourceRef:await keep(source),questionId:null,leaseId:null});await store.finish(writer,(await store.next(writer))!,{...DONE,notes:texts.map(text=>({kind:'unknown' as const,text,detail:{claim:low.made}})),...done} as never);assert.equal(await store.next(writer),null);
+      return (await questions.list(person,{limit:200})).questions.map(({text})=>text).slice(29);};
+    for(let index=0;index<29;index++)await questions.put(person,{text:`合成的旧问${index}？`,parent:null,about:[],from:'unknown',why:'synthetic'},null);
+    assert.deepEqual(await round('合成一',['新一？','新二？','合成的旧问3 ？'],{submissions:[low]}),['新一？'],'there was room for one');
+    assert.deepEqual(await round('合成二',['新三？','合成的旧问4？']),['新一？']);
+    assert.equal((await pool.query('SELECT 1 FROM ccl_knowledge_question_changes WHERE asked_again IS NOT NULL')).rowCount,2,'the same words again are written down all the same');
+    // One that is out waits no more.
+    await questions.take(writer,{taker:'合成',can:['find_sources'],leaseSeconds:600},null);assert.deepEqual(await round('合成三',['新四？','新五？']),['新一？','新四？']);
+  });
+});
 dbTest('a batch goes in together: what the gate turns away stays out with whatever leans on it, and a note says why',{timeout:90_000},async()=>{
   await withLibrary(null,async({port,keep,context,claims,pool,writerGrant,clock})=>{
     const writer=context('writer'),person=context('person'),sourceRef=await keep('合成的一段。\n\n合成的另一段。'),store=port();
@@ -291,7 +327,7 @@ dbTest('a batch goes in together: what the gate turns away stays out with whatev
     for(let turn=0;turn<2;turn++){const {lease}=(await questions.take(writer,{taker:'synthetic',can:['find_sources'],leaseSeconds:60},null))!;
       await questions.settle(writer,questionId,lease.id,'digesting',{seconds:60});await questions.settle(writer,questionId,lease.id,'waiting',{foundNew:false});}
     const impact=async()=>(await questions.list(person,{limit:10})).questions.map(question=>question.impact);assert.deepEqual(await impact(),[2]);
-    await store.enqueue(person,{sourceRef,questionId,leaseId:null});const task=(await store.next(writer))!;assert.deepEqual(task.questions,['合成的老问题？']);
+    await store.enqueue(person,{sourceRef,questionId,leaseId:null});const task=(await store.next(writer))!;assert.deepEqual(task.questions,[{text:'合成的老问题？',wondered:false}]);
     await store.finish(writer,task,{...DONE,submissions:[good,bad,leaning,above('n4',bad),{...made('n5',draft('没有样子的')),searchedAgainst:{} as never},{...made('n6',draft('审过又改了的')),reviewedDraft:'0'.repeat(64)},made('n7',draft('同一家审的'),LARGE),
       made('n8',draft('绕一圈靠回自己的',{because:[leaning.made],replaces:{claim:good.made,why:'was_wrong'}})),made('n9',draft('排在最后也站得住的'))],notes:[{kind:'dropped',text:'合成',detail:null}]});
     assert.deepEqual((await claims()).map(claim=>claim.text),['站得住的','靠着n1','排在最后也站得住的']);
