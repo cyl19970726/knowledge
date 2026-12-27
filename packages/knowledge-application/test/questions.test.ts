@@ -135,9 +135,9 @@ test('an assignment fits the contract, with the page a question hangs on and tex
   // The question is out under a lease by then, so whoever took it gets it whatever becomes of the page or the claim.
   const able={...context,authorization:{...context.authorization,actions:['questions:take']}},want={taker:'synthetic',can:['find_sources' as const],leaseSeconds:60};
   for(const [read,hangsOn,warned] of [[broken,{pageRef},1],[none,{pageRef},1],[broken,{pageRef:null},0],[broken,{pageRef,...called},2],[none,{pageRef:null,...called},1]] as const){
-    const app=createQuestionApplication({port:{put:unused,settle:unused,list:unused,take:async()=>({question:{...taken,...hangsOn},lease:{id:leaseId,...lease}})},readPage:read,readClaim:read}),warnings:string[]=[];
+    const app=createQuestionApplication({port:{put:unused,settle:unused,list:unused,take:async()=>({question:{...taken,...hangsOn},lease:{id:leaseId,...lease}})},readPage:read,readClaim:read,onUnread:id=>void unread.push(id)}),warnings:string[]=[],unread:string[]=[];
     const {assignment}=TakeQuestionResultSchema.parse(await app.takeQuestion(able,want,'key',text=>void warnings.push(text)));
-    assert.deepEqual([assignment!.lease.id,assignment!.known,warnings.length],[leaseId,[],warned]);
+    assert.deepEqual([assignment!.lease.id,assignment!.known,warnings.length,unread],[leaseId,[],warned,read===broken?Array(warned).fill(taken.id):[]]);
   }
   Object.assign(taken,called);assert.deepEqual((await take()).known,[]);
   const wrong={text:'合成：不对',parent:null,about:[],from:'person' as const,why:'synthetic',wrongClaim};
