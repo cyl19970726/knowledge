@@ -148,7 +148,7 @@ function pageOf(script: Script, claims: Claim[], name: string, asOf: string): Pa
   const asked = script.questions.filter(question => question.about === name && question.learned <= asOf && (question.from === 'unknown' || question.from === 'empty_cell') && question.state !== 'answered').map(question => ({ text: question.text, questionId: question.id }));
   const publishedAt = dates.sort().at(-1)!;
   const status = { current: true, currentRef: ref('knowledge', name, publishedAt), published: true, reviewDecision: null, policyVersion: null, validity: { valid: true, issues: [], checkedAt: asOf, reviewDueAt: null }, purpose: { requested: 'exploration_reading', admitted: true, reasons: [] }, contentSupported: true, historicalAt: null };
-  return { pageRef: ref('knowledge', name, publishedAt), identity: { key: name, aliases: [] }, status, asOf, legacy: null, kind: written?.kind ?? 'concept', title: name, now: now.length ? now : [sentences[0].id], sentences, needsReview, publishedAt, answer: written?.answer ? claimRef(written.answer) : null,
+  return { pageRef: ref('knowledge', name, publishedAt), identity: { key: name, aliases: [] }, status, asOf, legacy: null, kind: written?.kind ?? 'concept', title: name, now: now.length ? now : [sentences[0].id], sentences, sections: [], needsReview, publishedAt, answer: written?.answer ? claimRef(written.answer) : null,
     unknowns: [...asked, ...(asOf === script.now ? written?.unknowns ?? [] : []).map(text => ({ text, questionId: null }))] };
 }
 
