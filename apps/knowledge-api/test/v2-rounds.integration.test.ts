@@ -150,6 +150,22 @@ dbTest('a round stops at its calls and the next one opens in the same breath, un
     await store.enqueue(person,{sourceRef:await keep('合成五'),questionId:null,leaseId:null});assert.deepEqual((await states()).at(-1),[5,false,0]);
   });
 });
+dbTest('no round and no day gets one call more than its limit, however many ask at once',{timeout:90_000},async()=>{
+  await withLibrary(null,async({port,keep,context,pool})=>{
+    const tight=port({modelCallsPerRound:14,modelCallsPerDay:30}),wide=port({modelCallsPerRound:1000,modelCallsPerDay:30}),person=context('person'),writer=context('writer'),{scope}=person;
+    for(const text of ['一','二','三'])await tight.enqueue(person,{sourceRef:await keep(`合成${text}`),questionId:null,leaseId:null});
+    const rush=async(store:typeof tight,task:NonNullable<Awaited<ReturnType<typeof tight.next>>>)=>{
+      const asked=await Promise.allSettled(Array.from({length:20},()=>store.begin(scope,task,{step:'read',model:'m'}))),refused=asked.flatMap(item=>item.status==='rejected'?[(item.reason as {code?:string}).code]:[]);
+      return [asked.length-refused.length,[...new Set(refused)]];};
+    const counted=async()=>(await pool.query('SELECT round,sum(calls)::int AS calls FROM ccl_knowledge_round_calls GROUP BY round ORDER BY round')).rows.map(row=>[row.round,row.calls]);
+    const first=(await tight.next(writer))!;assert.deepEqual(await rush(tight,first),[14,['MODEL_CALL_LIMIT_REACHED']],'the round');await tight.finish(writer,first,DONE);
+    const second=(await tight.next(writer))!;assert.equal(second.round,2);assert.deepEqual(await rush(wide,second),[16,['MODEL_CALL_LIMIT_REACHED']],'the day, where the round would still have room');await tight.finish(writer,second,DONE);
+    assert.deepEqual([await tight.next(writer),await tight.open(scope),await counted()],[null,false,[[1,14],[2,16]]]);
+    // A round that a person opens by handing something in buys no calls either.
+    await tight.enqueue(person,{sourceRef:await keep('合成四'),questionId:null,leaseId:null});assert.equal(await tight.next(writer),null);
+    assert.deepEqual((await pool.query('SELECT round,stopped FROM ccl_knowledge_rounds ORDER BY round')).rows,[{round:1,stopped:'round'},{round:2,stopped:'day'},{round:3,stopped:'day'}]);assert.deepEqual(await counted(),[[1,14],[2,16]]);
+  });
+});
 dbTest('the day keeps its calls apart by lane, and by the real day',{timeout:90_000},async()=>{
   await withLibrary(null,async({port,keep,context,clock,real,rounds,ask})=>{
     const store=port({modelCallsPerDay:48,modelCallsPerRound:1000}),{scope}=context('person'),writer=context('writer'),questionId=await ask();
