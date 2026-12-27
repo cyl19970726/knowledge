@@ -206,6 +206,10 @@ test('what leans on a claim is judged by its latest version, however often it on
   assert.deepEqual(names([first, make(plain, 'roof', 2, { ...gives('roof', 3, 'more_support'), state: 'withdrawn' }), make(plain, 'roof', 3), ...rest]), ['answer/1', 'above/1'], 'a withdrawn version is not passed over');
   assert.deepEqual(names([make(plain, 'roof', 1, gives('roof', 2, 'more_opposition')), make(plain, 'roof', 2, { state: 'contested' }), ...rest]), ['answer/1', 'above/1'], 'more against it is a reason to look again');
   assert.deepEqual(names([make(plain, 'roof', 1, gives('roof', 2, 'less_support')), make(plain, 'roof', 2), ...rest]), ['answer/1', 'above/1'], 'so is less behind it');
+  const cameTrue = (why: NonNullable<Claim['replacedWhy']>, then: Partial<Claim> = {}) => [make(plain, 'roof', 1, { ...gives('roof', 2, why), state: 'came_true' }), make(plain, 'roof', 2, then), ...rest];
+  assert.deepEqual(names(cameTrue('more_support')), [], 'more behind a forecast that came true asks nobody to look again');
+  assert.deepEqual(names(cameTrue('more_support', gives('roof', 3, 'was_wrong'))), ['answer/1', 'above/1'], 'until the version with more behind it is put right');
+  for (const why of ['was_wrong', 'has_changed', 'more_opposition', 'less_support'] as const) assert.deepEqual(names(cameTrue(why)), ['answer/1', 'above/1'], `came true and replaced: ${why}`);
   assert.deepEqual(names([first, ...rest]), ['answer/1', 'above/1'], 'a version that is not there holds nothing up');
   assert.equal(latestSame(ref('roof'), [first]), null);
 });

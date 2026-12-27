@@ -6,7 +6,8 @@ const byKey = <T extends Judged>(claims: readonly T[]) => new Map(claims.map(cla
 function follow<T extends Judged>(ref: ClaimRef, versions: ReadonlyMap<string, T>): T | null {
   const passed = new Set<string>();
   for (let at = versions.get(keyOf(ref)); at; at = versions.get(keyOf(at.replacedBy!))) {
-    if (at.state !== 'replaced' || at.replacedWhy !== 'more_support' || !at.replacedBy || passed.has(keyOf(at))) return at;
+    // A forecast that came true stays so when a new version takes its place.
+    if ((at.state !== 'replaced' && at.state !== 'came_true') || at.replacedWhy !== 'more_support' || !at.replacedBy || passed.has(keyOf(at))) return at;
     passed.add(keyOf(at));
   }
   return null;
