@@ -21,9 +21,27 @@ export const DRY_ROUNDS=2;
 export const LOST_DIGESTS=3;
 /** So many different identities have to say that they cannot do a question before it is put aside, for a person to look at. */
 export const ENOUGH_CANNOT=3;
-/** Lanes in the order they are served. */
+/** So many times in a row a question has to go out and never be heard of again before a person is told. It is not put aside: one identity alone could do that to what somebody asked. */
+export const NO_WORD_TIMES=3;
+/** Work on sources is done in this order. Questions go out in turns, see `nextInTurn`. */
 export const LANE_ORDER:readonly Lane[]=['fix','person','self'];
 const LANE_OF_ORIGIN:Readonly<Record<Origin,Lane>>={person:'person',chat:'person',disputed:'fix',expired:'fix',forecast_due:'fix',unknown:'self',empty_cell:'self'};
+/** The origins that mean that a person wants to know. */
+export const PERSON_ORIGINS:readonly Origin[]=(Object.keys(LANE_OF_ORIGIN) as Origin[]).filter(from=>LANE_OF_ORIGIN[from]==='person');
+/** Of six questions out of one lane, three are of the greatest impact and one is of the least. */
+export const IMPACT_TURNS:readonly Question['impact'][]=[3,2,3,1,3,2];
+/**
+ * Which kind of question somebody gets next, or null when there is none for them: first the lane, then the impact. `open` are the kinds that wait and that they can have,
+ * `had` is how many they had out of each lane, the lane of the latest first. A mistake goes before all else, but not twice running, and what people asked takes turns with
+ * what the library wonders about by itself. By impact alone, one question that always kills its worker, or always brings something new, would be all that ever goes out.
+ */
+export function nextInTurn(open:readonly Pick<Question,'lane'|'impact'>[],had:readonly {lane:Lane;times:number}[]):Pick<Question,'lane'|'impact'>|null{
+  const other=had.find(({lane})=>lane!=='fix')?.lane==='person'?['self','person'] as const:['person','self'] as const;
+  const lane=(had[0]?.lane==='fix'?[...other,'fix'] as const:['fix',...other] as const).find(name=>open.some(item=>item.lane===name));
+  if(!lane)return null;
+  const impacts=open.filter(item=>item.lane===lane).map(item=>item.impact),turn=IMPACT_TURNS[(had.find(item=>item.lane===lane)?.times??0)%IMPACT_TURNS.length]!;
+  return {lane,impact:impacts.includes(turn)?turn:Math.max(...impacts) as Question['impact']};
+}
 /** Every allowed move. Taken to taken is a renewal; anything out of digesting still needs the lease it was handed back with. Whoever holds or digests too long loses it. */
 export const QUESTION_MOVES:Readonly<Record<State,readonly State[]>>={
   waiting:['taken'],
@@ -44,7 +62,7 @@ export type NothingFound=Omit<Extract<PutBackRequest,{what:'nothing'}>,'what'>;
 export interface QuestionPort {
   /** A null key is for callers inside the service: asking the same question twice merges anyway. */
   put(context:CapabilityContext,seed:QuestionSeed,key:string|null):Promise<Result<'putQuestion'>>;
-  /** With a round, at most `perRound` different questions of the self lane are handed out in it. */
+  /** Of the kind that `nextInTurn` names, the one that waited longest. With a round, at most `perRound` different questions of the self lane are handed out in it. */
   take(context:CapabilityContext,request:Request<'takeQuestion'>,key:string|null,self?:{round:number;perRound:number}):Promise<{question:Question;lease:Lease}|null>;
   /**
    * Hands a question back without a source. The words are kept in any case; the question itself only moves with a lease that holds. Whoever may not read the
@@ -91,12 +109,12 @@ export type PassedBy=Readonly<Record<string,NothingFound['why']>>;
 /** What the ledger remembers beside a question: how many rounds in a row brought nothing, the impact it had before that lowered it, and who passed it by. */
 export interface Counts {dryRounds:number;impactWas:Question['impact']|null;passedBy:PassedBy}
 export const takerKey=(principalId:string,taker:string):string=>JSON.stringify([principalId,taker]);
-/** Something new came up: it is worth another look, also to those who found nothing. What somebody cannot do they still cannot. */
+/** What somebody cannot do they still cannot, whatever has come up since. */
 export const stillCannot=(passedBy:PassedBy):PassedBy=>Object.fromEntries(Object.entries(passedBy).filter(([,why])=>why==='cannot_do'));
 /** Something new came up, or somebody asked again: the question is worth what it was worth before. */
 export const raiseAgain=(question:Question,{impactWas}:Pick<Counts,'impactWas'>):Question=>impactWas===null?question:{...question,impact:impactWas};
-/** Something new for a question, wherever it stands. One that was put aside is asked again; one with an answer keeps it. */
-export const comeBack=(question:Question,counts:Counts):{question:Question}&Counts=>({question:raiseAgain(question.state==='parked'?moveQuestion(question,'waiting'):question,counts),dryRounds:0,impactWas:null,passedBy:stillCannot(counts.passedBy)});
+/** Something new for a question, wherever it stands. One that was put aside is asked again; one with an answer keeps it. If it was put aside because nobody could do it, all of them are asked again, for with what is new they may. */
+export const comeBack=(question:Question,counts:Counts):{question:Question}&Counts=>({question:raiseAgain(question.state==='parked'?moveQuestion(question,'waiting'):question,counts),dryRounds:0,impactWas:null,passedBy:cannotBeDone(counts.passedBy)?{}:stillCannot(counts.passedBy)});
 /** One more round is over for a question that was out, and it stays open. At the lowest it could sink no further and would be handed out for ever, so there it is put aside. */
 export function afterRound(question:Question,{dryRounds,impactWas,passedBy}:Counts,foundNew:boolean):{question:Question}&Counts{
   const back=moveQuestion(question,'waiting'),was=impactWas??question.impact;
@@ -114,14 +132,15 @@ export function afterDigest(question:Question,{lostDigests,...counts}:Counts&{lo
   const lost=lostDigests+1,parked=lost>=LOST_DIGESTS;
   return {...counts,question:moveQuestion(question,parked?'parked':'waiting'),lostDigests:lost,passedBy:parked?stillCannot(counts.passedBy):counts.passedBy};
 }
-/** Looked and found nothing: that was a round without anything new. Not something this taker can do: that says nothing about the question, until enough of them have said it. */
+/** Looked and found nothing: that was a round without anything new. Not something this taker can do: that says nothing about the question, until enough of them have said it. Put aside for that, it keeps who they were, for a person to see. */
 export function backWithNothing(question:Question,counts:Counts,why:NothingFound['why'],who:string):{question:Question}&Counts{
   const passedBy={...counts.passedBy,[who]:why};
   if(why==='not_found')return afterRound(question,{...counts,passedBy},false);
-  return cannotBeDone(passedBy)?{...counts,question:moveQuestion(question,'parked'),passedBy:{}}:{...counts,question:moveQuestion(question,'waiting'),passedBy};
+  return cannotBeDone(passedBy)?{...counts,question:moveQuestion(question,'parked'),passedBy:stillCannot(passedBy)}:{...counts,question:moveQuestion(question,'waiting'),passedBy};
 }
-/** Identities are counted, not names. One that has many helpers is one, whatever names it gives them, or it could put aside by itself what a person asked. */
-export const cannotBeDone=(passedBy:PassedBy):boolean=>new Set(Object.keys(stillCannot(passedBy)).map(key=>(JSON.parse(key) as [string,string])[0])).size>=ENOUGH_CANNOT;
+/** How many cannot do it. Identities are counted, not names. One that has many helpers is one, whatever names it gives them, or it could put aside by itself what a person asked. */
+export const howManyCannot=(passedBy:PassedBy):number=>new Set(Object.keys(stillCannot(passedBy)).map(key=>(JSON.parse(key) as [string,string])[0])).size;
+export const cannotBeDone=(passedBy:PassedBy):boolean=>howManyCannot(passedBy)>=ENOUGH_CANNOT;
 /** Whether whoever asks again is a person, or found something wrong. The library only wondering again raises nothing. */
 export const asksInEarnest=(from:Origin):boolean=>LANE_OF_ORIGIN[from]!=='self';
 /** Every question today is one to find something out for. Whoever can only write reports has nothing to write yet. */

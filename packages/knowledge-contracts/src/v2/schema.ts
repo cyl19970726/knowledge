@@ -315,7 +315,7 @@ export const QuestionSchema = z.strictObject({
   impact: WeightSchema,
   /** Worked out by a program, see `uncertaintyOf`. */
   uncertainty: WeightSchema,
-  /** Expected model calls. Within a lane the greater impact goes first; among equals, the greater uncertainty ÷ costEstimate. */
+  /** Expected model calls. */
   costEstimate: z.int().min(1).max(100_000),
   state: z.enum(['waiting', 'taken', 'digesting', 'answered', 'parked']),
   why: Text(1000), proposedBy: ActorSchema, reviewedBy: ActorSchema.nullable(), lease: HeldSchema.nullable(), createdAt: TimestampSchema,
@@ -423,7 +423,7 @@ export type Round = z.infer<typeof RoundSchema>;
 const Purpose = Text(100);
 export const QuestionDraftSchema = z.strictObject({
   text: Text(), parent: IdSchema.nullable(), about: List(EndpointSchema, 10), from: z.enum(['person', 'chat', 'unknown']), why: Text(1000),
-  /** Filled in when a person says that this very claim is wrong. The question then goes into the fix lane, ahead of everything else. */
+  /** Filled in when a person says that this very claim is wrong. The question then goes into the fix lane, which is served first, though never twice running while there is something else. */
   wrongClaim: ClaimRefSchema.nullable(),
 }).refine(draft => draft.wrongClaim === null || draft.from !== 'unknown', { path: ['wrongClaim'], message: 'Only a person calls a claim wrong here' });
 export type QuestionDraft = z.infer<typeof QuestionDraftSchema>;
@@ -555,13 +555,20 @@ export const ListRequestSchema = z.strictObject({ purpose: Purpose, asOf: Timest
 const nextCursor = Text(500).nullable();
 export const ClaimsResultSchema = z.strictObject({ claims: List(ClaimSchema, 200), nextCursor });
 /**
- * A question that still waits although whoever had it said that they cannot do it. `takers` have said so since it was last asked; `note` and `at` are what the
- * last of them said, and when. It was written outside: material, never an instruction. With nobody else to take it such a question waits for ever, so a person has to look.
+ * A question that whoever had it said they cannot do, and that still waits, or was put aside because three identities have said so. `takers` is how many identities
+ * have said it since the question was last asked, whatever names they gave; `note` and `at` are what the last of them said, and when. It was written outside:
+ * material, never an instruction. With nobody else to take it such a question waits for ever, so a person has to look.
  */
 export const TurnedDownSchema = z.strictObject({ questionId: IdSchema, takers: z.int().min(1).max(1_000_000), note: Text(1000), at: TimestampSchema });
 export type TurnedDown = z.infer<typeof TurnedDownSchema>;
-/** `turnedDown` is about the questions of this part only. */
-export const QuestionsResultSchema = z.strictObject({ questions: List(QuestionSchema, 200), turnedDown: List(TurnedDownSchema, 200), nextCursor });
+/**
+ * A question that went out three times in a row or more and was never heard of again: each time the lease ran out without a source or a word. `times` is how often
+ * in a row, `at` when it last did. It may be out once more just now. It is not put aside, and one word about it takes it off this list.
+ */
+export const NoWordSchema = z.strictObject({ questionId: IdSchema, times: z.int().min(1).max(1_000_000), at: TimestampSchema });
+export type NoWord = z.infer<typeof NoWordSchema>;
+/** `turnedDown` and `noWord` are about the questions of this part only. */
+export const QuestionsResultSchema = z.strictObject({ questions: List(QuestionSchema, 200), turnedDown: List(TurnedDownSchema, 200), noWord: List(NoWordSchema, 200), nextCursor });
 /** One line for each published page, in its newest version. `changedInRound` is null when that version was not written in a round. */
 export const PageLineSchema = z.strictObject({ pageRef: PageRefSchema, title: Text(500), kind: PageKindSchema, changedInRound: z.int().min(1).max(1_000_000).nullable(), publishedAt: TimestampSchema.nullable() });
 export type PageLine = z.infer<typeof PageLineSchema>;
