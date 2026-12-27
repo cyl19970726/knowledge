@@ -26,6 +26,8 @@ const all = (css: string): Item[] => page.querySelectorAll(css), words = () => a
 const button = (name: string): Item => all('button').find(item => item.textContent === name) ?? assert.fail(`no button ${name}: ${words()}`);
 const buttons = () => all('.dm-main button').map(item => item.textContent);
 const onMap = () => all('.dm-phone').length > 0;
+/** The name of the tab follows what is drawn, a moment later. */
+const tab = (name: string) => until(() => page.title === name, `the tab says ${page.title}, not ${name}`);
 function begin(hash = '') {
   openPage(HERE + hash);
   page.title = '知库'; page.focused = null;
@@ -51,7 +53,7 @@ test('an address with a topic of another library: the first topic of this one, o
   press(button('去第一道题'));
   await until(onMap, 'the first topic');
   assert.equal(location.hash, '', 'and nothing of the other library is left in the address');
-  assert.equal(page.title, NAMED);
+  await tab(NAMED);
   await until(() => page.activeElement !== page.body, 'the focus');
   close();
   // Each of the three ways in leads there too.
@@ -69,24 +71,24 @@ test('an address with a topic of another library: the first topic of this one, o
 test('a wrong file after the token has run out: only what is wrong with it is said, and the tab no longer names the topic of the page that is gone', async () => {
   await begin();
   await choose('nonsense');
-  assert.equal(words(), '知库这不是连接文件选连接文件');
+  await until(() => words() === '知库这不是连接文件选连接文件', 'what is wrong with the file');
   await choose(file('one'));
   await until(onMap, 'the home page');
-  assert.equal(page.title, NAMED);
+  await tab(NAMED);
   known = 'two';
   press(button('页'));
-  await until(() => words().includes('连接过期了'), 'run out');
-  assert.deepEqual(all('.dm-main .dm-kind').map(item => item.textContent), ['连接过期了，页没读到选连接文件']);
+  const said = (only: string) => until(() => all('.dm-main .dm-kind').map(item => item.textContent).join('|') === only, only);
+  await said('连接过期了，页没读到选连接文件');
   await choose('nonsense');
-  assert.deepEqual(all('.dm-main .dm-kind').map(item => item.textContent), ['这不是连接文件选连接文件']);
+  await said('这不是连接文件选连接文件');
   assert.equal(page.title, NAMED, 'the page is still there');
   // One that is well formed and opens nothing.
   await choose(file('three'));
   await until(() => words() === '知库这份连接文件进不去选连接文件', 'not let in');
-  assert.equal(page.title, '知库');
+  await tab('知库');
   await choose(file('two'));
   await until(() => all('.dm-entry').length > 0, 'the list that was open');
-  assert.equal(page.title, NAMED);
+  await tab(NAMED);
 });
 
 test('after reading again the focus goes to what came, unless the reader has pressed somewhere meanwhile, be it on nothing', async () => {
