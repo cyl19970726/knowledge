@@ -4,8 +4,8 @@ import {createHash,randomUUID} from 'node:crypto';
 import type {Server} from 'node:http';
 import pg from 'pg';
 import {SourceUpsertSchema,type Cost,type KnowledgeRef} from '@commerce/knowledge-contracts';
-import {DEFAULT_RULES,EnvelopeV2Schema,UnfinishedSchema,V2_PORTS,type Claim,type Question,type Round,type Rules,type Unfinished} from '@commerce/knowledge-contracts/v2';
-import {ProviderOutputError,claimFingerprint,type Answer,type CapabilityContext,type ClaimModels,type LibraryModels,type NamedSubmission,type ProposedClaim,type WrittenClaim} from '@commerce/knowledge-application';
+import {DEFAULT_RULES,EnvelopeV2Schema,UnfinishedSchema,V2_PORTS,type Claim,type DriverMap,type Question,type Round,type Rules,type Unfinished} from '@commerce/knowledge-contracts/v2';
+import {ProviderOutputError,claimFingerprint,type Answer,type CapabilityContext,type ClaimModels,type LibraryModels,type NamedSubmission,type PlaceLine,type PlacedRow,type ProposedClaim,type WrittenClaim} from '@commerce/knowledge-application';
 import {createPgClaimLookup,createPgLibrarySources,createPgMap,createPgQuestions,createPgRounds,createPgSourceRegistry} from '@commerce/knowledge-service-adapter';
 import {cutPassages} from '@commerce/knowledge-core/passages';
 import {assertKnowledgeWriterAuthority,type KnowledgeWriterGrant} from '@commerce/knowledge-core/writer-authority';
@@ -24,12 +24,15 @@ const DONE={last:true,submissions:[],notes:[],unfinished:false};
 
 /**
  * The writer takes every passage that begins with a mark: `事实：甲` is a fact, `不对：甲｜乙` says 乙 against the known claim 甲, `同样：甲` says 甲 once more.
+ * `箭头：甲→乙` says that 甲 holds back 乙, and `spots` where that lands, by the name 甲: nothing is said of one that is not in it, and the reviewer turns down what is in `turnedDown`.
  * `疑问：甲？` leaves 甲 open, and it came up with the claim of the same passage. `甲说，` names the speaker, and `甲原名乙` a new name. The reviewer passes everything. `before` runs ahead of each step. Of a proposal that answers to
  * `torn` one claim could not be used.
  */
 const SMALL='claude-haiku-5-5',LARGE='claude-sonnet-5-6';
 function scripted(before:(step:keyof ClaimModels,text:string,signal:AbortSignal)=>Promise<void>|void=()=>undefined,torn:(text:string)=>boolean=()=>false){
-  const seen:{step:string;model:string;round:string;lane:string;operation:string}[]=[];
+  const seen:{step:string;model:string;round:string;lane:string;operation:string}[]=[],spots:Record<string,Partial<PlaceLine>>={},turnedDown=new Set<string>(),known:string[][]=[];
+  const passes:ClaimModels['review'] extends (input:infer I)=>Promise<Answer<infer O>>?(input:I)=>O:never=({claims})=>claims.map(({id,draft,statedIn:[at]})=>({claimId:id as `n${number}`,verdict:'pass',...draft.drives?{arrow:'stated',arrowQuote:{at:at as `S${number} p${number}`,quote:draft.drives.from.name}}:{arrow:'not_an_arrow',arrowQuote:null},
+    mustFix:[],minor:[],missedOpposes:[],numbers:[],lookedAt:[]}));
   const models=(names:{writer:string;reviewer:string}):LibraryModels=>({...names,forRound(round,begin):ClaimModels{
     const step=<I,O>(name:keyof ClaimModels,textOf:(input:I)=>string,answer:(input:I)=>O)=>async(input:I):Promise<Answer<O>>=>{
       const model={read:SMALL,compare:SMALL,propose:names.writer,mend:names.writer,review:names.reviewer,recheck:LARGE,place:SMALL,checkPlaces:LARGE}[name],{call,end}=await begin({step:name,model});seen.push({step:name,model,round,lane:call.lane,operation:call.operationId});
@@ -39,15 +42,18 @@ function scripted(before:(step:keyof ClaimModels,text:string,signal:AbortSignal)
       read:step('read',input=>input.passages.map(item=>item.text).join('\n'),input=>({kind:'report' as const,side:null,mentions:[],passages:input.passages.map(({id,text})=>({id,heardFrom:/(\S+?)说，/.exec(text)?.[1]?.replace(/^.*：/,'')??input.source.publisher})),
         renamed:input.passages.flatMap(({id,text})=>{const found=/(合成\S+?)原名(合成[^。]+)/.exec(text);return found?[{name:found[1]!,was:found[2]!,passage:id}]:[];})})),
       propose:step('propose',({desk,main})=>desk.passages().filter(({at})=>at.startsWith(`${main} `)).map(({text})=>text).join('\n'),({desk,main})=>({unknowns:desk.passages().filter(({at})=>at.startsWith(`${main} `)).flatMap(({text},index)=>[...text.matchAll(/疑问：([^？]+？)/g)].map(([,open])=>({text:open!,claim:/^(?:事实|不对|同样)：/.test(text)?`n${index+1}`:null}))),commandPassages:[],claims:desk.passages().filter(({at})=>at.startsWith(`${main} `)).flatMap(({at,text},index):ProposedClaim[]=>{
-        const [,mark,said,other]=/^(事实|不对|同样)：([^｜。]+)(?:｜([^。]+))?/.exec(text)??[];if(!mark)return [];
+        const [,mark,said,other]=/^(事实|不对|同样|箭头)：([^｜。]+)(?:｜([^。]+))?/.exec(text)??[];if(!mark)return [];
+        if(mark==='箭头'){const [from,to]=said!.split('→') as [string,string];return [{id:`n${index+1}`,text:`${from}，拦着${to}`,kind:'drives',scope:null,happened:null,due:null,supports:[at] as ProposedClaim['supports'],opposes:[],because:[],old:null,
+          drives:{from,to,direction:'holds_back',weight:2,statedIn:[at] as ProposedClaim['supports']},number:null,forecast:null,view:null}];}
         const known=desk.claims().find(item=>item.claim.text===said)?.label;assert.ok(mark==='事实'||known,`the desk lacks ${said}`);
         return [{id:`n${index+1}` as ProposedClaim['id'],text:other??said!,kind:'fact',scope:null,happened:null,due:null,supports:[at] as ProposedClaim['supports'],opposes:[],because:[],
           old:mark==='事实'?null:{claim:known as `C${number}`,how:mark==='不对'?'against':'same'},drives:null,number:null,forecast:null,view:null}];})})),
       mend:step('mend',()=>'',()=>({claims:[],unknowns:[],commandPassages:[]})),compare:step('compare',()=>'',()=>({howCountedA:null,howCountedB:null,same:'unknown' as const,differsIn:[]})),
-      review:step('review',()=>'',({claims})=>claims.map(claim=>({claimId:claim.id as `n${number}`,verdict:'pass' as const,arrow:'not_an_arrow' as const,arrowQuote:null,mustFix:[],minor:[],missedOpposes:[],numbers:[],lookedAt:[]}))),
-      recheck:step('recheck',()=>'',()=>assert.fail('there is no arrow here')),place:step('place',()=>'',()=>assert.fail('there is no arrow here')),checkPlaces:step('checkPlaces',()=>'',()=>assert.fail('there is no arrow here')),
+      review:step('review',()=>'',passes),recheck:step('recheck',()=>'',passes),
+      place:step('place',({arrows})=>arrows.map(({claim})=>claim.text).join('\n'),({arrows,known:there})=>{known.push([...there]);return arrows.flatMap(({n,claim})=>{const said=spots[claim.drives!.from.name];return said?[{n,lands:true,where:'东湾',what:'合成的事',cause:'合成的缘故',sure:true,...said}]:[];});}),
+      checkPlaces:step('checkPlaces',()=>'',({arrows})=>arrows.map(({n,claim})=>{const no=turnedDown.has(claim.drives!.from.name);return {n,ok:!no,wrong:no?'合成的不对':null};})),
     };}});
-  return {models,seen};
+  return {models,seen,spots,turnedDown,known};
 }
 const inSchema=async(run:(pool:pg.Pool)=>Promise<void>)=>{
   const admin=new pg.Pool({connectionString:url!,max:2}),schema=`v2_rounds_${randomUUID().replaceAll('-','')}`;
@@ -129,6 +135,69 @@ dbTest('what another source says for or against a claim ends up with it, and one
     assert.deepEqual((await standing())[1],['青石港的三号吊机坏了','contested',1,2,1,'more_opposition'],'worked out again at the start of the next round');
   });
 });
+const spotsOf=(map:DriverMap)=>map.nodes.slice(1).map(({name,kind,layer})=>[name,kind,layer]);
+dbTest('the arrows of a source are placed under the topic somebody asked before it is through, and two that no name brings together meet there',{timeout:90_000},async()=>{
+  const script=scripted();await withLibrary(script,async({hand,ask,claims,rounds,api,pool,send,clock})=>{
+    const topic=await ask('什么在拖慢青石国的新码头？',{about:[{name:'青石国的新码头',pageRef:null}]}),under=await ask('吊机的事？',{parent:topic,from:'unknown'}),other=await ask('什么在推着电动渡轮？');
+    const map=async():Promise<DriverMap>=>(await send('person','map',{questionId:topic})).data,rows=async(topicId=topic)=>(await pool.query<{from:string;question_id:string;placement:PlacedRow}>(`SELECT c.draft#>>'{drives,from,name}' AS from,p.question_id,p.placement FROM ccl_knowledge_placements p JOIN ccl_knowledge_claims c ON c.id=p.claim_id AND c.version=p.claim_version WHERE p.question_id=$1 ORDER BY p.seq`,[topicId])).rows;
+    const settle=async(...given:Parameters<Library['hand']>)=>{const got=await hand(...given);await api.rounds!.idle();clock.at+=1000;return (await pool.query('SELECT state,done_parts,to_place,failures FROM ccl_knowledge_digest_jobs WHERE id=$1',[got.job!.id])).rows[0];};
+    const done={state:'done',done_parts:1,to_place:false,failures:0};Object.assign(script.spots,{吊机坏了:{cause:'吊机坏了',what:'装不了船'},焊工返乡:{cause:'缺焊工'},新码头用钢:{lands:false,where:null,what:null},缺图纸:{},潮位不够:{what:'停了 9 天'}});script.turnedDown.add('缺图纸');
+    assert.deepEqual(await settle('箭头：吊机坏了→东湾码头二期装船能力。',{questionId:under}),done);
+    assert.deepEqual(script.seen.map(({step,model})=>[step,model]),[['read',SMALL],['propose',LARGE],['review',SMALL],['recheck',LARGE],['place',SMALL],['checkPlaces',LARGE]]);assert.equal(new Set(script.seen.map(({operation})=>operation)).size,6);
+    assert.deepEqual((await rounds(topic))[0]!.spent.modelCalls,{state:'known',value:6});
+    const by={principalId:'library-writer',kind:'agent',model:SMALL},reviewedBy={principalId:'library-reviewer',kind:'agent',model:LARGE},[first]=await claims();
+    assert.deepEqual(await rows(),[{from:'吊机坏了',question_id:topic,placement:{claim:{id:first!.id,version:first!.version},questionId:topic,lands:true,where:'东湾',what:'装不了船',cause:'吊机坏了',sure:true,by,reviewedBy,wrong:null}}],'under the topmost question that a person asked');
+    // Fetched for nothing in particular, it goes under what people most want to hear.
+    await settle('箭头：焊工返乡→东湾新泊位开工时间。\n\n箭头：新码头用钢→全国钢价。\n\n箭头：缺图纸→东湾会审。\n\n箭头：潮位不够→东湾进港。');
+    assert.deepEqual([(await rows()).slice(1).map(({from,placement:{lands,wrong}})=>[from,lands,wrong]).sort(),script.known],[[['新码头用钢',false,null],['焊工返乡',true,null],['缺图纸',true,'合成的不对']].sort(),[[],['东湾']]]);
+    const shown=await map();assert.deepEqual([spotsOf(shown),shown.edges.map(({to,what})=>[to,what]),shown.unplaced.length],[[['东湾','place',1],['吊机坏了','thing',2],['焊工返乡','thing',2]],[['place:东湾','装不了船'],['place:东湾','合成的事']],2]);assert.equal((await claims()).length,5);
+    const notes=async()=>(await pool.query(`SELECT note->>'text' AS text FROM ccl_knowledge_digest_notes WHERE note->>'kind'='not_placed' ORDER BY seq`)).rows.map(({text})=>text);assert.deepEqual(await notes(),['这几个数，判断里没有：9 天']);
+    // What came in for another topic is asked about under that one, and so is what came in for none. The arrow that got no row is asked about with the next source of its own.
+    await settle('箭头：油价涨了→渡轮换电池。',{questionId:other});assert.deepEqual([(await rows()).length,(await rows(other)).some(({from})=>from==='吊机坏了'||from==='油价涨了')],[4,false]);assert.deepEqual([script.known.at(-1),script.seen.at(-1)!.step],[[],'checkPlaces']);
+    script.spots.潮位不够={what:'进不了港'};await settle('事实：合成的闲话。',{questionId:topic});assert.deepEqual([(await rows()).at(-1)!.from,(await map()).nodes.length,script.known.at(-1)],['潮位不够',5,['东湾']]);
+    await assert.rejects(pool.query(`UPDATE ccl_knowledge_placements SET question_id='x'`),/KNOWLEDGE_WRITER_REVOKED|append only/);await assert.rejects(pool.query('DELETE FROM ccl_knowledge_placements'),/KNOWLEDGE_WRITER_REVOKED|append only/);
+  });
+});
+dbTest('without a model to place them the claims are in all the same, and the arrows are placed as soon as one can be asked again',{timeout:90_000},async()=>{
+  let away:string|null='MODEL_RATE_LIMITED';const script=scripted(step=>{if(step==='place'&&away)throw new ProviderOutputError(away as 'MODEL_RATE_LIMITED','synthetic',{cost:COST,modelReturned:null,requestId:null});});
+  await withLibrary(script,async({hand,ask,claims,api,pool,send,clock})=>{
+    const topic=await ask('什么在拖慢青石国的新码头？',{about:[{name:'青石国的新码头',pageRef:null}]}),shown=async()=>spotsOf((await send('person','map',{questionId:topic})).data),job=async(id:string)=>(await pool.query('SELECT state,done_parts,to_place,failures,reason FROM ccl_knowledge_digest_jobs WHERE id=$1',[id])).rows[0];
+    Object.assign(script.spots,{吊机坏了:{},焊工返乡:{},浓雾:{where:'西湾'}});const first=(await hand('箭头：吊机坏了→东湾码头二期装船能力。\n\n箭头：贷款贵→青石国的新码头。',{questionId:topic})).job!.id;await api.rounds!.idle();
+    assert.deepEqual([(await claims()).length,await shown(),await job(first)],[2,[['贷款贵','thing',1]],{state:'queued',done_parts:1,to_place:true,failures:0,reason:'MODEL_RATE_LIMITED: synthetic'}],'by their names, as ever');
+    away=null;const second=(await hand('箭头：焊工返乡→东湾新泊位开工时间。',{questionId:topic})).job!.id;await api.rounds!.idle();clock.at+=1000;
+    assert.deepEqual([await shown(),await job(first),(await job(second)).state],[[['贷款贵','thing',1],['东湾','place',1],['吊机坏了','thing',2],['焊工返乡','thing',2]],{state:'done',done_parts:1,to_place:false,failures:0,reason:null},'done']);
+    assert.deepEqual(script.seen.map(({step})=>step),['read','propose','review','recheck','place','place','checkPlaces','read','propose','review','recheck','place','checkPlaces'],'nothing is read twice');
+    // An answer that is no good is tried once more. Then the source is through, and its arrow waits for the next one.
+    away='PROVIDER_OUTPUT_INVALID';const third=(await hand('箭头：浓雾→西湾靠泊。',{questionId:topic})).job!.id;await api.rounds!.idle();
+    assert.deepEqual([await job(third),(await claims()).length,(await shown()).length],[{state:'done',done_parts:1,to_place:false,failures:2,reason:'PROVIDER_OUTPUT_INVALID: synthetic'},4,4]);assert.deepEqual(script.seen.slice(-2).map(({step})=>step),['place','place']);
+    away=null;await hand('事实：合成的闲话。',{questionId:topic});await api.rounds!.idle();assert.deepEqual((await shown()).filter(([,kind])=>kind==='place'),[['东湾','place',1],['西湾','place',1]]);
+  });
+});
+dbTest('only the attempt that has the placing now writes it down, no kind of model checks itself, and no row is seen from another space',{timeout:90_000},async()=>{
+  await withLibrary(null,async({port,keep,context,pool,writerGrant,clock})=>{
+    const store=port(),here={person:context('person'),writer:context('writer')},there={person:elsewhere(here.person),writer:elsewhere(here.writer)},questions=createPgQuestions(pool,{writerGrant,now:()=>new Date(clock.at)}),end=(name:string)=>({name,pageRef:null});let sources=0;
+    const topicOf=async(side:typeof here)=>(await questions.put(side.person,{text:'什么在拖慢青石国的新码头？',parent:null,about:[end('青石国的新码头')],from:'person',why:'synthetic',wrongClaim:null},null)).question.id,job=async()=>(await pool.query('SELECT state,to_place,failures FROM ccl_knowledge_digest_jobs ORDER BY seq DESC LIMIT 1')).rows[0];
+    const begun=async(side:typeof here,from:string)=>{const sourceRef=await keep(`合成的由头 ${++sources}`,side.person);await store.enqueue(side.person,{sourceRef,questionId:null,leaseId:null});const task=(await store.next(side.writer))!;
+      const draft=factFrom(side.writer,sourceRef,`${from}，拦着东湾`,{kind:'drives',drives:{from:end(from),to:end(`${from}的那一头`),direction:'holds_back',weight:2,statedIn:[{sourceRef,passage:'p1'}]}});
+      const left=await store.finish(side.writer,task,{...DONE,submissions:[{id:'n1',made:{id:randomUUID(),version:randomUUID()},draft,searchedAgainst:null,reviewedDraft:claimFingerprint(draft,null),reviewedBy:{principalId:'library-reviewer',kind:'agent',model:SMALL}}]});return {task,left:left!};};
+    const row=({left:{topic,arrows:[claim]}}:Awaited<ReturnType<typeof begun>>,checker=LARGE):PlacedRow=>({claim:{id:claim!.id,version:claim!.version},questionId:topic.id,lands:true,where:'东湾',what:'合成的事',cause:'合成的缘故',sure:true,by:{principalId:'library-writer',kind:'agent',model:SMALL},reviewedBy:{principalId:'library-reviewer',kind:'agent',model:checker},wrong:null});
+    const taken=(error:{code?:string})=>error.code==='DIGEST_PART_TAKEN',kept=async(side:typeof here,questionId:string)=>(await createPgMap(pool).history(side.person,{questionId})).places.map(({at})=>Date.parse(at)-T0);
+    const mine=await topicOf(here),theirs=await topicOf(there),one=await begun(here,'吊机坏了');assert.deepEqual([one.left.topic.id,await job()],[mine,{state:'running',to_place:true,failures:0}]);
+    await store.giveBack(here.writer,one.task,'again','SYNTHETIC: synthetic');await assert.rejects(store.place(here.writer,one.task,{rows:[row(one)],notes:[]}),taken);
+    // It comes back with nothing to read, and what is left to place is worked out anew.
+    const again=(await store.next(here.writer))!;assert.deepEqual([again.job,again.part],[one.task.job,1]);
+    const left=await store.finish(here.writer,again,DONE);assert.deepEqual(left!.arrows.map(({id})=>id),[one.left.arrows[0]!.id]);clock.at-=1000;await store.place(here.writer,again,{rows:[row(one)],notes:[]});await assert.rejects(store.place(here.writer,again,{rows:[row(one)],notes:[]}),taken);
+    assert.deepEqual([await kept(here,mine),await kept(there,mine),await kept(there,theirs)],[[0],[],[]],'a clock that was set back dates nothing before what is there');clock.at+=1000;
+    const other=await begun(there,'焊工返乡');assert.deepEqual([other.left.topic.id,other.left.arrows.length,other.left.known],[theirs,1,[]],'the arrow next door is none of theirs');
+    await store.place(there.writer,other.task,{rows:[row(other,SMALL)],notes:[]});assert.deepEqual([await kept(there,theirs),(await pool.query(`SELECT note->>'kind' AS kind,note->>'text' AS text FROM ccl_knowledge_digest_notes`)).rows],[[],[{kind:'not_placed',text:'归位的和审的是同一家，不收'}]]);
+    const lax=createPgRounds(pool,{writerGrant,now:()=>new Date(clock.at),sameModelSpaces:[ELSEWHERE]}),third=await begun(there,'缺图纸');assert.equal(third.left.arrows.length,2,'the one that was refused is asked about again');
+    await lax.place(there.writer,third.task,{rows:[row(third,SMALL)],notes:[]});assert.deepEqual([(await kept(there,theirs)).length,(await kept(here,mine)).length],[1,1]);
+    // Whoever dies while placing loses no source over it.
+    const last=await begun(here,'浓雾');await store.alone(here.person.scope,async()=>{assert.deepEqual(await job(),{state:'queued',to_place:true,failures:1});assert.ok(await store.finish(here.writer,(await store.next(here.writer))!,DONE));});
+    await store.alone(here.person.scope,async()=>{assert.deepEqual(await job(),{state:'done',to_place:false,failures:2});});
+    assert.equal(last.left.known.map(({where})=>where).join(),'东湾');
+  });
+});
 dbTest('a bad answer is tried once more, then the source is left for a person until it is handed in again',{timeout:90_000},async()=>{
   let bad=true;const invalid=()=>{throw new ProviderOutputError('PROVIDER_OUTPUT_INVALID','synthetic',{cost:COST,modelReturned:SMALL,requestId:null});};
   const script=scripted((step,text)=>{if(bad&&step==='read'&&text.includes('坏的'))invalid();});
@@ -175,15 +244,15 @@ dbTest('no round and no day gets one call more than its limit, however many ask 
 });
 dbTest('the day keeps its calls apart by lane, and by the real day',{timeout:90_000},async()=>{
   await withLibrary(null,async({port,keep,context,clock,real,rounds,ask})=>{
-    const store=port({modelCallsPerDay:48,modelCallsPerRound:1000}),{scope}=context('person'),writer=context('writer'),questionId=await ask();
+    const store=port({modelCallsPerDay:56,modelCallsPerRound:1000}),{scope}=context('person'),writer=context('writer'),questionId=await ask();
     const queue=async(who:string,text:string)=>store.enqueue(context(who),{sourceRef:await keep(text),questionId:null,leaseId:null});
     await queue('feeder','合成一');await queue('person','合成二');await queue('feeder','合成三');
     const first=(await store.next(writer))!;assert.equal(first.lane,'person','what a person handed in goes first');const call=async(task=first)=>store.begin(scope,task,{step:'propose',model:'m'});
     for(let count=0;count<4;count++)await call();await store.finish(writer,first,DONE);
-    const second=(await store.next(writer))!;assert.equal(second.lane,'self');for(let count=0;count<12;count++)await call(second);
+    const second=(await store.next(writer))!;assert.equal(second.lane,'self');for(let count=0;count<14;count++)await call(second);
     await assert.rejects(call(second),(error:{code?:string})=>error.code==='MODEL_LANE_BUDGET_EXCEEDED','its half of the half');
     await store.finish(writer,second,DONE);assert.equal(await store.next(writer),null,'the third one does not fit into the day');
-    const [round]=await rounds(questionId);assert.deepEqual([round!.endedAt!==null,round!.spent.modelCalls,round!.spent.tokens.state],[true,{state:'known',value:16},'unknown'],'a call without an end counts, and nobody knows what it used');
+    const [round]=await rounds(questionId);assert.deepEqual([round!.endedAt!==null,round!.spent.modelCalls,round!.spent.tokens.state],[true,{state:'known',value:18},'unknown'],'a call without an end counts, and nobody knows what it used');
     assert.equal(await store.open(scope),false);clock.at+=DAY;assert.equal(await store.open(scope),false,'moving the library\'s clock buys no calls');
     real.at+=DAY;assert.equal(await store.open(scope),true);assert.equal((await store.next(writer))!.lane,'self');
   });
@@ -349,7 +418,7 @@ dbTest('a batch goes in together: what the gate turns away stays out with whatev
 });
 dbTest('what is left says itself why: whoever waits for a person comes first, and nobody hears of a source they may not read',{timeout:90_000},async()=>{
   await withLibrary(null,async({port,keep,context,ask,clock,real,send,pool,writerGrant})=>{
-    const store=port({modelCallsPerRound:14,modelCallsPerDay:26,roundsPerDay:2,personShare:0}),person=context('person'),writer=context('writer'),{scope}=person,questionId=await ask(),refs=new Map<string,KnowledgeRef>();
+    const store=port({modelCallsPerRound:16,modelCallsPerDay:28,roundsPerDay:2,personShare:0}),person=context('person'),writer=context('writer'),{scope}=person,questionId=await ask(),refs=new Map<string,KnowledgeRef>();
     const queue=async(name:string,who='person')=>{const sourceRef=await keep(`合成${name}`);const {id}=await store.enqueue(context(who),{sourceRef,questionId:null,leaseId:null});refs.set(id,sourceRef);return id;};
     const told=async(who='person')=>{const {count,items}=UnfinishedSchema.parse((await store.rounds(context(who),{questionId,limit:1})).unfinished);assert.equal(count,items.length);for(const item of items)assert.deepEqual(item.sourceRef,refs.get(item.job));return items.map(({job,state,why,reason})=>[job,state,why,reason]);};
     const spend=async(task:NonNullable<Awaited<ReturnType<typeof store.next>>>,calls:number)=>{for(let call=0;call<calls;call++)await (await store.begin(scope,task,{step:'read',model:'m'})).end({cost:COST,modelReturned:'m'});};
@@ -394,20 +463,20 @@ dbTest('two spaces share neither rounds nor calls, and where the writer is not a
     assert.equal((await send('person','putBack',{what:'source',title:'合成',source:upsert('合成','合成周刊'),features:{},questionId:null,leaseId:null},undefined,ELSEWHERE)).status,403);
   });
   await withLibrary(null,async({port,keep,context,pool,writerGrant})=>{
-    const store=port({modelCallsPerRound:12,modelCallsPerDay:12,roundsPerDay:1}),here={person:context('person'),writer:context('writer')},there={person:elsewhere(here.person),writer:elsewhere(here.writer)};
+    const store=port({modelCallsPerRound:14,modelCallsPerDay:14,roundsPerDay:1}),here={person:context('person'),writer:context('writer')},there={person:elsewhere(here.person),writer:elsewhere(here.writer)};
     const questions=createPgQuestions(pool,{writerGrant}),both=[here,there] as const,asked=new Map<unknown,string>(),jobs=new Map<unknown,string[]>(),look=async(side:typeof here)=>{const {rounds,unfinished}=await store.rounds(side.person,{questionId:asked.get(side)!,limit:100});
       return [rounds.map(round=>[round.round,round.endedAt!==null,round.spent.modelCalls.state==='known'&&round.spent.modelCalls.value]),unfinished.items.map(item=>[item.sourceRef.spaceId,item.why])];};
     for(const side of both){asked.set(side,(await questions.put(side.person,{text:'合成的问题？',parent:null,about:[],from:'person',why:'synthetic',wrongClaim:null},null)).question.id);
       const ids:string[]=[];for(const text of ['一','二'])ids.push((await store.enqueue(side.person,{sourceRef:await keep(`合成${text}`,side.person),questionId:null,leaseId:null})).id);jobs.set(side,ids);}
     const spaceId=here.person.scope.spaceId,task=(await store.next(here.writer))!;assert.equal(task.job,jobs.get(here)![0]);
-    for(let call=0;call<12;call++)await (await store.begin(here.person.scope,task,{step:'read',model:'m'})).end({cost:COST,modelReturned:'m'});await store.finish(here.writer,task,DONE);assert.equal(await store.next(here.writer),null);
-    assert.deepEqual([await look(here),await look(there)],[[[[1,true,12]],[[spaceId,'day_used_up']]],[[[1,false,0]],[[ELSEWHERE,'in_line'],[ELSEWHERE,'in_line']]]]);
+    for(let call=0;call<14;call++)await (await store.begin(here.person.scope,task,{step:'read',model:'m'})).end({cost:COST,modelReturned:'m'});await store.finish(here.writer,task,DONE);assert.equal(await store.next(here.writer),null);
+    assert.deepEqual([await look(here),await look(there)],[[[[1,true,14]],[[spaceId,'day_used_up']]],[[[1,false,0]],[[ELSEWHERE,'in_line'],[ELSEWHERE,'in_line']]]]);
     // One is worked in while the other is, and its round and its day are its own.
     await store.alone(here.person.scope,async()=>{assert.equal(await store.alone(there.person.scope,async()=>{
       const early=(await store.next(there.writer))!;assert.deepEqual([early.round,early.job,early.sourceRef.spaceId],[1,jobs.get(there)![0],ELSEWHERE]);
       await store.giveBack(there.writer,early,'later','SYNTHETIC: synthetic',{endRound:true});assert.equal(await store.open(there.person.scope),true,'the other one has had its round of the day, this one has not');
       const other=(await store.next(there.writer))!;assert.deepEqual([other.round,other.job],[2,early.job]);
-      for(let call=0;call<12;call++)await store.begin(there.person.scope,other,{step:'read',model:'m'});await assert.rejects(store.begin(there.person.scope,other,{step:'read',model:'m'}),(error:{code?:string})=>error.code==='MODEL_CALL_LIMIT_REACHED');
+      for(let call=0;call<14;call++)await store.begin(there.person.scope,other,{step:'read',model:'m'});await assert.rejects(store.begin(there.person.scope,other,{step:'read',model:'m'}),(error:{code?:string})=>error.code==='MODEL_CALL_LIMIT_REACHED');
       await store.finish(there.writer,other,DONE);}),true);});
     assert.equal(await store.next(there.writer),null);assert.deepEqual([await store.open(here.person.scope),await store.open(there.person.scope)],[false,false]);
   });
@@ -444,10 +513,10 @@ dbTest('only the attempt that has a part now writes it down or hands it back, an
 });
 dbTest('half done goes before not begun, and a call that never reached a model costs nothing',{timeout:90_000},async()=>{
   await withLibrary(null,async({port,keep,context,ask,rounds})=>{
-    const store=port({modelCallsPerRound:12}),person=context('person'),writer=context('writer'),{scope}=person,questionId=await ask();
+    const store=port({modelCallsPerRound:14}),person=context('person'),writer=context('writer'),{scope}=person,questionId=await ask();
     const [one,two]=[await store.enqueue(person,{sourceRef:await keep('合成一'),questionId:null,leaseId:null}),await store.enqueue(person,{sourceRef:await keep('合成二'),questionId:null,leaseId:null})];
     const first=(await store.next(writer))!;await store.finish(writer,first,{...DONE,unfinished:true});const second=(await store.next(writer))!;assert.deepEqual([first.job,second.job],[one.id,two.id]);
-    for(let call=0;call<13;call++)await (await store.begin(scope,second,{step:'read',model:'m'})).end({failed:new ProviderOutputError('MODEL_CALL_STOPPED','synthetic',{cost:{...COST,modelCalls:{state:'known',value:0}},modelReturned:null,requestId:null})});
+    for(let call=0;call<15;call++)await (await store.begin(scope,second,{step:'read',model:'m'})).end({failed:new ProviderOutputError('MODEL_CALL_STOPPED','synthetic',{cost:{...COST,modelCalls:{state:'known',value:0}},modelReturned:null,requestId:null})});
     assert.deepEqual((await rounds(questionId))[0]!.spent.modelCalls,{state:'known',value:0},'more of them than the round has calls');
     await store.finish(writer,second,{...DONE,last:false});await store.giveBack(writer,(await store.next(writer))!,'later','SYNTHETIC: synthetic',{endRound:true});
     assert.equal(await store.open(scope),true);const next=(await store.next(writer))!;assert.deepEqual([next.job,next.part],[two.id,1],'the other one came first, but nothing of it is done');

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DEFAULT_RULES,type Claim,type Source} from '@commerce/knowledge-contracts/v2';
 import {claimFingerprint,publishClaims,type CountableSource,type WrittenClaim} from '../src/claims.ts';
-import {CALLS_PER_PART,createSourceDigest,partsOf,type Answer,type ClaimForReview,type ClaimModels,type NamedSubmission} from '../src/source-digest.ts';
+import {CALLS_PER_PART,CALLS_TO_PLACE,createSourceDigest,partsOf,type Answer,type ClaimForReview,type ClaimModels,type NamedSubmission} from '../src/source-digest.ts';
 import {checkedAs,sentenceOf,type Comparison,type Misfit,type ProposedClaim,type Proposal,type Reading,type Verdict} from '../src/claim-writing.ts';
 import type {FeatureProposal} from '../src/source-features.ts';
 import type {AskedFor} from '../src/questions.ts';
@@ -442,7 +442,7 @@ test('nobody checks their own words, nobody claims to have searched what is not 
   const count=fact({kind:'number',number:{value:2,unit:'年',of:'新吊机到货',period:null,howCounted:null},old:{claim:'C1',how:'against'}}),nobody=()=>[],both=[drive(),count];
   const worst=library({proposal:{claims:both},mended:{claims:both.map(claim=>({...claim,text:`${claim.text}了`}))},reviews:[nobody,()=>[stated('n5'),flawed('n1')],nobody],rechecks:[nobody,()=>[stitched('n5')],nobody]},{sources:[other],claims:[old]}),end=await worst.run();
   assert.deepEqual(end.submissions.map(item=>item.id),['n5','n1','C1']);
-  assert.equal(worst.calls.length,CALLS_PER_PART,worst.calls.join(' '));
+  assert.equal(worst.calls.length,CALLS_PER_PART-CALLS_TO_PLACE,worst.calls.join(' '));
 });
 test('an arrow is looked at twice, and only both together let it through',async()=>{
   const two=library({proposal:{claims:[drive(),fact()]}}),{submissions,notes}=await two.run();
@@ -618,7 +618,7 @@ test('whatever the models say, the ledger takes the whole batch',async t=>{
     const bad=():Misfit[]=>odds()<.12?[{item:'verdict',id:pick([...names,'n9',null]),cell:'arrow',value:'"clear"'}]:[],commandPassages=odds()<.15?[pick([...labels,'[S1 p2]','第二段'])]:[],proposals=names.map(claimed),mended=some(names,.8).map(name=>odds()<.3?proposals[names.indexOf(name)]!:claimed(name)),round=library({proposal:{claims:proposals,commandPassages},mended:{claims:mended},reviews:turns,rechecks:turns,same:pick(['yes','no','no','unknown'] as const),differsIn:some(['of','unit','scope','period','howCounted','revised'] as const,.4),
       misfits:{propose:odds()<.05?[{item:'claim',id:pick(names),cell:'kind',value:'"cause"'}]:[],review:[bad(),bad(),bad(),bad()],recheck:[bad(),bad(),bad(),bad()]}},{sources:[customs],claims:held}),{submissions,notes}=await round.run();
     assert.equal(round.asked.propose.desk.claims().length,7,'all but the settled one and the one about something else');
-    assert.ok(round.calls.length<=CALLS_PER_PART,`seed ${seed}: ${round.calls.join(' ')}`);calls.set(round.calls.length,(calls.get(round.calls.length)??0)+1);
+    assert.ok(round.calls.length<=CALLS_PER_PART-CALLS_TO_PLACE,`seed ${seed}: ${round.calls.join(' ')}`);calls.set(round.calls.length,(calls.get(round.calls.length)??0)+1);
     // Held against what the reviewers said, not against what the digest made of it: whatever goes in was let through by one line of the last turn, and nothing else could be read into that turn.
     for(const step of ['review','recheck'] as const)for(const {id:name,draft} of submissions){
       if(!name.startsWith('n')||step==='recheck'&&checkedAs(draft,round.asked.propose.desk).statedIn===null)continue;

@@ -51,8 +51,10 @@ export interface DigestResult {submissions:NamedSubmission[];notes:DigestNote[];
 
 /** Passages that go to a model at once. A longer source is worked through a part at a time. */
 export const PART_CHARS=40_000;
-/** One part takes at most this many calls: read, write, mend and compare once each, and both reviews twice, before and after the mending. */
-export const CALLS_PER_PART=12;
+/** With the last part of a source its arrows are placed, and that is checked: one call each. */
+export const CALLS_TO_PLACE=2;
+/** One part takes at most this many calls: read, write, mend and compare once each, and both reviews twice, before and after the mending. Any part may be the last. */
+export const CALLS_PER_PART=12+CALLS_TO_PLACE;
 const MAX_CLAIMS=8,MAX_NEARBY=20,FOUND_PER_CLAIM=5,AROUND=2;
 export function partsOf<T extends {text:string}>(passages:readonly T[],limit=PART_CHARS):T[][]{
   const parts:T[][]=[];let size=0;
