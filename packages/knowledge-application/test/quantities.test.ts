@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {chineseNumber,maySay,notFound,numbersIn,readText,type Day,type Named} from '../src/quantities.ts';
+import {chineseNumber,maySay,notFound,numbersIn,partsIn,readText,type Day,type Named} from '../src/quantities.ts';
 import {seededRandom} from '../../../scripts/runtime/test-random.ts';
 
 /** Every sentence here is made up. */
@@ -237,6 +237,11 @@ test('a span that says its year only at the end says it for both of its ends, an
   const cell=(from:string,to:string,text:string)=>missing(claim('',{spans:[{from,to}]}),text,'2026-02-05');
   assert.deepEqual([cell('2025-01-01','2025-08-31','January 1 to August 31, 2025'),cell('2025-01-01','2025-08-31','January to August 2025'),cell('2025-04-01','2025-06-30','April 1 to June 30, 2025'),cell('2025-01-01','2025-12-31','from January 1 to December 31, 2025'),cell('2025-11-01','2026-01-31','November 1 to January 31, 2026'),cell('2025-01-01','2025-08-31','January 1 to August 30, 2025'),cell('2026-11-01','2026-01-31','November 1 to January 31, 2026')],
     [[],[],[],[],[],['2025 年 1 至 8 月'],['2026-11-01']]);
+});
+test('a text says of which months and years it speaks only in part, and whether that may be their last day',()=>{
+  for(const [text,parts] of [['4 月中旬起限流',[[null,4,false]]],['2026 年 4 月上旬',[[2026,4,false]]],['2026 年四月下旬',[[2026,4,true]]],['4 月初到 9 月底',[[null,4,false],[null,9,true]]],['2025 年底',[[2025,null,true]]],['2025 年中',[[2025,null,false]]],['2025 年春天',[[2025,null,false]]],['4 月第二周',[[null,4,false]]],
+    ['since mid-April 2026',[[2026,4,false]]],['in early April',[[null,4,false]]],['until late 2025',[[2025,null,true]]],['by the end of June 2025',[[2025,6,true]]],['late in April',[[null,4,true]]],['in the spring of 2025',[[2025,null,false]]],
+    ['2025 年中国船多',[]],['2026 年 4 月起限流',[]],['from April 2026',[]],['2026 年 4 月 16 日',[]],['the late ferry left in April 2026',[]]] as const)assert.deepEqual(partsIn(text).map(({year,month,late})=>[year,month,late]),parts,text);
 });
 test('every way to write a day, a month, a quarter, a half and the first months of a year is that block, and those of somebody’s books are not',()=>{
   const read=(text:string)=>readText(text,OUT).days.map(({year,half,quarter,first,month,day,unit,fiscal,elsewhere})=>[unit,year,half,quarter,first,month,day,fiscal,elsewhere]),ZH=['一','二','三','四','五','六','七','八','九','十','十一','十二'],EN=['January','February','March','April','May','June','July','August','September','October','November','December'],NTH=['first','second','third','fourth'],two=(value:number)=>String(value).padStart(2,'0');

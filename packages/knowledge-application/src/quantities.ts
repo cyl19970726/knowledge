@@ -302,6 +302,12 @@ export function readText(text:string,publishedAt:string|null=null,guess=true):{n
   const {numbers,rough,days}=readAll(text,publishedAt,guess);
   return {numbers:numbers.map(withoutPlace),rough:rough.map(({said})=>said),days:days.map(({ends:_ends,turned:_turned,months:_months,...day})=>withoutPlace(day))};
 }
+const PART_AFTER=/^份?的?\s*(?:(下旬|下半月|[底末])|[上中]旬|上半月|初|中(?!国)|[春夏秋冬]|第.{1,2}周)/u,PART_BEFORE=/\b(?:(late|end)|early|mid|middle|spring|summer|autumn|fall|winter)(?:\s+(?:in|of))?[\s-]+(?:[a-z]+\.?,?\s*(?:of\s+)?)?(?:\d{4})?$/iu;
+/** The months and years of which a text speaks only in part: mid-April, 4 月中旬, 2025 年底. `late`: it may be the last day. */
+export function partsIn(text:string):{year:number|null;month:number|null;late:boolean}[]{
+  const {plain,days}=readAll(text,null,false);
+  return days.flatMap(({year,month,unit,at,end})=>{const part=unit==='month'||unit==='year'?PART_AFTER.exec(plain.slice(end,end+8))??PART_BEFORE.exec(plain.slice(Math.max(0,at-16),end)):null;return part?[{year,month,late:part[1]!==undefined}]:[];});
+}
 /** Whatever the first one says of its day, the other one says as well. */
 const holds=(day:Day,there:Day)=>day.fiscal===there.fiscal&&UNITS.every(cell=>day[cell]===null||day[cell]===there[cell]);
 
