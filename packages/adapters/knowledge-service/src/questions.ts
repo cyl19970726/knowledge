@@ -6,6 +6,7 @@ import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {digest} from '@commerce/knowledge-core/utils';
 import {assertKnowledgeWriterAuthority,type KnowledgeWriterGrant} from '@commerce/knowledge-core/writer-authority';
 import {countAbove} from './claims.ts';
+import {HEARD} from './heard.ts';
 import {capabilityTransaction,installCapabilityWriterGuards,migrateCapabilityReceipts} from './transaction.ts';
 
 /**
@@ -45,9 +46,6 @@ function scoped(context:ReadContext):[string,string]{
 }
 const here='project_id=$1 AND space_id=$2';
 const until=`CASE question->>'state' WHEN 'taken' THEN (question#>>'{lease,expiresAt}')::timestamptz WHEN 'digesting' THEN digest_until END`;
-/** Who may hear a question. Once a person has asked the same, it is that person's and everybody hears it. */
-const HEARD=(question:string,reader:string)=>`(${question}->>'from'<>'unknown' OR ${question}#>>'{cameFrom,sourceRef,objectId}' IS NULL OR EXISTS(SELECT 1 FROM ccl_knowledge_source_heads h
-  WHERE h.project_id=$1 AND h.space_id=$2 AND h.object_id=${question}#>>'{cameFrom,sourceRef,objectId}' AND h.readers ? ${reader}))`;
 const due=`FROM ccl_knowledge_questions WHERE ${here} AND ${until}<=$3`;
 
 /** Read off the changes `c` of one question; `persons` are the origins that mean that a person asked. */

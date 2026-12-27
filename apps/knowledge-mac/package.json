@@ -1,0 +1,27 @@
+{
+  "name": "@commerce/knowledge-mac",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --config pages/vite.config.ts",
+    "typecheck": "tsc --noEmit",
+    "build": "vite build --config pages/vite.config.ts",
+    "test": "node --import tsx --test \"pages/test/*.test.ts\" \"pages/test/*.test.tsx\"",
+    "test:app": "shell/test.sh",
+    "app": "shell/build-app.sh"
+  },
+  "dependencies": {
+    "@commerce/knowledge-contracts": "*",
+    "react": "^19.3.0",
+    "react-dom": "^19.3.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^6.1.2",
+    "tsx": "^4.0.0",
+    "typescript": "~5.9.3",
+    "vite": "^8.3.4"
+  }
+}

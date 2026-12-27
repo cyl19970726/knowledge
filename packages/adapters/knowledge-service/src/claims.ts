@@ -5,6 +5,7 @@ import {aliasesOf,claimReaders,hiddenClaims,publishClaims,restateClaims,settleCl
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {digest} from '@commerce/knowledge-core/utils';
 import {assertKnowledgeWriterAuthority,type KnowledgeWriterGrant} from '@commerce/knowledge-core/writer-authority';
+import {foundForOf} from './heard.ts';
 import {fillFeatures,readCountableSources,signedNames} from './source-features.ts';
 import {capabilityTransaction,installCapabilityWriterGuards,migrateCapabilityReceipts} from './transaction.ts';
 
@@ -192,7 +193,7 @@ export function createPgClaims(pool:Pool,options:{writerGrant:KnowledgeWriterGra
       const {rows,nextCursor}=await page(context,'claims',request,after=>claimRows(client,args,{asOf:request.asOf??null,after,hidden,limit:request.limit+1}));
       // Nothing leans on a passage that was only searched, so the claim stays and just that passage goes.
       const searched=(found:Claim['searchedAgainst'])=>found&&{...found,passages:found.passages.filter(cite=>readable.has(cite.sourceRef.objectId))};
-      return {claims:rows.map(row=>claimOf({...row,searched_against:searched(row.searched_against)})),nextCursor};
+      return {claims:rows.map(row=>claimOf({...row,searched_against:searched(row.searched_against)})),foundFor:await foundForOf(client,args,rows,{asOf:request.asOf??null,reader:context.principal.id}),nextCursor};
     }),
     changes:(context,request)=>asReader(pool,context,async(client,args,_readable,hidden)=>{
       const {rows,nextCursor}=await page(context,'changes',request,async after=>(await client.query<ChangeRow>(`SELECT seq,claim_id,claim_version,from_state,standing->>'state' AS to_state,at,because

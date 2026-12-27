@@ -1,0 +1,56 @@
+{
+  "about": "What the pages and the Mac app say to each other. The tests of both sides read this file, so neither can change it alone.",
+  "page": "deep-research://pages/index.html",
+  "base": "/api/v2/projects/:projectId/spaces/:spaceId/knowledge",
+  "ports": {
+    "questions": { "path": "/questions", "purposeInAddress": false },
+    "map": { "path": "/map", "purposeInAddress": true },
+    "rounds": { "path": "/rounds", "purposeInAddress": true },
+    "claims": { "path": "/claims", "purposeInAddress": false },
+    "sources": { "path": "/sources", "purposeInAddress": false },
+    "readSource": { "path": "/read-source", "purposeInAddress": false }
+  },
+  "asks": [
+    { "library": { "service": "http://127.0.0.1:4310", "projectId": "harbour", "spaceId": "ferries", "purpose": "exploration_reading" }, "port": "questions", "address": "http://127.0.0.1:4310/api/v2/projects/harbour/spaces/ferries/knowledge/questions" },
+    { "library": { "service": "http://127.0.0.1:4310", "projectId": "harbour", "spaceId": "ferries", "purpose": "exploration_reading" }, "port": "map", "address": "http://127.0.0.1:4310/api/v2/projects/harbour/spaces/ferries/knowledge/map?purpose=exploration_reading" },
+    { "library": { "service": "https://library.example", "projectId": "青石港/一", "spaceId": "a b", "purpose": "看 & 写" }, "port": "rounds", "address": "https://library.example/api/v2/projects/%E9%9D%92%E7%9F%B3%E6%B8%AF%2F%E4%B8%80/spaces/a%20b/knowledge/rounds?purpose=%E7%9C%8B%20%26%20%E5%86%99" }
+  ],
+  "toShell": {
+    "begin": { "do": "begin" },
+    "read": { "do": "read", "port": "map", "body": "{\"questionId\":\"q1\"}" },
+    "show": { "do": "show", "topics": [{ "id": "q1", "text": "渡船为什么晚开" }], "topic": "q1", "back": true, "forward": false, "label": "北滩", "web": null, "panel": false, "synthetic": true },
+    "web": { "do": "web", "address": "https://harbour.example/notice" },
+    "connect": { "do": "connect" }
+  },
+  "answers": {
+    "begin": { "library": { "projectId": "harbour", "spaceId": "ferries", "purpose": "exploration_reading" } },
+    "beginWithNone": { "library": null },
+    "beginRefused": { "library": null, "lost": "refused" },
+    "beginBroken": { "library": null, "lost": "broken" },
+    "read": { "status": 200, "body": "{}" }
+  },
+  "toPage": {
+    "back": { "do": "back" },
+    "forward": { "do": "forward" },
+    "label": { "do": "label" },
+    "close": { "do": "close" },
+    "again": { "do": "again" },
+    "web": { "do": "web" },
+    "topic": { "do": "topic", "id": "q1" }
+  },
+  "connections": {
+    "good": [
+      { "file": { "baseUrl": "http://127.0.0.1:4310", "projectId": "harbour", "spaceId": "ferries", "token": "made-up-token" }, "library": { "service": "http://127.0.0.1:4310", "projectId": "harbour", "spaceId": "ferries", "purpose": "exploration_reading" } },
+      { "file": { "baseUrl": "https://library.example/some/path", "projectId": "harbour", "spaceId": "ferries", "purpose": "review", "token": "made-up-token", "note": "什么都行" }, "library": { "service": "https://library.example", "projectId": "harbour", "spaceId": "ferries", "purpose": "review" } },
+      { "file": { "baseUrl": "http://192.168.1.20:4310", "projectId": "harbour", "spaceId": "ferries", "token": "made-up-token" }, "library": { "service": "http://192.168.1.20:4310", "projectId": "harbour", "spaceId": "ferries", "purpose": "exploration_reading" } }
+    ],
+    "bad": [
+      { "text": "不是一份文件", "says": "这不是连接文件" },
+      { "text": "[1, 2]", "says": "这不是连接文件" },
+      { "text": "{\"baseUrl\":\"ftp://library.example\",\"projectId\":\"a\",\"spaceId\":\"b\",\"token\":\"t\"}", "says": "这不是连接文件" },
+      { "text": "{\"baseUrl\":\"http://library.example\",\"projectId\":\"a\",\"spaceId\":\"b\",\"token\":\"t\"}", "says": "这个地址没有加密，令牌不能发过去" },
+      { "text": "{\"baseUrl\":\"https://library.example\",\"projectId\":\"a\",\"spaceId\":\"b\"}", "says": "文件里没有令牌" },
+      { "text": "{\"baseUrl\":\"https://library.example\",\"projectId\":\"a\",\"token\":\"t\"}", "says": "不知道是哪个项目、哪个分库" }
+    ]
+  }
+}

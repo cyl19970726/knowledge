@@ -609,7 +609,15 @@ export const RoundsResultSchema = z.strictObject({ rounds: List(RoundSchema, 100
  */
 export const ListRequestSchema = z.strictObject({ purpose: Purpose, asOf: TimestampSchema.optional(), cursor: Text(500).optional(), limit: z.int().min(1).max(200) });
 const nextCursor = Text(500).nullable();
-export const ClaimsResultSchema = z.strictObject({ claims: List(ClaimSchema, 200), nextCursor });
+/**
+ * The question a version of a claim was taken in for, as it was written down then, or null if it was for none. Nothing that happens to the claim later changes it. Where the caller may not read
+ * that question it is the nearest one above it that they may read, and null if there is none.
+ */
+export const FoundForSchema = z.strictObject({ claim: ClaimRefSchema, questionId: IdSchema.nullable() });
+export type FoundFor = z.infer<typeof FoundForSchema>;
+/** `foundFor` has one line for each claim of this part, in the same order. It is left out where nothing is said of it, which is not the same as null: by a service from before there was this cell, and to a caller who may not read questions. */
+export const ClaimsResultSchema = z.strictObject({ claims: List(ClaimSchema, 200), foundFor: List(FoundForSchema, 200).optional(), nextCursor })
+  .superRefine(({ claims, foundFor }, ctx) => { if (foundFor && (foundFor.length !== claims.length || foundFor.some(({ claim }, i) => claimKey(claim) !== claimKey(claims[i]!)))) issue(ctx, ['foundFor'], 'One line for each claim, in the same order'); });
 /**
  * A question that whoever had it said they cannot do, and that still waits, or was put aside because three identities have said so. `takers` is how many identities
  * have said it since the question was last asked, whatever names they gave; `note` and `at` are what the last of them said, and when. It was written outside:

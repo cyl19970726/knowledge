@@ -8,10 +8,10 @@
   },
   "scripts": {
     "build:docs-mermaid": "esbuild scripts/mermaid-entry.js --bundle --minify --legal-comments=external --format=iife --platform=browser --target=es2022 --outfile=docs/_site/mermaid.bundle.js",
-    "typecheck": "npm run build:knowledge-foundation && tsc --noEmit",
+    "typecheck": "npm run build:knowledge-foundation && tsc --noEmit && npm run typecheck -w @commerce/knowledge-mac",
     "pretest": "npm run build:knowledge-foundation",
-    "build": "npm run typecheck && npm run build -w @commerce/knowledge-web",
-    "test": "node scripts/runtime/test-core.mjs",
+    "build": "npm run typecheck && npm run build -w @commerce/knowledge-web && npm run build -w @commerce/knowledge-mac",
+    "test": "node scripts/runtime/test-core.mjs && npm run test -w @commerce/knowledge-mac",
     "dev:knowledge-web": "npm run dev -w @commerce/knowledge-web",
     "dev:knowledge-api": "npm run dev -w @commerce/knowledge-api",
     "dev:knowledge-worker": "npm run dev -w @commerce/knowledge-worker",
@@ -45,6 +45,7 @@
     "packages/adapters/knowledge-claude",
     "packages/adapters/knowledge-document",
     "apps/knowledge-web",
+    "apps/knowledge-mac",
     "apps/knowledge-api",
     "apps/knowledge-worker"
   ]

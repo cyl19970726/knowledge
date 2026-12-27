@@ -1,6 +1,6 @@
 import { confidenceOf } from './confidence.js';
 import { buildDriverMap, momentsOfChange } from './map.js';
-import { DEFAULT_RULES, PLACE_WHOLE, type Actor, type Cite, type Claim, type ClaimDraft, type ClaimRef, type DriverMap, type Endpoint, type Page, type Placement, type Question, type Round, type Rules, type Source, type SourceFeatures, type StateChange, type Unfinished } from './schema.js';
+import { DEFAULT_RULES, PLACE_WHOLE, type Actor, type Cite, type Claim, type ClaimDraft, type ClaimRef, type DriverMap, type Endpoint, type FoundFor, type Page, type Placement, type Question, type Round, type Rules, type Source, type SourceFeatures, type StateChange, type Unfinished } from './schema.js';
 
 /**
  * SYNTHETIC. The topic and every source, quotation, name, date and number below are made up for tests and for building the web.
@@ -217,7 +217,7 @@ const pages: Page[] = [{
 
 const spent = (calls: number, tokens: number, amount: number): Round['spent'] => ({ modelCalls: { state: 'known', value: calls }, tokens: { state: 'known', value: tokens }, money: { state: 'known', amount, currency: 'CNY', source: SYNTHETIC_NOTICE } });
 const change = (kind: 'claim_added' | 'claim_changed' | 'claim_needs_review', key: string, why: string): Round['changes'][number] =>
-  ({ kind, text: scriptOf(key).text, why, claim: claimRef(key), pageRef: thing(scriptOf(key).line![0]).pageRef, questionId: null });
+  ({ kind, text: scriptOf(key).text, why, claim: claimRef(key), pageRef: thing(scriptOf(key).line![0]).pageRef, questionId: topic.id });
 const ended = (round: number): Pick<Round, 'round' | 'startedAt' | 'endedAt' | 'step'> => ({ round, startedAt: startOf(round), endedAt: asOf(round), step: null });
 const rounds: Round[] = [
   { ...ended(1), spent: spent(31, 210_000, 9), changes: [change('claim_added', 'harvest-topic/1', '问卷和种菜的人都这么说。')] },
@@ -246,6 +246,8 @@ export interface Demo {
   notice: string; now: string; rules: Rules; question: Question; questions: Question[]; sources: Source[];
   /** Every version of every claim, in the state it has now. */
   claims: Claim[];
+  /** All of them were taken in for the one topic there is. */
+  foundFor: FoundFor[];
   pages: Page[]; rounds: Round[]; unfinished: Unfinished; changes: StateChange[]; map: DriverMap;
   /** One for each round, oldest first. The last one is now, and its map is `map`. */
   moments: DemoMoment[];
@@ -261,5 +263,5 @@ export function createDemo(): Demo {
     moments.push({ round, asOf: asOf(round), claims, placements, questions, map: buildDriverMap({ ...input, goBackTo }) });
   }
   return structuredClone({ notice: SYNTHETIC_NOTICE, now: asOf(NOW_ROUND), rules, question: topic, questions: questionsIn(NOW_ROUND),
-    sources: sources.map(({ name, passages, ...source }) => ({ ...source, passages: passages.map(passage => ({ ...passage, leanedOnBy: leaningOn(`${name}#${passage.id}`) })) })), claims: claimsIn(NOW_ROUND), pages, rounds, unfinished, changes, map: moments.at(-1)!.map, moments });
+    sources: sources.map(({ name, passages, ...source }) => ({ ...source, passages: passages.map(passage => ({ ...passage, leanedOnBy: leaningOn(`${name}#${passage.id}`) })) })), claims: claimsIn(NOW_ROUND), foundFor: SCRIPT.map(({ key }) => ({ claim: claimRef(key), questionId: topic.id })), pages, rounds, unfinished, changes, map: moments.at(-1)!.map, moments });
 }

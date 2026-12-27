@@ -1992,6 +1992,11 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 <td>不内置生产知识，不保存 bearer token，不成为第二套业务规则权威</td>
 </tr>
 <tr>
+<td>knowledge-mac</td>
+<td>Mac 上只读的阅读界面：选题、图上的一处、原件和凭什么这么说；外壳替页面去问服务</td>
+<td>不出题、不写回；令牌只进钥匙串，不进页面、文件和日志</td>
+</tr>
+<tr>
 <td>业务适配器</td>
 <td>把业务来源、外部任务和反馈映射到公共 client；保存业务外部上下文身份</td>
 <td>不直接写知识表、伪造审阅票据、复制知识版本权威或继承其他业务范围</td>
@@ -2254,6 +2259,12 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 </table></div>
 <ul>
 <li><strong>冻住的是写下的话</strong>。独立来源几个、把握、处境都是算出来的，另放，每变一次记一行，只加不改。每一行的时间不早于上一行，钟拨回去也一样。</li>
+<li><strong>每一版当初是为哪道题收进来的</strong>：<code>/claims</code> 的回话里有 <code>foundFor</code> 那一格，这一页的每一版判断一行，顺序一样。记的是收进来那一刻，后来为别的题动过它，不改；换一版各记各的。<code>questionId</code> 是 <code>null</code>，就是不为哪道题。
+<ul>
+<li>那道题他看不到的，写往上最近一道他看得到的；一道都没有，也写 <code>null</code>，不说有一道他看不到的。看早先某一刻，也按那一刻看得到的算。</li>
+<li>整格没有，是没说，不是都不为哪道题：早先的服务没有这一格；没有 <code>questions:read</code> 的人，也不给这一格。</li>
+</ul>
+</li>
 <li><strong>独立来源怎么取来数</strong>：引到的原件、同一份稿的别的几份、段落说的是听谁说的，一手一手取全了再数。没人引过的照抄稿也算在内，它说得不一样，这一段就算查不到。同一份原件前后两版署的名字不同，两个名字算一个人。早先没存特征的原件，写判断的时候先补上。</li>
 <li><strong>写和审要两个身份</strong>，同一个身份退 <code>CLAIM_SELF_REVIEWED</code>。没有往里写判断的口，只有服务自己能写。</li>
 <li><strong>审的是哪一稿，进的就得是哪一稿</strong>：先找过反对的，再审，没找过就填 <code>null</code>；审的人放行时带上稿子和“找过哪些反对”合起来的指纹（<code>claimFingerprint</code>），哪一样改过一格都对不上，退 <code>CLAIM_REVIEWED_ANOTHER_DRAFT</code>。哪一刻知道的（<code>learned</code>）由服务填，稿子里带了就退。</li>
