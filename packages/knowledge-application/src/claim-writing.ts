@@ -4,7 +4,8 @@ import {ClaimDraftSchema,ClaimKindSchema,DriveDirectionSchema,SourceFeaturesSche
   type Actor,type Cite,type Claim,type ClaimRef,type Source} from '@commerce/knowledge-contracts/v2';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {claimFingerprint,groundsOf,type ClaimSubmission,type WrittenClaim} from './claims.ts';
-import {inOneText,maySay,notFound,type Named} from './quantities.ts';
+import {maySay,notFound,type Named} from './quantities.ts';
+import {MONEY_IN_FRONT} from './units.ts';
 
 /** S1, S2 … stand for sources and C1, C2 … for claims on the ledger, so a model never copies an id. `S1 p3` is one passage. */
 const At=z.string().regex(/^S[1-9]\d* p[1-9]\d*$/),Known=z.string().regex(/^C[1-9]\d*$/),Fresh=z.string().regex(/^n[1-9]\d*$/);
@@ -124,8 +125,8 @@ export function passageNamed(text:string,main:string,desk:Pick<Desk,'text'>):str
 
 // ---------------------------------------------------------------- what a quote is worth
 
-/** Two texts are the same when only spaces, full or half width and the bend of a quotation mark differ. */
-export const plain=(text:string)=>text.replace(/[\uff01-\uffee]+/gu,run=>run.normalize('NFKC')).replace(/[“”„‟]/gu,'"').replace(/[‘’‚‛]/gu,"'").replace(/\s+/gu,'');
+/** Two texts are the same when only spaces and full or half width differ. */
+export const plain=(text:string)=>text.replace(/[\uff01-\uffee]+/gu,run=>run.normalize('NFKC')).replace(/\s+/gu,'');
 /** A sentence without its spaces, its punctuation and the word for its kind in front: a full stop more makes no other sentence. What is part of a number stays, so 1.5 is not 15, -5% is not 5 and -$5 is not $5. */
 export const sentenceOf=(text:string)=>plain(text.trim().replace(lead,'')).replace(/(?!(?<=\d)\p{P}\d)(?!\p{Pd}[\p{Sc}\d])(?![%‰])\p{P}/gu,'');
 /** One sign is in every passage, so it proves nothing. */
@@ -147,19 +148,21 @@ export interface Judgement {
 export interface Checked {supports:readonly string[];statedIn:readonly string[]|null;
   /** Its numbers and days that a program found in none of the passages that have to carry them, and those passages. */
   unsaid:readonly string[];own:readonly string[]}
-type Spoken=Pick<WrittenClaim,'text'|'number'|'forecast'|'times'|'supports'|'view'>;
-/** What makes a number larger often stands in its unit: 80 and 万箱. */
-const namedIn=({text,number,forecast,times}:Omit<Spoken,'supports'|'view'>):Named=>({words:text,spans:[times.happened,number?.period].flatMap(span=>span??[]),due:times.due,
-  amounts:[...number?[`${number.value}${number.unit.replace(new RegExp(`^\\s*${MONEY}\\s*`,'iu'),'')}`]:[],...typeof forecast?.saidOdds==='number'?[String(forecast.saidOdds)]:[]]});
-/** `beneath`: the claims it leans on. An explanation and a forecast may take a number from those. */
-export function checkedAs(draft:Spoken&Pick<WrittenClaim,'kind'|'drives'|'replaces'>,desk:Pick<Desk,'at'|'text'|'source'|'claims'>,beneath:readonly Spoken[]=[]):Checked{
+type Spoken=Pick<WrittenClaim,'text'|'scope'|'number'|'forecast'|'drives'|'times'>;
+/** Everything in which a claim can say a number or a day. What stands in a cell is as good as said, and what was sent back in a sentence would else come back in a cell. What makes a number larger often stands in its unit: 80 and 万箱. */
+function namedIn({text,scope,number,forecast,drives,times}:Spoken):Named{
+  const [money='']=number?MONEY_IN_FRONT.exec(number.unit)??[]:[],unit=number?.unit.slice(money.length)??'';
+  return {words:[text,scope,number?.of,number?.howCounted,drives?.from.name,drives?.to.name,forecast?.lookAt,forecast?.countsAsTrue,forecast?.countsAsFalse].flatMap(cell=>cell??[]),spans:[times.happened,number?.period].flatMap(span=>span??[]),due:times.due,
+    amounts:[...number?[`${money.trim()}${number.value}${/^[a-z]/iu.test(unit)?' ':''}${unit}`]:[],...typeof forecast?.saidOdds==='number'?[String(forecast.saidOdds)]:[]]};
+}
+/** `beneath`: the claims it leans on, and those beneath them. An explanation and a forecast may take a number from the passages behind those, but not from their words alone: nobody may have looked for it there. */
+export function checkedAs(draft:Spoken&Pick<WrittenClaim,'supports'|'view'|'kind'|'replaces'>,desk:Pick<Desk,'at'|'text'|'source'|'claims'>,beneath:readonly Pick<WrittenClaim,'supports'|'view'|'drives'>[]=[]):Checked{
   const {supports,drives,kind,replaces}=draft,labels=(cites:readonly Cite[])=>[...new Set(cites.flatMap(cite=>desk.at(cite)??[]))];
   // The words of the library with more behind them: the new passages have to say the same, for the old ones did already.
   const before=replaces&&(replaces.why==='more_support'||replaces.why==='more_opposition')?desk.claims().find(({claim})=>claim.version===replaces.claim.version)?.claim:undefined;
-  const behind=labels(without(groundsOf(draft),before?groundsOf(before):[])),leans=kind==='explanation'||kind==='forecast'?beneath:[];
-  const grounds=[...behind.map(at=>({text:desk.text(at)!,publishedAt:desk.source(at)!.publishedAt})),...leans.map(claim=>({text:inOneText(namedIn(claim)),publishedAt:claim.times.published}))];
+  const behind=labels(without(groundsOf(draft),before?groundsOf(before):[])),own=[...new Set([...behind,...kind==='explanation'||kind==='forecast'?beneath.flatMap(claim=>labels(groundsOf(claim))):[]])];
   return {supports:labels(supports),statedIn:drives&&(drives.direction==='pushes'||drives.direction==='holds_back')?labels(drives.statedIn??[]):null,
-    unsaid:before&&!behind.length?[]:notFound(namedIn(draft),grounds),own:[...new Set([...behind,...leans.flatMap(claim=>labels(groundsOf(claim)))])]};
+    unsaid:before&&!behind.length?[]:notFound(namedIn(draft),own.map(at=>({text:desk.text(at)!,publishedAt:desk.source(at)!.publishedAt}))),own};
 }
 export const bothWays=(at:string,quote:string|null):Problem=>({what:`${at} 既撑着这句，又和它说反了`,changeTo:null,at,quote});
 /** Each of them once. */
@@ -194,7 +197,7 @@ export function judgeVerdict({supports,statedIn,unsaid,own}:Checked,said:readonl
       // Nobody asked for this one, because it is there.
       if(as===undefined&&!absent)continue;
       const why=as===undefined?'not_asked' as const:absent?own.every(passage=>looked.includes(passage))?null:'looked_nowhere' as const
-        :at===null||!own.includes(at)?'no_such_passage' as const:flaw({at,quote})??(maySay(as,{text:quote,publishedAt:desk.source(at)!.publishedAt})?null:'another_number' as const);
+        :at===null||!own.includes(at)?'no_such_passage' as const:flaw({at,quote})??(maySay(as,quote,{text:desk.text(at)!,publishedAt:desk.source(at)!.publishedAt})?null:'another_number' as const);
       if(why)void_.push({part:'number',what:as??named,at,quote,why});
       else if(absent)problems.push({what:`“${as}”，${own.join('、')||'它靠的段'} 里没有`,changeTo:'照原文写；原文没有的数和日子不写。写了 same 的，这几段说的不是那件事，就别写 same',at:null,quote:null});
     }

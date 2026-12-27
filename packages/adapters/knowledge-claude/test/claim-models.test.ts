@@ -53,7 +53,7 @@ test('the reviewer is asked for every number that no program found, and told whe
   const {prompt,system,outputFormat}=port.seen[0]!,lines=prompt.split('\n').filter(line=>line.includes('没找到的数和日子'));
   assert.deepEqual(lines,['没找到的数和日子：“三年”、“&lt;5 万”；只从这几段里抄：S1 p2、S2 p4']);
   // The words the reviewer looks for are the words the instructions use.
-  assert.ok(system.includes('判断里写着“没找到的数和日子”')&&system.includes('“只从这几段里抄”的每一段'));assert.ok(JSON.stringify(outputFormat).includes('"numbers"'));
+  assert.ok(['判断里写着“没找到的数和日子”','“只从这几段里抄”的每一段','单位、“增加”“减少”都带着'].every(words=>system.includes(words)));assert.ok(JSON.stringify(outputFormat).includes('"numbers"'));
 });
 test('what a source says stays inside its fence, and the reviewer is not told who wrote a claim',async()=>{
   const writer=fake('small',[claims]),reviewer=fake('large',[{verdicts:[]}]),desk=laid(),models=createClaudeClaimModels({portFor:role=>role==='claim_write'?writer.port:reviewer.port,begin:counted().begin});

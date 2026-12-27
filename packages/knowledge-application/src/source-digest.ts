@@ -262,7 +262,7 @@ export function createSourceDigest(options:SourceDigestOptions){
         const found=await show(writer,desk,other);
         // Whoever has not looked everywhere cannot say that nothing speaks against it.
         const searchedAgainst=uncut?null:{queries:[draft.text.slice(0,500)],passages:found.map(at=>desk.cite(at)!),on:now.toISOString().slice(0,10)};
-        const item:Item={proposed,draft,found,searchedAgainst,checked:checkedAs(draft,desk,draft.because.flatMap(ref=>claimOf(ref)??[])),alike:twice?[]:alike,clash:new Set(proposed.old?.how==='against'?[proposed.old.claim]:[])};
+        const item:Item={proposed,draft,found,searchedAgainst,checked:checkedAs(draft,desk,allBeneath(draft)),alike:twice?[]:alike,clash:new Set(proposed.old?.how==='against'?[proposed.old.claim]:[])};
         drafts.set(proposed.id,item);ready.push(item);
       }
       const first=await judge('review',ready),isArrow=({checked}:Item)=>checked.statedIn!==null;
@@ -289,6 +289,11 @@ export function createSourceDigest(options:SourceDigestOptions){
     const labels=(cites:readonly Cite[])=>cites.flatMap(cite=>desk.at(cite)??[]);
     const nameOf=(ref:ClaimRef)=>[...refs].find(([,made])=>made.version===ref.version)?.[0]??desk.claims().find(({claim})=>claim.version===ref.version)?.label;
     const claimOf=(ref:ClaimRef)=>{const name=nameOf(ref);return name===undefined?undefined:desk.claim(name)??drafts.get(name)?.draft;};
+    /** Whatever it leans on, and whatever that leans on. */
+    function allBeneath({because}:Pick<WrittenClaim,'because'>):WrittenClaim[]{
+      const found=new Map<string,WrittenClaim>(),walk=(refs:readonly ClaimRef[])=>{for(const ref of refs){const base=found.has(ref.version)?undefined:claimOf(ref);if(base){found.set(ref.version,base);walk(base.because);}}};
+      walk(because);return [...found.values()];
+    }
     function forReview({proposed,draft,found,checked}:Item):ClaimForReview{
       const old=proposed.old&&desk.claim(proposed.old.claim);
       return {id:proposed.id,draft,supports:labels(draft.supports),opposes:labels(draft.opposes),because:draft.because.flatMap(ref=>nameOf(ref)??[]),statedIn:labels([...draft.drives?.statedIn??[],...draft.view?[draft.view.saidIn]:[]]),

@@ -1,0 +1,65 @@
+/**
+ * What stands around a number and makes it another one: what it is measured in, and whether something went up or down by it. 300 MW are not 300 GW,
+ * 356 亿美元 are not 356 亿元, and a fall of 5% is no rise of 5%. Only what is plain to see is read; everything else is null, and speaks against nothing.
+ */
+export interface Unit {
+  /** What it measures: W, Wh, B, USD, % and so on. Two with a stroke between them may be either: ¥ is CNY/JPY. */
+  kind:string;
+  /** How much of the plain unit one of it is: a GW is 1e9 W. */
+  size:number}
+
+const named=<T>(table:Readonly<Record<string,T>>)=>(word:string)=>table[word.toLowerCase().replace(/\s+/gu,' ')],anyOf=(table:object)=>Object.keys(table).sort((a,b)=>b.length-a.length).map(word=>word.replace(/[$.]/gu,'\\$&').replaceAll(' ','\\s+')).join('|');
+/** Whose dollar or whose 元 it is, a text of one country seldom says. */
+const HERE='CNY/HKD/TWD',DOLLAR='USD/CAD/AUD/SGD';
+const MONEY_NAMES:Readonly<Record<string,string>>={美元:'USD',美金:'USD',日元:'JPY',日圆:'JPY',日圓:'JPY',円:'JPY',欧元:'EUR',歐元:'EUR',英镑:'GBP',英鎊:'GBP',港元:'HKD',港币:'HKD',港幣:'HKD',韩元:'KRW',韓元:'KRW',新台币:'TWD',新臺幣:'TWD',台币:'TWD',瑞士法郎:'CHF',瑞郎:'CHF',
+  澳元:'AUD',加元:'CAD',新加坡元:'SGD',印度卢比:'INR',卢比:'INR',卢布:'RUB',人民币:'CNY',元:HERE,块钱:'CNY'};
+const MONEY_WORDS:Readonly<Record<string,string>>={'us dollars':'USD','u.s. dollars':'USD',dollars:DOLLAR,dollar:DOLLAR,usd:'USD','hong kong dollars':'HKD',hkd:'HKD',yuan:'CNY',renminbi:'CNY',rmb:'CNY',cny:'CNY',yen:'JPY',jpy:'JPY',euros:'EUR',euro:'EUR',eur:'EUR','pounds sterling':'GBP',gbp:'GBP',krw:'KRW',twd:'TWD',inr:'INR',chf:'CHF',aud:'AUD',cad:'CAD',sgd:'SGD'};
+const MONEY_SIGNS:Readonly<Record<string,string>>={us$:'USD',hk$:'HKD',nt$:'TWD',a$:'AUD',c$:'CAD',s$:'SGD',$:DOLLAR,'€':'EUR','£':'GBP','¥':'CNY/JPY','₩':'KRW','₹':'INR'};
+const MONEY_AFTER=new RegExp(`^\\s*(?:(${anyOf(MONEY_NAMES)})(?![素件])|[\\s-]*(${anyOf(MONEY_WORDS)})\\b)`,'iu'),MONEY_BEFORE=new RegExp(`(?:(${anyOf(MONEY_NAMES).replace(/\|(?:元|块钱)(?=\||$)/gu,'')})|(?<![a-z])(?:(${anyOf(MONEY_SIGNS)})|(${anyOf(MONEY_WORDS)})))\\s?$`,'iu');
+/** The sign or the word for money that a unit begins with, which belongs in front of the number: US$ billion. */
+export const MONEY_IN_FRONT=new RegExp(`^\\s*(?:(?:${anyOf(MONEY_SIGNS)})|(?:${anyOf(MONEY_WORDS)})\\b)\\s*`,'iu');
+
+const ZH_SIZES:Readonly<Record<string,number>>={千:1e3,兆:1e6,吉:1e9,太:1e12,毫:1e-3,微:1e-6,纳:1e-9,厘:1e-2},ZH_BASES:Readonly<Record<string,string>>={瓦特时:'Wh',瓦时:'Wh',瓦特:'W',瓦:'W',字节:'B',比特:'b',赫兹:'Hz',赫:'Hz',米:'m',克:'g',焦耳:'J',焦:'J',伏特:'V',伏:'V',帕:'Pa'};
+const ZH=new RegExp(`^\\s*([${Object.keys(ZH_SIZES).join('')}])?(${anyOf(ZH_BASES)})(?![拉隆点])(?:每秒|/秒)?`,'u');
+const WHOLE:Readonly<Record<string,Unit>>={分钱:{kind:'CNY',size:.01},度电:{kind:'Wh',size:1e3},公里:{kind:'m',size:1e3},英里:{kind:'m',size:1609.344},英尺:{kind:'m',size:.3048},公斤:{kind:'g',size:1e3},斤:{kind:'g',size:500},吨:{kind:'g',size:1e6},噸:{kind:'g',size:1e6},平方米:{kind:'m2',size:1},平米:{kind:'m2',size:1},'㎡':{kind:'m2',size:1},平方公里:{kind:'m2',size:1e6},公顷:{kind:'m2',size:1e4},平方英尺:{kind:'m2',size:.09290304}};
+const EN_WHOLE:Readonly<Record<string,Unit>>={cents:{kind:DOLLAR,size:.01},cent:{kind:DOLLAR,size:.01},tonnes:{kind:'g',size:1e6},tonne:{kind:'g',size:1e6},tons:{kind:'g',size:1e6},ton:{kind:'g',size:1e6},'metric tons':{kind:'g',size:1e6},miles:{kind:'m',size:1609.344},mile:{kind:'m',size:1609.344},feet:{kind:'m',size:.3048},
+  'square meters':{kind:'m2',size:1},'square metres':{kind:'m2',size:1},'square feet':{kind:'m2',size:.09290304}};
+const WHOLE_AFTER=new RegExp(`^(?:\\s*(${anyOf(WHOLE)})|[\\s-]*(${anyOf(EN_WHOLE)})\\b)`,'iu');
+const EN_SIZES:Readonly<Record<string,number>>={k:1e3,m:1e6,g:1e9,t:1e12,p:1e15,e:1e18,z:1e21,kilo:1e3,mega:1e6,giga:1e9,tera:1e12,peta:1e15,exa:1e18};
+const EN=/^[\s-]{0,2}(kilo|mega|giga|tera|peta|exa|[kmgtpez])?(watt[\s-]?hours?|watts?|w[·.]?h|w|flops?|ops|hertz|hz|bytes?|bits?|bps|b|volts?|v|joules?|j)(?:p|ac|dc|ps|\/s(?:ec)?)?(?![a-z\d])/iu,SMALL=/^[\s-]{0,2}(k|c|m|n|[μµu])m(?![a-z\d])|^[\s-]{0,2}(k|m|[μµu])g(?![a-z\d])/u,SMALL_SIZES:Readonly<Record<string,number>>={k:1e3,c:1e-2,m:1e-3,n:1e-9};
+function english(after:string):[Unit,string]|null{
+  const [text='',before='',base='']=EN.exec(after)??[];if(!text)return null;
+  const word=base.toLowerCase(),kind=/^w.*h/u.test(word)?'Wh':/^w/u.test(word)?'W':/^f|^ops/u.test(word)?'FLOPS':/^h/u.test(word)?'Hz':/^v/u.test(word)?'V':/^j/u.test(word)?'J':/^bit/u.test(word)||base==='bps'||base==='b'&&before!==before.toLowerCase()?'b':'B';
+  // 5 B, 3 V, 5 EV and five tops are other things, and 5w is said for 5 万. A small m before a capital is a thousandth.
+  if(!before&&/^(?:b|bps|v|j|ops)$/u.test(word)||!before&&base==='w'||word==='v'&&!/^[km]$/iu.test(before)||word==='ops'&&base!=='OPS')return null;
+  return [{kind,size:before==='m'&&/^[A-Z]/u.test(base)?1e-3:before?EN_SIZES[before.toLowerCase()]!:1},text];
+}
+/** What a number is measured in, by what stands before and after it, and the words that say so. */
+export function unitAround(before:string,after:string):{unit:Unit|null;lead:string;by:string}{
+  const money=MONEY_AFTER.exec(after),said=money&&(money[1]?named(MONEY_NAMES)(money[1]):named(MONEY_WORDS)(money[2]!));
+  if(said)return {unit:{kind:said,size:1},lead:'',by:money[0]};
+  const front=MONEY_BEFORE.exec(before),sign=front&&(front[1]?named(MONEY_NAMES)(front[1]):front[2]?named(MONEY_SIGNS)(front[2]):named(MONEY_WORDS)(front[3]!));
+  if(sign)return {unit:{kind:sign,size:1},lead:front[0],by:''};
+  const whole=WHOLE_AFTER.exec(after);if(whole)return {unit:whole[1]?WHOLE[whole[1]]!:named(EN_WHOLE)(whole[2]!)!,lead:'',by:whole[0]};
+  const zh=ZH.exec(after);if(zh)return {unit:{kind:ZH_BASES[zh[2]!]!,size:zh[1]?ZH_SIZES[zh[1]]!:1},lead:'',by:zh[0]};
+  const small=SMALL.exec(after);if(small)return {unit:{kind:small[1]?'m':'g',size:SMALL_SIZES[small[1]??small[2]!]??1e-6},lead:'',by:small[0]};
+  const found=english(after);return found?{unit:found[0],lead:'',by:found[1]}:{unit:null,lead:'',by:''};
+}
+export const sameKind=(a:Unit,b:Unit)=>a.kind.split('/').some(kind=>b.kind.split('/').includes(kind));
+
+// ---------------------------------------------------------------- up or down
+
+const BETWEEN='(?:了|大?约|将?近|超过?|逾|达|至少|不到|幅度?|率|为|是|\\s|by|of|about|nearly|almost|roughly|around|approximately|more than|less than|over|some|an?)*$';
+const DOWN=new RegExp(`(?:负增长|净流出|[减減]少|下[降跌滑调]|降低|回落|缩减|萎缩|亏损|[降跌减亏]|少(?=了)|\\b(?:fell|falls?|falling|dropp?(?:ed|s)?|declin(?:ed?|es|ing)|decreas(?:ed?|es|ing)|down|lower|lost|loss(?:es)?|shrank|slid|cut|reduced|reduction))${BETWEEN}`,'iu');
+const UP=new RegExp(`(?:[减扭]亏|[增上提攀](?:长|加|升|涨|高|调)|盈利|净赚|[涨增升赚]|[多高](?=了)|\\b(?:rose|rises?|rising|grew|grows?|growth|increas(?:ed?|es|ing)|up|gain(?:ed|s)?|profits?|higher|climbed|jumped|surged|added))${BETWEEN}`,'iu');
+const THEN='^\\s*(?:的\\s*)?(?:(?:year[- ]over[- ]year|yoy|annual|quarterly|net)\\s+)?',DOWN_AFTER=new RegExp(`${THEN}(?:(?:降幅|跌幅|下[降跌滑]|减少|亏损)(?![到至为])|(?:declines?|decreases?|drops?|falls?|loss(?:es)?|lower|less|fewer|reductions?|cuts?)\\b)`,'iu'),
+  UP_AFTER=new RegExp(`${THEN}(?:(?:增幅|涨幅|增长|增加|上[升涨]|盈利)(?![到至为])|(?:increases?|growth|rises?|gains?|jumps?|higher|more|profits?)\\b)`,'iu');
+/** 1 up, -1 down, -2 written with a minus sign, 0 where nothing says so. A stroke after a number, a counted thing or a letter is no minus: 3-5%, GPT-4. */
+export type Way=-2|-1|0|1;
+export function wayOf(before:string,after:string):Way{
+  if(/(?:(?<![\d%)a-z十百千万亿年月日号台个家元])[-−–]|负\s?)$/iu.test(before))return -2;if(/\+$/u.test(before))return 1;
+  const [down,up]=[DOWN.exec(before),UP.exec(before)];
+  // 减亏 is up and 负增长 down: whichever begins first says it.
+  if(down||up)return !up||down&&down.index<up.index?-1:1;
+  return DOWN_AFTER.test(after)?-1:UP_AFTER.test(after)?1:0;
+}

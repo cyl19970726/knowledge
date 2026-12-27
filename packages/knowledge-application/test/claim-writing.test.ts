@@ -24,7 +24,7 @@ test('a quote counts when it stands in the passage letter by letter, spaces and 
   assert.equal(quoteIsThere('三号吊机……停了两天',TEXT.p6),false,'pieces joined by dots');
   for(const nothing of ['','  ','。','因'])assert.equal(quoteIsThere(nothing,TEXT.p6),false,JSON.stringify(nothing));
   assert.equal(quoteIsThere('三号吊机',undefined),false);
-  for(const [quote,passage] of [['他说"要等两年"','他说“要等两年”才行'],['他说“要等两年”','他说"要等两年"才行'],["it's",'and it’s late'],['‘两年’',"说是'两年'"]] as const)assert.equal(quoteIsThere(quote,passage),true,'straight or bent, it is the same mark');
+  for(const [quote,passage] of [['他说"要等两年"','他说“要等两年”才行'],["it's",'and it’s late']] as const)assert.equal(quoteIsThere(quote,passage),false,'a mark that is bent another way is another mark');
 });
 test('a sentence is the same without its spaces and punctuation, but a number keeps what makes it that number',()=>{
   const all=['新吊机要等两年','新吊机要等两年。',' 新吊机，要等“两年”！','判断：新吊机要等两年','（新吊机要等两年）……'];assert.deepEqual(new Set(all.map(sentenceOf)),new Set(['新吊机要等两年']));
@@ -139,18 +139,18 @@ test('what a verdict is held against comes from the draft: the passage that stat
   assert.deepEqual(checkedAs(draftClaim(fact(),making).draft!,desk),{supports:['S1 p7'],statedIn:null,unsaid:[],own:['S1 p7']});
 });
 test('a number or a day that no program found lets nothing through until somebody shows it, and one that is nowhere goes back',()=>{
-  const desk=bench(),counted:Checked={supports:['S1 p6','S1 p7'],statedIn:null,unsaid:['三年','2026-05-02'],own:['S1 p6','S1 p7']},day={said:'2026-05-02',at:'S1 p6',quote:'青石港西码头停了'},shown={said:'三年',at:'S1 p7',quote:'才到货'},nowhere={said:'三年',at:null,quote:''};
+  const desk=bench(),counted:Checked={supports:['S1 p6','S1 p7'],statedIn:null,unsaid:['24 个月','48 小时'],own:['S1 p6','S1 p7']},day={said:'48 小时',at:'S1 p6',quote:'停了两天'},shown={said:'24 个月',at:'S1 p7',quote:'要等两年'},nowhere={said:'24 个月',at:null,quote:''};
   const judge=(numbers:Verdict['numbers'],over:Partial<Verdict>={},claim=counted,on=desk)=>{const {outcome,problems,void:left}=judgeVerdict(claim,[verdict({arrow:'not_an_arrow',arrowQuote:null,numbers,...over})],on);return [outcome,problems.map(item=>item.what),left.map(item=>[item.part,item.what,item.why])];};
-  assert.deepEqual(judge([shown,day]),['pass',[],[]]);assert.deepEqual(judge([{...shown,said:' “三年” '},{...day,said:'2026-05-02。'}]),['pass',[],[]],'whatever is written around it');
-  assert.deepEqual(judge([]),['again',[],[['number','三年','left_out'],['number','2026-05-02','left_out']]]);assert.deepEqual(judge([shown]),['again',[],[['number','2026-05-02','left_out']]]);assert.deepEqual(judge([shown,{...day,said:'5 月 2 日'}]),['again',[],[['number','2026-05-02','left_out']]],'that one is asked for by its name');
-  for(const [line,why] of [[{at:'S1 p7',quote:'要等三年'},'quote_not_there'],[{at:'S1 p6',quote:'才到货'},'quote_not_there'],[{at:'S1 p7',quote:'要等两年'},'another_number'],[{at:'S1 p8',quote:'扩建停下'},'no_such_passage'],[{at:'S9 p1',quote:'才到货'},'no_such_passage'],[{at:null,quote:'才到货'},'no_such_passage']] as const)
-    assert.deepEqual(judge([{...shown,...line},day]),['again',[],[['number','三年',why]]],JSON.stringify(line));
-  const wrong=['“三年”，S1 p6、S1 p7 里没有'];assert.deepEqual([judge([nowhere,day]),judge([{...nowhere,at:'S1 p7',quote:' '},day])],[['mend',wrong,[]],['mend',wrong,[]]],'even beside a pass');
-  assert.deepEqual(judge([nowhere,day],{lookedAt:['S1 p7']}),['again',[],[['number','三年','looked_nowhere']]],'one of its passages was not read');
-  assert.deepEqual(judge([nowhere,shown,day]),['mend',wrong,[]]);assert.deepEqual(judge([shown,{...shown,quote:'要等两年'},day])[0],'again','one line that stands does not make up for the other');
+  assert.deepEqual(judge([shown,day]),['pass',[],[]]);assert.deepEqual(judge([{...shown,said:' “24 个月” '},{...day,said:'48 小时。'}]),['pass',[],[]],'whatever is written around it');
+  assert.deepEqual(judge([]),['again',[],[['number','24 个月','left_out'],['number','48 小时','left_out']]]);assert.deepEqual(judge([shown]),['again',[],[['number','48 小时','left_out']]]);assert.deepEqual(judge([shown,{...day,said:'两天'}]),['again',[],[['number','48 小时','left_out']]],'that one is asked for by its name');
+  for(const [line,why] of [[{at:'S1 p7',quote:'要等三年'},'quote_not_there'],[{at:'S1 p6',quote:'要等两年'},'quote_not_there'],[{at:'S1 p7',quote:'新吊机要等'},'another_number'],[{at:'S1 p6',quote:'停了两天'},'another_number'],[{at:'S1 p8',quote:'扩建停下'},'no_such_passage'],[{at:'S9 p1',quote:'要等两年'},'no_such_passage'],[{at:null,quote:'要等两年'},'no_such_passage']] as const)
+    assert.deepEqual(judge([{...shown,...line},day]),['again',[],[['number','24 个月',why]]],JSON.stringify(line));
+  const wrong=['“24 个月”，S1 p6、S1 p7 里没有'];assert.deepEqual([judge([nowhere,day]),judge([{...nowhere,at:'S1 p7',quote:' '},day])],[['mend',wrong,[]],['mend',wrong,[]]],'even beside a pass');
+  assert.deepEqual(judge([nowhere,day],{lookedAt:['S1 p7']}),['again',[],[['number','24 个月','looked_nowhere']]],'one of its passages was not read');
+  assert.deepEqual(judge([nowhere,shown,day]),['mend',wrong,[]]);assert.deepEqual(judge([shown,{...shown,quote:'才到货'},day])[0],'again','one line that stands does not make up for the other');
   assert.deepEqual(judge([shown,day,{said:'两天',at:'S9 p9',quote:'随便'}]),['pass',[],[]],'nobody had asked for that one');assert.deepEqual(judge([shown,day,{said:'两天',at:null,quote:''}]),['again',[],[['number','两天','not_asked']]],'but somebody doubts what a program found');
-  assert.deepEqual(judge([nowhere],{lookedAt:[]},{...counted,unsaid:['三年'],own:[]}),['mend',['“三年”，它靠的段 里没有'],[]],'there is nothing behind it that has any words');
-  const spoiled=bench();spoiled.distrust(['S1 p7']);assert.deepEqual(judge([shown,day],{},counted,spoiled),['again',[],[['number','三年','holds_commands']]]);
+  assert.deepEqual(judge([nowhere],{lookedAt:[]},{...counted,unsaid:['24 个月'],own:[]}),['mend',['“24 个月”，它靠的段 里没有'],[]],'there is nothing behind it that has any words');
+  const spoiled=bench();spoiled.distrust(['S1 p7']);assert.deepEqual(judge([shown,day],{},counted,spoiled),['again',[],[['number','24 个月','holds_commands']]]);
   const dated=createDesk();dated.show(source(1),[{id:'p1',text:'吊机去年坏的。'}]);assert.deepEqual(judge([{said:'2024 年',at:'S1 p1',quote:'去年坏的'}],{},{...counted,unsaid:['2024 年'],own:['S1 p1']},dated),['again',[],[['number','2024 年','another_number']]],'last year is the one before the source came out');
 });
 test('a number is looked for in the passages that have to carry it: the new ones, those it was said in, and the claims beneath an explanation',()=>{
@@ -160,13 +160,17 @@ test('a number is looked for in the passages that have to carry it: the new ones
   const counts=(value:number,unit:string,over:Partial<ProposedClaim>={})=>held({kind:'number',text:'要等',number:{value,unit,of:'等吊机',period:null,howCounted:'合同'},...over});
   assert.deepEqual([asked(counts(2,'年'))[0],asked(counts(3,'年'))[0],asked(counts(2,'年',{happened:{from:'2026-05-01',to:'2026-05-31'}}))[0]],[[],['3年'],['2026 年 5 月']]);
   assert.deepEqual(asked(counts(2,'年',{number:{value:2,unit:'年',of:'等吊机',period:{from:'2026-01-01',to:'2026-03-31'},howCounted:null}}))[0],['2026 年第一季度']);
-  desk.show(source(3),[{id:'p1',text:'It cost $3 billion, 七成把握，去年 3 月坏的。'}]);assert.deepEqual([asked(counts(3,'US$ billion',{supports:['S3 p1']}))[0],asked(counts(3,'US$ million',{supports:['S3 p1']}))[0],asked(held({text:'2025 年 3 月坏的',supports:['S3 p1']}))[0]],[[],['3million'],[]]);
-  const base=held({text:'去年坏的，要等三年',supports:['S1 p8']}),dated={...base,times:{...base.times,published:'2026-05-02'}},made=new Map([['n9',{ref:{id:id(9),version:id(109)},claim:base}]]);
-  const above=(over:Partial<ProposedClaim>)=>draftClaim(fact({text:'2025 年坏的，扩建要等三年',supports:[],because:['n9'],...over}),{...making,made}).draft!;
-  assert.deepEqual(asked(above({kind:'explanation'}),[dated]),[[],['S1 p8']]);assert.deepEqual(asked(above({kind:'explanation',text:'扩建要等四年',supports:['S1 p7']}),[dated]),[['四年'],['S1 p7','S1 p8']]);
-  const guess={lookAt:'吊机',where:'西码头',countsAsTrue:'到了',countsAsFalse:'没到',saidBy:'港务局'},odds=(saidOdds:number|null,due:string)=>asked(above({kind:'forecast',due,forecast:{...guess,saidOdds}}),[dated])[0];
-  assert.deepEqual([odds(null,'2025-12-31'),odds(.7,'2025-12-31'),odds(null,'2028-05-02')],[[],['0.7'],['2028-05-02']]);
-  assert.deepEqual(asked(above({supports:['S1 p7']}),[dated]),[['三年','2025 年'],['S1 p7']],'any other claim stands on its own passages');
+  desk.show(source(3),[{id:'p1',text:'It cost $3 billion, 七成把握，去年 3 月坏的。'}]);assert.deepEqual([asked(counts(3,'US$ billion',{supports:['S3 p1']}))[0],asked(counts(3,'US$ million',{supports:['S3 p1']}))[0],asked(held({text:'2025 年 3 月坏的',supports:['S3 p1']}))[0]],[[],['US$3 million'],[]]);
+  desk.show(source(3),[{id:'p2',text:'2028 年前装好，七成把握，到 300 MW 算数。'}]);
+  const base=held({text:'要等三年',supports:['S1 p7','S3 p2']}),made=new Map([['n9',{ref:{id:id(9),version:id(109)},claim:base}]]),above=(over:Partial<ProposedClaim>)=>draftClaim(fact({text:'扩建要等两年',supports:[],because:['n9'],...over}),{...making,made}).draft!;
+  assert.deepEqual([asked(above({kind:'explanation'}),[base]),asked(above({kind:'explanation',text:'扩建要等三年'}),[base])[0],asked(above({kind:'explanation',text:'扩建要等四年',supports:['S1 p6']}),[base])],[[[],['S1 p7','S3 p2']],['三年'],[['四年'],['S1 p6','S1 p7','S3 p2']]],'what it leans on may say a number that nobody has looked for');
+  const guess={lookAt:'吊机',where:'2031 年的公告',countsAsTrue:'到了 300 MW',countsAsFalse:'没到 300 MW',saidBy:'港务局 7 处'},odds=(due:string,saidOdds:number|null=null,over={})=>asked(above({kind:'forecast',due,forecast:{...guess,saidOdds,...over}}),[base])[0];
+  assert.deepEqual([odds('2028-12-31'),odds('2028-12-31',.7),odds('2028-12-31',.6),odds('2028-05-02')],[[],[],['0.6'],['2028-05-02']],'where to look, and who said it, are nobody’s numbers');
+  assert.deepEqual([odds('2028-12-31',null,{countsAsTrue:'到了 9,999 台'}),odds('2028-12-31',null,{countsAsFalse:'不到 1,234 台'}),odds('2028-12-31',null,{lookAt:'88 号吊机'})],[['9999 台'],['1234 台'],['88 号']]);
+  assert.deepEqual(asked(above({supports:['S1 p6']}),[base]),[['两年'],['S1 p6']],'any other claim stands on its own passages');
+  // Each cell can say a number, and each is asked for it.
+  const cells=(over:Partial<NonNullable<ProposedClaim['number']>>,rest:Partial<ProposedClaim>={})=>counts(2,'年',{number:{value:2,unit:'年',of:'等吊机',period:null,howCounted:null,...over},...rest});
+  assert.deepEqual([held({scope:'占全国 99% 的码头'}),cells({unit:'年（占全国 35%）'}),cells({of:'5 号吊机'}),cells({howCounted:'抽了 7,777 家来数'}),held({...proposed({drives:{...proposed().drives!,from:'三号吊机坏了 88 次',to:'西码头停工 66 天'}})})].map(draft=>asked(draft)[0]),[['99%'],['35%'],['5 号'],['7777 家'],['88 次','66 天']]);
   const old=(over:Partial<Claim>={}):Claim=>({...held({text:'新吊机要等三年'}),id:id(20),version:id(120),times:{happened:null,published:'2026-05-02',learned:'2026-05-20T08:00:00.000Z',due:null},independent:1,searchedAgainst:null,confidence:'low',state:'standing',replacedBy:null,replacedWhy:null,reviewedBy:null,judgedBy:null,...over}) as Claim;
   desk.know(old());const same=(over:Partial<ProposedClaim>)=>asked(held({text:'随便',supports:[],old:{claim:'C1',how:'same'},...over}));
   assert.deepEqual(same({supports:['S1 p7','S1 p6']}),[['三年'],['S1 p6']],'the one it stood on before has had its turn');assert.deepEqual(same({supports:['S1 p6'],opposes:['S2 p1']}),[['三年'],['S1 p6']]);
