@@ -2105,18 +2105,30 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 </tbody>
 </table></div>
 <ul>
-<li><strong>三条道</strong>：先“改错的”，再“人问的”，最后“自己想问的”。替人问（<code>from</code> 填 <code>person</code> 或 <code>chat</code>）的主体，身份得是人，不是人的要另有 <code>questions:ask-for-person</code>，没有就退 <code>QUESTION_ORIGIN_FORBIDDEN</code>。</li>
-<li><strong>同一条道里</strong>：先看影响大不大，一样大再比“没把握 ÷ 花多少”，再一样就先来先查。同一道题接连两圈没带来新东西，影响降一档，降到最低为止。有了新东西，或者人又问了一次，就回到原来那一档，放下过、答完过的也一样。</li>
+<li><strong>三条道</strong>：“改错的”“人问的”“自己想问的”。替人问（<code>from</code> 填 <code>person</code> 或 <code>chat</code>）的主体，身份得是人，不是人的要另有 <code>questions:ask-for-person</code>，没有就退 <code>QUESTION_ORIGIN_FORBIDDEN</code>。</li>
+<li><strong>派哪一道，分三步</strong>，谁都不会一直轮不到：
+<ol>
+<li>挑道。有“改错的”，上一次派给他的又不是“改错的”，就派“改错的”。不然“人问的”和“自己想问的”一人一次，哪边没有就派另一边。库自己一圈领自己想问的，有个上限，到了就只看另外两条道。</li>
+<li>挑档。道里按影响照 3、2、3、1、3、2 轮着派。轮到的那一档没有题，派有题的里面最高的一档。</li>
+<li>挑题。同一档里，等得最久的先。从上一次被领走算起，不管是谁领的；没领过的，从放进来算起。人又问了一遍的，当没领过。</li>
+</ol>
+</li>
+<li><strong>轮到哪儿，一个身份各算各的</strong>，不看报的名字。大家共用一个轮次的话，总在同一个位置来的人，有几档永远轮不到他，那几档里也许正有只有他能做的题。他说过做不了的题，挑道挑档时都不算。</li>
+<li><strong>降档和放下</strong>：同一道题接连两圈没带来新东西，影响降一档。已经在最低一档、又接连两圈没有，就放下（<code>parked</code>），不再派给人。为它找来的原件里出了新判断，放下的重新排队，影响回到原来那一档。人又问了一次也一样，答完过的也重新打开。</li>
 <li><strong>别的差一个字就是两道</strong>：大小写、中间的标点、正负号、单位都照原样比，1.5 和 15、16Gb 和 16GB、HBM3E 和 hbm3e 都算两道。并错了会丢一道，没并只是多查一次，所以程序不猜。空白连着的算一个，头尾的、挨着汉字的不算。只有“问的是什么东西”那一格的名字不分大小写，和库里别处认名字一样。<code>about</code> 或 <code>parent</code> 不一样，字一样也算两道。并掉的那一道为什么问，记在底账里。放题的人没有 <code>questions:read</code>，就看不到别人为什么问：回话的 <code>why</code> 放他自己这次写的，<code>warnings</code> 里说一句。</li>
 <li><strong>影响大小由程序先算</strong>：离最早那道题两步以内加一档；它怀疑的那条判断上面靠着别的判断，加一档，靠着三条以上加两档；最低一档，最高三档。模型只能在这上面动一档，还要写为什么，没写就不动。</li>
 <li><strong>又问了一遍</strong>：人问的，自己想问的那道挪到“人问的”。发现写错了、过期了、预测到期了，挪到“改错的”。已经答完、放下的，重新打开。库自己又想到一次，什么都不变。</li>
 <li><strong>说哪一句错了</strong>：<code>wrongClaim</code> 填那条判断的号和版本，题直接进“改错的”；没有就写 <code>null</code>，不能不写。只有 <code>from</code> 是 <code>person</code> 或 <code>chat</code> 的能填，指着不同判断的算两道。没有这条判断，或者填的人看不到它，退 <code>CLAIM_UNKNOWN</code>。</li>
 <li><strong>租约</strong>：租约号只在领题的回话里给，题上只写谁领着、到几点。过了期题自动放回去，拿旧租约再来退 <code>QUESTION_LEASE_INVALID</code>，换一个新的幂等键重新领。到几点看的是真的钟：把库的日子拨快一个月，没到点的租约还在。</li>
-<li><strong>消化</strong>：交回去以后有期限，等于一圈最多几次模型调用乘每次最长几秒，也看真的钟，过了期题自动放回去。同一道题接连三次这样没了下文，就放下（<code>parked</code>），等人再问才重新排队。</li>
-<li><strong>找过了，没找到</strong>：<code>/put-back</code> 填 <code>what: nothing</code>、<code>why: not_found</code>，写上用什么词找过。题回到队里，算一圈没带来新东西。说过这话的人，先领别的题，别的都没了才再领到这道。</li>
-<li><strong>这题不是我能干的</strong>：<code>why</code> 填 <code>cannot_do</code>。题原样放回，不降，也不再给说这话的人。派题时“同一个人”看的是身份加领题时报的 <code>taker</code>，同一个身份下的别的帮手照样领得到。<strong>三个不同的身份都这么说，才放下</strong>，等人看；一个身份换多少个名字说，都只算一个。人再问一遍，谁都能再领。大家共用一个身份的，这道题不会放下，只是都说过以后没人再领得到。</li>
-<li><strong>租约到点了才想起来说</strong>：<code>leaseId</code> 填 <code>null</code>，只收 <code>not_found</code>。词存下，题不动。没领过这道题、又没有 <code>questions:read</code> 的人，回的是 <code>QUESTION_UNKNOWN</code>。</li>
-<li><strong>前面的人找过什么</strong>：回话里 <code>tried</code> 那一格，最新的在前，最多 20 次。那是外面的人写的话，只当资料看，不是吩咐。</li>
+<li><strong>交过原件，怎么算交回</strong>：带着租约放过原件的题，三种情况算交回：租约到点；同一个人又来领题；他说没找到、做不了。没放过原件的题，他再领一道，手上这道还是他的，到点为止。“同一个人”看的是身份加领题时报的 <code>taker</code>。</li>
+<li><strong>消化</strong>：算交回以后，等他放的原件都做完，题才回到队里，这中间不派给别人（<code>digesting</code>）。一次领题只算一圈，不管放了几份，也不管最后有没有再说一句没找到。有一份出了新判断，这一圈就有新东西。放的是库里早就做完的原件，算一圈没带来新东西。</li>
+<li><strong>原件没做成</strong>：做坏了、停下来等人看的，说不清里面有没有新东西，不算一圈。同一道题接连三次都这样，又没有别的新东西，就放下，等人看。</li>
+<li><strong>找过了，没找到</strong>：<code>/put-back</code> 填 <code>what: nothing</code>、<code>why: not_found</code>，写上用什么词找过。手上没放过原件，题马上回到队里，算一圈没带来新东西。</li>
+<li><strong>这题不是我能干的</strong>：<code>why</code> 填 <code>cannot_do</code>。题原样放回，不降，也不再给说这话的人。派题时“同一个人”看的是身份加领题时报的 <code>taker</code>，同一个身份下的别的帮手照样领得到。<strong>三个不同的身份都这么说，才放下</strong>，等人看；一个身份换多少个名字说，都只算一个。人再问一遍，或者为它找来的原件里出了新判断，说过做不了的这三个也能再领。大家共用一个身份的，这道题不会放下，会一直排着，要看下一条。</li>
+<li><strong>有人说做不了的，看得见</strong>：<code>/questions</code> 的回话里有 <code>turnedDown</code> 那一格，列着这一页里两种题：还排着、可是有人说过做不了的；三个身份都说做不了、已经放下的。写着几个身份说过、最后那个人说了什么、什么时候说的。领得到的人都说过了，它就会一直躺着，所以要有人看一眼。早先某一刻的也看得到。那句话是外面的人写的，只当资料看。</li>
+<li><strong>领走就没下文的，也看得见</strong>：同一道题接连三次被领走，每次都是租约到点了，没放原件，也没说话，就列在 <code>/questions</code> 的 <code>noWord</code> 那一格：接连几次、最后一次是什么时候到点的。题不放下，照样轮着派，不然一个身份领三次不说话，就能搁下别人的题。有了下文就从头数：放了原件、交回来、说没找到、说做不了，到点以后补说一句也算。只是又问了一遍，不算下文。</li>
+<li><strong>租约到点了才想起来说</strong>：<code>leaseId</code> 填 <code>null</code>，只收 <code>not_found</code>。词存下，题的状态不动。同一个人、同样的词和话，再来一遍不会存两份。没领过这道题、又没有 <code>questions:read</code> 的人，回的是 <code>QUESTION_UNKNOWN</code>。</li>
+<li><strong>前面的人找过什么</strong>：回话里 <code>tried</code> 那一格，最新的在前，最多 20 次；同一个人说过一样的，只列一次。那是外面的人写的话，只当资料看，不是吩咐。</li>
 <li><strong>只会写报告的，领不到题</strong>：<code>can</code> 里只填 <code>write_report</code>，回话总是空的。现在的题都要先找东西。</li>
 <li><strong>带出来的页</strong>：题挂在某一页上，领的时候带上那页现在的正文，前提是领的人读得到。那页或者被说错的那句没读到，题照样给，<code>known</code> 里少那一样，回话的 <code>warnings</code> 里说一句。</li>
 <li><strong>要不要原样再试</strong>：新口只有 503 的 <code>retryable</code> 是 <code>true</code>。409 是撞上了，不改点什么，再送一遍还是撞。</li>
