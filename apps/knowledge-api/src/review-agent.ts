@@ -34,7 +34,8 @@ export function reviewAgentClient(client:ReturnType<typeof createKnowledgeClient
  * Returns what is wrong, or null. Declared as a person or a service, it would pass that gate unasked.
  */
 export function wronglyDeclared(actor:Capabilities['actor'],model:string):string|null{
-  if(actor?.kind==='agent'&&actor.model&&modelFamily(actor.model)===modelFamily(model))return null;
+  const family=modelFamily(model);
+  if(actor?.kind==='agent'&&actor.model&&family!==null&&modelFamily(actor.model)===family)return null;
   const declared=!actor?'nothing':actor.kind!=='agent'?`a ${actor.kind}`:actor.model?`an agent running ${actor.model}`:'an agent without a model';
   return `The principals file declares this review agent as ${declared}, but it runs ${model}. Correct its actor there and restart the API; nothing was reviewed`;
 }
