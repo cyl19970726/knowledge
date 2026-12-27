@@ -53,6 +53,9 @@ export function createPgKnowledgeReceiptPort(pool:Pool):ReceiptPort{
 }
 export * from './operations.ts';
 export * from './sources.ts';
+export {createPgSourcePassages,type PgSourcePassages} from './passages.ts';
+export {createPgSourceFeatures} from './source-features.ts';
+export {createPgLibrarySources} from './library-sources.ts';
 export * from './source-owner.ts';
 export * from './uses.ts';
 export * from './reviews.ts';
@@ -70,3 +73,7 @@ export * from './source-plan.ts';
 export * from './coordination.ts';
 
 export {migrateSemanticSweeps,createPgSemanticSweep} from './semantic-sweep.ts';
+export * from './questions.ts';
+export * from './claims.ts';
+export * from './rounds.ts';
+export {createPgMap} from './driver-map.ts';

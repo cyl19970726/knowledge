@@ -42,7 +42,9 @@ export const KnowledgeDocumentSchema = z.strictObject({ ref: KnowledgeRefSchema,
 export type KnowledgeDocument = z.infer<typeof KnowledgeDocumentSchema>;
 export const PageRequestSchema = z.strictObject({ limit: z.int().min(1).max(100), cursor: Cursor.optional() });
 export const CapabilityRequestSchema = z.strictObject({ clientContractVersion: Text(100).optional() });
-export const CapabilitiesSchema = z.strictObject({ permittedActions: List(Text(100), 100), purposes: List(Purpose, 100), profiles: List(ProfileRefSchema, 100), mode: z.enum(['ready','read_only']), contractVersion: z.literal(CONTRACT_VERSION), policyVersion: Text(100), limits: z.record(Text(100), Int(Number.MAX_SAFE_INTEGER)), recoveryScope: Sha256Schema.optional() });
+export const CapabilitiesSchema = z.strictObject({ permittedActions: List(Text(100), 100), purposes: List(Purpose, 100), profiles: List(ProfileRefSchema, 100), mode: z.enum(['ready','read_only']), contractVersion: z.literal(CONTRACT_VERSION), policyVersion: Text(100), limits: z.record(Text(100), Int(Number.MAX_SAFE_INTEGER)), recoveryScope: Sha256Schema.optional(),
+  /** What the operator declared this caller to be. Only sent when asked for, because older clients refuse unknown cells. */
+  actor: z.strictObject({ kind: z.enum(['human','agent','service']), model: Text(200).nullable() }).nullable().optional() });
 export const QueryRequestSchema = PageRequestSchema.extend({ question: Text(2000), purpose: Purpose, profileIds: List(Text(100), 20).optional(), kinds: List(Text(100), 20).optional(), topics: List(Text(100), 20).optional(), retrievalMethod: z.enum(['wiki-lexical-v1','wiki-lexical-v2']).optional() });
 export type QueryRequest = z.infer<typeof QueryRequestSchema>;
 export const QueryResultSchema = z.strictObject({ items: List(KnowledgeDocumentSchema, 100), originalQuestion: Text(2000), retrieval: z.strictObject({ methodVersion: Text(100), terms: List(Text(100), 100), truncated: z.boolean() }), readReceiptId: IdSchema, readsetFingerprint: Sha256Schema, pageFingerprint: Sha256Schema, emptyState: EmptyStateSchema.nullable() });
@@ -50,6 +52,12 @@ export type QueryResult = z.infer<typeof QueryResultSchema>;
 export const CatalogRequestSchema = PageRequestSchema.extend({ query: Text(2000).optional(), profileIds: List(Text(100), 20).optional(), kinds: z.array(z.literal('wiki_page')).min(1).max(1).optional(), purpose: Purpose });
 export const CatalogResultSchema = z.strictObject({ readReceiptId: IdSchema, items: List(KnowledgeDocumentSchema, 100), emptyState: EmptyStateSchema.nullable() });
 export const ExactReadSchema = z.strictObject({ ref: KnowledgeRefSchema, purpose: Purpose, anchor: AnchorSchema.optional(), asOf: TimestampSchema.optional() });
+/** Several exact knowledge versions read together under one receipt, so one use can consider all of them. */
+export const ExactSetReadSchema = z.strictObject({ refs: z.array(KnowledgeRefSchema).min(1).max(20), purpose: Purpose }).superRefine((value,ctx)=>{
+  if(value.refs.some(ref=>ref.domain!=='knowledge'||ref.contentDigest===null))ctx.addIssue({code:'custom',path:['refs'],message:'Exact set reads need knowledge versions with content digests'});
+  if(new Set(value.refs.map(ref=>`${ref.objectId}/${ref.versionId}`)).size!==value.refs.length)ctx.addIssue({code:'custom',path:['refs'],message:'Exact set versions must be distinct'});
+});
+export type ExactSetRead = z.infer<typeof ExactSetReadSchema>;
 export const HistoryRequestSchema = PageRequestSchema.extend({ objectId: IdSchema, purpose: Purpose, asOf: TimestampSchema.optional() });
 export const HistoryResultSchema = z.strictObject({ versions: List(z.strictObject({ ref: KnowledgeRefSchema, publishedAt: TimestampSchema.nullable(), reason: Text(1000) }), 100) });
 export const CompareRequestSchema = z.strictObject({ before: KnowledgeRefSchema, after: KnowledgeRefSchema, purpose: Purpose });
@@ -87,7 +95,8 @@ export const SourceOwnerRequestSchema = z.strictObject({scope:ScopeSchema,ref:Kn
 export const BoundedSourceOwnerRequestSchema = SourceOwnerRequestSchema.extend({maxBytes:Int(1_000_000)});
 export const SourceContentSchema = z.strictObject({ ref: KnowledgeRefSchema, contentDigest: Sha256Schema, content: z.string().max(1_000_000), media:SourceMediaSchema.optional(), anchor: AnchorSchema.nullable(), actualCoverage: ReadCoverageSchema, readability: SourceReadabilitySchema });
 export const ReceiptItemSchema = z.strictObject({ ref: KnowledgeRefSchema, revisionDigest: Sha256Schema, statusAtRead: KnowledgeStatusSchema, sourceGroups: List(SourceGroupSchema,100), title: Text(500), summary: z.string().max(2000) });
-export const ReadReceiptSchema = z.strictObject({ id: IdSchema, requestDigest: Sha256Schema, request: z.discriminatedUnion('kind',[z.strictObject({kind:z.literal('query'),payload:QueryRequestSchema}),z.strictObject({kind:z.literal('catalog'),payload:CatalogRequestSchema}),z.strictObject({kind:z.literal('exact'),payload:ExactReadSchema}),z.strictObject({kind:z.literal('history'),payload:HistoryRequestSchema})]), orderedItems: List(ReceiptItemSchema,100), readsetFingerprint: Sha256Schema, pageFingerprint: Sha256Schema, coverage: CoverageSchema, purpose: Purpose, policyVersion: Text(100), effectiveScope: ScopeSchema, principalId: Text(200), clientInstallationId: Text(200), actualReads: List(ReadCoverageSchema,100), createdAt: TimestampSchema, expiresAt: TimestampSchema });
+export const ReadReceiptSchema = z.strictObject({ id: IdSchema, requestDigest: Sha256Schema, request: z.discriminatedUnion('kind',[z.strictObject({kind:z.literal('query'),payload:QueryRequestSchema}),z.strictObject({kind:z.literal('catalog'),payload:CatalogRequestSchema}),z.strictObject({kind:z.literal('exact'),payload:ExactReadSchema}),z.strictObject({kind:z.literal('exact_set'),payload:ExactSetReadSchema}),z.strictObject({kind:z.literal('history'),payload:HistoryRequestSchema})]), orderedItems: List(ReceiptItemSchema,100), readsetFingerprint: Sha256Schema, pageFingerprint: Sha256Schema, coverage: CoverageSchema, purpose: Purpose, policyVersion: Text(100), effectiveScope: ScopeSchema, principalId: Text(200), clientInstallationId: Text(200), actualReads: List(ReadCoverageSchema,100), createdAt: TimestampSchema, expiresAt: TimestampSchema });
+export const ExactSetResultSchema = z.strictObject({ items: List(KnowledgeDocumentSchema, 20) });
 export type ReadReceipt = z.infer<typeof ReadReceiptSchema>;
 const KnownUnknownNumber = z.discriminatedUnion('state',[z.strictObject({state:z.literal('known'),value:Int(Number.MAX_SAFE_INTEGER)}),z.strictObject({state:z.literal('unknown'),reason:Text(500)})]);
 export const CostSchema = z.strictObject({ modelCalls: KnownUnknownNumber, tokens: KnownUnknownNumber, money: z.discriminatedUnion('state',[z.strictObject({state:z.literal('known'),amount:z.number().finite().min(0),currency:z.string().regex(/^[A-Z]{3}$/),source:Text(200)}),z.strictObject({state:z.literal('unknown'),reason:Text(500)})]) });
@@ -156,7 +165,16 @@ export const CandidateViewSchema = z.strictObject({candidateId:IdSchema,contentH
     nextQuestions:List(Text(1000),100),sourceGroups:List(SourceGroupSchema,100)}),100)});
 export const ReviewTargetSchema = z.discriminatedUnion('kind',[z.strictObject({kind:z.literal('candidate'),candidateId:IdSchema,contentHash:Sha256Schema}),z.strictObject({kind:z.literal('research_result'),researchId:IdSchema,resultDigest:Sha256Schema})]);
 export const ReviewRequestSchema = z.strictObject({target:ReviewTargetSchema,purpose:Purpose});
-export const ReviewTicketSchema = z.strictObject({id:IdSchema,target:ReviewTargetSchema,status:Text(100),purpose:Purpose});
+export const ReviewerSchema = z.strictObject({principalId:Text(200),kind:z.enum(['human','agent','service','unspecified']),model:Text(200).nullable()});
+/** reviewer appears once a ticket is finalized; kind and model come from the reviewer's server-side principal configuration. */
+export const ReviewEscalationCategorySchema = z.enum(['private_person','legal_risk','source_conflict','low_confidence','other']);
+/** A reviewer hands a ticket to a person instead of deciding it; the ticket stays pending. */
+export const ReviewEscalationRequestSchema = z.strictObject({purpose:Purpose,categories:z.array(ReviewEscalationCategorySchema).min(1).max(5),note:Text(2000)});
+export type ReviewEscalationRequest = z.infer<typeof ReviewEscalationRequestSchema>;
+export const ReviewEscalationSchema = ReviewEscalationRequestSchema.omit({purpose:true}).extend({by:ReviewerSchema,at:TimestampSchema});
+export const ReviewTicketSchema = z.strictObject({id:IdSchema,target:ReviewTargetSchema,status:Text(100),purpose:Purpose,reviewer:ReviewerSchema.optional(),escalation:ReviewEscalationSchema.optional()});
+export const ReviewQueueRequestSchema = z.strictObject({purpose:Purpose,escalated:z.enum(['exclude','only','include']).default('exclude'),targetKind:z.enum(['candidate','research_result']).optional(),limit:z.int().min(1).max(50).default(20)});
+export const ReviewQueueSchema = z.strictObject({items:List(ReviewTicketSchema,50)});
 export const ReviewDecisionSchema = z.strictObject({expectedDigest:Sha256Schema,decision:z.enum(['approved_for_purpose','exploration_only','rejected']),reason:Text(5000),conditions:List(Text(1000),100),gaps:List(Text(1000),100)});
 export const FinalizeReceiptSchema = z.strictObject({reviewReceiptId:IdSchema,target:ReviewTargetSchema,publication:PublicationSchema.nullable(),result:CognitiveOutcomeSchema.nullable()});
 export const ExternalContextSchema = z.strictObject({adapterId:Text(100),externalId:Text(500),contextVersion:Text(200),inputDigest:Sha256Schema,authority:z.enum(['caller_reported','knowledge_internal']),description:Text(1000)});
@@ -332,3 +350,16 @@ export type CoordinationRun=z.infer<typeof CoordinationRunSchema>;
 
 export type Budget=z.infer<typeof BudgetSchema>;
 export type Cost=z.infer<typeof CostSchema>;
+
+/** Generic budgeted model call for evaluation arms that must share the knowledge service's model, settings and spend ledger. */
+export const ModelCallRequestSchema=z.strictObject({purpose:Purpose,label:Text(200),system:z.string().min(1).max(100_000),
+  cachedPrefix:z.string().min(1).max(3_000_000).nullable(),prompt:z.string().min(1).max(200_000),
+  maxOutputTokens:z.int().min(1024).max(128_000).nullable(),maxMoney:z.strictObject({amount:z.number().finite().positive(),currency:z.literal('USD')})});
+export type ModelCallRequest=z.infer<typeof ModelCallRequestSchema>;
+export const ModelCallResultSchema=z.strictObject({id:IdSchema,label:Text(200),requestDigest:Sha256Schema,
+  outcome:z.enum(['completed','refused','truncated']),text:z.string().max(2_000_000),
+  usage:z.strictObject({inputTokens:Int(Number.MAX_SAFE_INTEGER),outputTokens:Int(Number.MAX_SAFE_INTEGER),cacheCreationInputTokens:Int(Number.MAX_SAFE_INTEGER),cacheReadInputTokens:Int(Number.MAX_SAFE_INTEGER)}),
+  cost:CostSchema,reservedMoney:z.strictObject({amount:z.number().finite().min(0),currency:z.literal('USD')}),
+  provider:z.strictObject({id:Text(100),modelRequested:Text(200),modelReturned:Text(200).nullable(),requestId:Text(200).nullable(),effort:Text(20)}),
+  createdAt:TimestampSchema});
+export type ModelCallResult=z.infer<typeof ModelCallResultSchema>;
