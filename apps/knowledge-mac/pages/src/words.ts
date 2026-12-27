@@ -86,7 +86,9 @@ const TENTHS = '一二三四五六七八九';
  */
 export function aroundShare(text: string, percent: number): [string, string, string] | null {
   const tenth = percent > 0 && percent < 100 && percent % 10 === 0 ? TENTHS[percent / 10 - 1] : undefined;
-  const found = new RegExp(`(?<![\\d.,])${String(percent).replace('.', '\\.')}\\s*[%％]${tenth ? `|(?<![${TENTHS}十两几\\d.,]\\s*)(?:${tenth}|${percent / 10})\\s*成(?![${TENTHS}半\\d])` : ''}`, 'u').exec(text);
+  // 5 成员国 are five members and 3 成本项 three costs, not shares; and where the share stands with its sign as well, that is where it is.
+  const tenths = () => tenth ? new RegExp(`(?<![${TENTHS}十两几\\d.,]\\s*)(?:${tenth}|${percent / 10})\\s*成(?![${TENTHS}半\\d员]|本(?!地))`, 'u').exec(text) : null;
+  const found = new RegExp(`(?<![\\d.,])${String(percent).replace('.', '\\.')}\\s*[%％]`, 'u').exec(text) ?? tenths();
   // A bracket or a quotation that holds the number would be torn apart.
   if (!found || OPENS.test(text.slice(0, found.index).trimEnd())) return null;
   return [text.slice(0, found.index).replace(/[\s，、：；]+$/u, ''), found[0].replace(/\s+/gu, ''), text.slice(found.index + found[0].length).replace(/^[\s，、：；。]+/u, '')];

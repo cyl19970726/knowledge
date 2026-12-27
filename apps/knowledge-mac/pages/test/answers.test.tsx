@@ -53,8 +53,9 @@ test('a share that says its own number has it shown large in the middle of its w
   assert.deepEqual(await said('85% 的票已经卖出去了', 85), ['85%的票已经卖出去了', '85%', '85% 的票已经卖出去了']);
   assert.deepEqual(await said('今年多停的，70%，都怪雾', 70), ['今年多停的70%都怪雾', '70%', '今年多停的，70%，都怪雾']); assert.deepEqual(await said('多停的七成因为雾', 70), ['多停的七成因为雾', '七成', '多停的七成因为雾']);
   assert.deepEqual(await said('不到 40％', 40), ['不到40%', '40%', '不到 40％']); assert.deepEqual(await said('70%', 70), ['70%', '70%', '70%']); assert.deepEqual(await said(null, 12.5, '改走公路的占 12.5%。'), ['改走公路的占12.5%', '12.5%', '改走公路的占 12.5%。']);
+  assert.deepEqual(await said('多停的 7 成因为雾', 70), ['多停的7成因为雾', '7成', '多停的 7 成因为雾']); assert.deepEqual(await said('这 5 成的票里，夜班占 50%', 50), ['这 5 成的票里，夜班占50%', '50%', '这 5 成的票里，夜班占 50%']); assert.deepEqual(await said('卖出 7 成本地票', 70), ['卖出7成本地票', '7成', '卖出 7 成本地票']);
   // Another number in it is not the share, however alike they look.
-  for (const [short, percent] of [['185% 的票', 85], ['3.5% 的票', 5], ['七成五的票', 70], ['年底前的船票（85%）卖完了', 85], ['两三成的票', 30], ['一成七成的票', 80], ['去年是 60%', 85], ['票卖得快', 85]] as const) assert.deepEqual(await said(short, percent), [`${percent}%${short}`, `${percent}%`, `${percent}% ${short}`]);
+  for (const [short, percent] of [['185% 的票', 85], ['3.5% 的票', 5], ['七成五的票', 70], ['年底前的船票（85%）卖完了', 85], ['两三成的票', 30], ['5 成员国的票', 50], ['3 成本项', 30], ['一成七成的票', 80], ['去年是 60%', 85], ['票卖得快', 85]] as const) assert.deepEqual(await said(short, percent), [`${percent}%${short}`, `${percent}%`, `${percent}% ${short}`]);
 });
 test('that somebody disagrees is said by the conclusion, and is shown though the claims do not say it yet', async () => {
   const { said, ...rest } = beside(line('东湾'), line('北滩'), plain('雾多在清晨')), [first, second] = said.columns as [Conclusion['columns'][number], Conclusion['columns'][number]];
