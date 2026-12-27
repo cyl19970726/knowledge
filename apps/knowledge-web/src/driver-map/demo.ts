@@ -56,7 +56,7 @@ function changedIn(page: Page, claims: Claim[], now: DriverMap): number[] {
   return [...rounds].sort((a, b) => b - a);
 }
 
-/** The demo writes out two pages. Any other is put together from the claims that name it, so every name on the map opens. */
+/** The demo writes out three pages. Any other is put together from the claims that name it, so every name on the map opens. */
 function pageFrom(demo: Demo, pageId: string, asOf?: string): Page {
   const written = demo.pages.find(page => page.pageRef.objectId === pageId), latest = demo.moments.at(-1)!, moment = upTo(demo.moments, asOf);
   if (written && moment === latest) return written;

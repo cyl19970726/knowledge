@@ -193,6 +193,7 @@ dbTest('what is not done comes back a round later, and the third time it waits f
     for(const [round,after] of [[2,['queued',0,2,0]],[3,['failed',0,3,0]]] as const){
       assert.equal(await store.open(scope),true);const task=(await store.next(writer))!;assert.deepEqual([task.job,task.part,task.round],[id,0,round]);await store.finish(writer,task,{...DONE,unfinished:true});assert.deepEqual(await row(),after);assert.equal(await store.next(writer),null);}
     assert.equal(await store.open(scope),false,'nobody goes on by themselves');
+    assert.deepEqual((await pool.query(`SELECT round,note->>'kind' AS kind,note->'detail' AS detail FROM ccl_knowledge_digest_notes`)).rows,[{round:3,kind:'needs_person',detail:{sourceRef:first.sourceRef,part:0}}],'said once, when it is given up');
     // Handed in again it starts over, and a part that comes out whole counts no more against the next one.
     assert.deepEqual([(await again()).state,await row()],['queued',['queued',0,0,0]]);await store.finish(writer,(await store.next(writer))!,{...DONE,last:false,unfinished:true});assert.equal(await store.next(writer),null);
     assert.equal(await store.open(scope),true);await store.finish(writer,(await store.next(writer))!,{...DONE,last:false});assert.deepEqual(await row(),['queued',1,0,0]);
@@ -213,23 +214,24 @@ dbTest('a batch goes in together: what the gate turns away stays out with whatev
     const draft=(text:string,over:Partial<WrittenClaim>={}):WrittenClaim=>({text,kind:'fact',times:{happened:null,published:null,due:null},supports:[{sourceRef,passage:'p1'}],opposes:[],because:[],angles:[],scope:null,replaces:null,
       proposedBy:{principalId:writer.principal.id,kind:'agent',model:LARGE},...over});
     const made=(id:string,value:WrittenClaim,model=SMALL):NamedSubmission=>({id,made:{id:randomUUID(),version:randomUUID()},draft:value,searchedAgainst:null,reviewedDraft:claimFingerprint(value,null),reviewedBy:{principalId:'library-reviewer',kind:'agent',model}});
-    const good=made('n1',draft('站得住的')),bad=made('n2',draft('段号不对的',{supports:[{sourceRef,passage:'p9'}]})),above=(id:string,base:NamedSubmission)=>made(id,draft(`靠着${base.id}`,{kind:'explanation',supports:[],because:[base.made]}));
+    const good=made('n1',draft('站得住的')),bad=made('n2',draft('段号不对的',{supports:[{sourceRef,passage:'p9'}]})),above=(id:string,base:NamedSubmission)=>made(id,draft(`靠着${base.id}`,{kind:'explanation',supports:[],because:[base.made]})),leaning=above('n3',good);
     // Two dry rounds took the question down a step. Something new brings it back.
     const questions=createPgQuestions(pool,{writerGrant,now:()=>new Date(T0)}),{question:{id:questionId}}=await questions.put(person,{text:'合成的老问题？',parent:null,about:[],from:'person',why:'synthetic',impact:3,impactWhy:'合成'},null);
     for(let turn=0;turn<2;turn++){const {lease}=(await questions.take(writer,{taker:'synthetic',can:['find_sources'],leaseSeconds:60},null))!;
       await questions.settle(writer,questionId,lease.id,'digesting',{seconds:60});await questions.settle(writer,questionId,lease.id,'waiting',{foundNew:false});}
     const impact=async()=>(await questions.list(person,{limit:10})).questions.map(question=>question.impact);assert.deepEqual(await impact(),[2]);
     await store.enqueue(person,{sourceRef,questionId,leaseId:null});const task=(await store.next(writer))!;assert.deepEqual(task.questions,['合成的老问题？']);
-    await store.finish(writer,task,{...DONE,submissions:[good,bad,above('n3',good),above('n4',bad),{...made('n5',draft('没有样子的')),searchedAgainst:{} as never},{...made('n6',draft('审过又改了的')),reviewedDraft:'0'.repeat(64)},made('n7',draft('同一家审的'),LARGE)],notes:[{kind:'dropped',text:'合成',detail:null}]});
-    assert.deepEqual((await claims()).map(claim=>claim.text),['站得住的','靠着n1']);
+    await store.finish(writer,task,{...DONE,submissions:[good,bad,leaning,above('n4',bad),{...made('n5',draft('没有样子的')),searchedAgainst:{} as never},{...made('n6',draft('审过又改了的')),reviewedDraft:'0'.repeat(64)},made('n7',draft('同一家审的'),LARGE),
+      made('n8',draft('绕一圈靠回自己的',{because:[leaning.made],replaces:{claim:good.made,why:'was_wrong'}})),made('n9',draft('排在最后也站得住的'))],notes:[{kind:'dropped',text:'合成',detail:null}]});
+    assert.deepEqual((await claims()).map(claim=>claim.text),['站得住的','靠着n1','排在最后也站得住的']);
     assert.deepEqual((await pool.query(`SELECT note->>'kind' AS kind,note->'detail'->>'code' AS code FROM ccl_knowledge_digest_notes ORDER BY seq`)).rows.map(row=>[row.kind,row.code]),
-      [['dropped',null],['refused','CLAIM_PASSAGE_UNKNOWN'],['refused','CLAIM_BASIS_UNKNOWN'],['refused','CLAIM_DRAFT_INVALID'],['refused','CLAIM_REVIEWED_ANOTHER_DRAFT'],['refused','CLAIM_SAME_MODEL']]);
-    assert.deepEqual((await createPgClaimLookup(pool).inForce(writer)).map(claim=>claim.text),['站得住的','靠着n1']);assert.deepEqual(await impact(),[3]);
+      [['dropped',null],['refused','CLAIM_PASSAGE_UNKNOWN'],['refused','CLAIM_BASIS_UNKNOWN'],['refused','CLAIM_DRAFT_INVALID'],['refused','CLAIM_REVIEWED_ANOTHER_DRAFT'],['refused','CLAIM_SAME_MODEL'],['refused','CLAIM_LEANS_ON_REPLACED']]);
+    assert.deepEqual((await createPgClaimLookup(pool).inForce(writer)).map(claim=>claim.text),['站得住的','靠着n1','排在最后也站得住的']);assert.deepEqual(await impact(),[3]);
     await assert.rejects(pool.query('DELETE FROM ccl_knowledge_digest_notes'),/append only|KNOWLEDGE_WRITER_REVOKED/);
     // Where its owner allows it one kind of model may check itself, and each such claim leaves a line.
     const lenient=createPgRounds(pool,{writerGrant,now:()=>new Date(clock.at),sameModelSpaces:[writer.scope.spaceId]}),other=made('n1',draft('准许同一家审的'),LARGE);
     await lenient.enqueue(person,{sourceRef:await keep('合成的第三份。'),questionId:null,leaseId:null});await lenient.finish(writer,(await lenient.next(writer))!,{...DONE,submissions:[other,made('n2',draft('还是两家审的'))]});
-    assert.deepEqual((await claims()).map(claim=>claim.text).slice(2),['准许同一家审的','还是两家审的']);
+    assert.deepEqual((await claims()).map(claim=>claim.text).slice(3),['准许同一家审的','还是两家审的']);
     assert.deepEqual((await pool.query(`SELECT note->'detail' AS detail FROM ccl_knowledge_digest_notes WHERE note->>'kind'='same_family'`)).rows,[{detail:{...other.made,wrote:LARGE,checked:LARGE}}]);
     // Whoever says a claim is wrong is served the sooner the more leans on it.
     const doubt=async({made:wrongClaim}:NamedSubmission)=>(await questions.put(person,{text:'合成：这句不对',parent:null,about:[],from:'person',why:'synthetic',wrongClaim},null)).question.impact;

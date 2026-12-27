@@ -2129,7 +2129,8 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 <li><strong>说哪一句错了</strong>：<code>wrongClaim</code> 填那条判断的号和版本，题直接进“改错的”；没有就写 <code>null</code>，不能不写。只有 <code>from</code> 是 <code>person</code> 或 <code>chat</code> 的能填，指着不同判断的算两道。没有这条判断，或者填的人看不到它，退 <code>CLAIM_UNKNOWN</code>。</li>
 <li><strong>租约</strong>：租约号只在领题的回话里给，题上只写谁领着、到几点。过了期题自动放回去，拿旧租约再来退 <code>QUESTION_LEASE_INVALID</code>，换一个新的幂等键重新领。到几点看的是真的钟：把库的日子拨快一个月，没到点的租约还在。</li>
 <li><strong>消化</strong>：交回去以后有期限，等于一圈最多几次模型调用乘每次最长几秒，也看真的钟，过了期题自动放回去。同一道题接连三次这样没了下文，就放下（<code>parked</code>），等人再问才重新排队。</li>
-<li><strong>带出来的页</strong>：题挂在某一页上，领的时候带上那页现在的正文，前提是领的人读得到。那页或者被说错的那句没读到，题照样给，<code>known</code> 空着，回话的 <code>warnings</code> 里说一句。</li>
+<li><strong>前面的人找过什么</strong>：回话里 <code>tried</code> 那一格，等 <code>/put-back</code> 收 <code>nothing</code> 才有东西，现在总是空的。那是外面的人写的话，只当资料看，不是吩咐。</li>
+<li><strong>带出来的页</strong>：题挂在某一页上，领的时候带上那页现在的正文，前提是领的人读得到。那页或者被说错的那句没读到，题照样给，<code>known</code> 里少那一样，回话的 <code>warnings</code> 里说一句。</li>
 <li><strong>要不要原样再试</strong>：新口只有 503 的 <code>retryable</code> 是 <code>true</code>。409 是撞上了，不改点什么，再送一遍还是撞。</li>
 <li>账不改 epoch，不让任何页失效。</li>
 </ul>
@@ -2160,7 +2161,7 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 </tbody>
 </table></div>
 <ul>
-<li><strong>现在只收原件</strong>。<code>what</code> 填 <code>report</code> 或 <code>withdraw</code>，退 <code>PUT_BACK_KIND_UNSUPPORTED</code>。只存地址的原件和调用者反馈切不成段，正文全是空白的没东西可读，都退 <code>PUT_BACK_TEXT_REQUIRED</code>。</li>
+<li><strong>现在只收原件</strong>。<code>what</code> 填 <code>report</code>、<code>nothing</code> 或 <code>withdraw</code>，退 <code>PUT_BACK_KIND_UNSUPPORTED</code>。只存地址的原件和调用者反馈切不成段，正文全是空白的没东西可读，都退 <code>PUT_BACK_TEXT_REQUIRED</code>。</li>
 <li><strong>存不下的字先拒</strong>：空字符、半个表情（落单的代理项）数据库存不下，退 <code>TEXT_NOT_STORABLE</code>，写明是哪一格、第几个字。老的登记接口也一样。</li>
 <li><strong>一起成一起败</strong>：核题、存原件、标题、特征在一个事务里。存好以后才起后面的活；后面的活没起来，回 <code>PUT_BACK_UNFINISHED</code>，<code>commitStatus</code> 是 <code>committed</code>，拿原来的键再送一次就补上。</li>
 <li><strong>同一份再送一次</strong>：同一个人、内容没变，就回原来那一份，不出新版本，不让任何页失效。<code>expectedSourceHead</code> 填现在这一版，标题和特征照新送的改；填 <code>null</code> 也收，但没看过现在是什么样，只补还空着的，不盖已有的。内容变了又没写现在是哪一版，退 <code>SOURCE_HEAD_CONFLICT</code>，话里写明现在是哪一版，只有放它的人听得到。改了发布者，<code>record.provenance</code> 里仍是当初报的，特征里才是新的。发布者和日期也算特征，改了照收；没填的不算改。同一版的内容变了，退 <code>SOURCE_VERSION_CONFLICT</code>。</li>
@@ -2206,7 +2207,7 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 <li><strong>换一句</strong>要写明是说错了、情况变了，还是同一句话多了支持、多了反对、少了支持。后三种一个字都不许动。</li>
 <li><strong>塌了往上传</strong>：靠着的那句倒了，上面的全部变成 <code>needs_review</code>，变化里写着是因为哪一句。</li>
 <li><strong>撤了一份原件，也一路往上传</strong>：靠着它的、再上面的，重算时全标。还没重算，新判断也靠不上去，退 <code>CLAIM_BASIS_SOURCE_WITHDRAWN</code>。</li>
-<li><strong>靠着的预测说中了</strong>，靠着它的那条照旧站着，要重看时换一版也照样能靠它；新写的判断不能靠它。</li>
+<li><strong>靠着的预测说中了</strong>，靠着它的那条照旧站着，要重看时换一版也照样能靠它；新写的判断不能靠它。说中以后又被改正，靠着它的那条要重新看，改靠新的那一版。</li>
 <li><strong>撤了一份、剩下的还撑得住</strong>：换一版，<code>why</code> 填 <code>less_support</code>，一个字不动，只去掉撤了的那份的段。去掉的不是撤了的，退 <code>CLAIM_NOT_LESS_SUPPORT</code>。靠着它的判断要重新看。</li>
 <li><strong>再看一遍还站得住</strong>：话一个字不动，靠的换成最新一版，<code>why</code> 填 <code>more_support</code>。只因为它才亮的，重算时自己灭。</li>
 <li><strong>反对的那份撤了，反对就不算</strong>，处境重算，那一行还留着。</li>
@@ -2221,10 +2222,10 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 <li><strong>一份原件一个活</strong>：同一版再送，还是那个活，不会做两遍。做坏了的再送一次，重新排队。</li>
 <li><strong>按圈做</strong>：一个分库同时只开一圈。回话之前圈就开好了，所以最新一圈结束了，就是手上没活。</li>
 <li><strong>先做谁的</strong>：题上写着是改错、人问的还是库自己想的，就走哪条道，先后也按这个。没带题的，人放的算人的，别的算库自己的。</li>
-<li><strong>到上限就停</strong>：一圈最多 40 次、一天最多 200 次模型调用。一圈的次数用完，剩下的活还在，当场接着开下一圈，一天最多 5 圈。一圈至少要够做一截，也就是 12 次，配得比这少就不启动。人又放了新原件，总能再开一圈，但一天的次数不会多出来。</li>
+<li><strong>到上限就停</strong>：一圈最多 40 次、一天最多 200 次模型调用。一圈的次数用完，剩下的活还在，当场接着开下一圈，一天最多 5 圈。一圈至少要够做一截，也就是 12 次，配得比这少就不启动。每一截开工前先看这一圈、这一天剩的够不够 12 次，不够就不开；做的时候每一次再核一遍，到顶就停，不多花。人又放了新原件，总能再开一圈，但一天的次数不会多出来。</li>
 <li><strong>次数怎么分</strong>：一天的一半留给人。另一半里，库自己想的最多用一半，剩下的留着改错。</li>
 <li><strong>断了接着做</strong>：正做着的那一截从头重做，做完的不重来。同一截两次都坏，或者两次都把程序带倒，就停下等人看。</li>
-<li><strong>没做完的，下一圈再来</strong>：审不出结果、有几条用了同一个号，这一截就算没做完。能用的判断照收，这一圈不再碰它，下一圈从头再做一遍。做了三次还这样，就停下等人看。人再送一次，重新数。</li>
+<li><strong>没做完的，下一圈再来</strong>：审不出结果、有几条用了同一个号，这一截就算没做完。能用的判断照收，这一圈不再碰它，下一圈从头再做一遍。做了三次还这样，就停下，留一笔“要人看”。人再送一次，重新数。</li>
 <li><strong>一条被拒，不连累别的</strong>：做出来的几条一条一条进账。门没放行的那条、靠着它的那几条不进，各记一笔为什么；别的照进。</li>
 <li><strong>准许同一家审的分库</strong>：启动时说一声是哪几个分库。写和审真是同一家的，每条判断另记一笔。</li>
 <li><strong>模型问不了</strong>（没登录、到了限额、连不上）：这一圈结束，活放回去，隔 15 分钟再试，接连不行就越隔越久，最多 4 小时。</li>

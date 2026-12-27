@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CONTRACT_VERSION } from '../src/index.js';
-import { AnswerSchema, CONTRACT_VERSION_V2, countIndependent, ClaimDraftSchema, ClaimSchema, DEFAULT_RULES, DriverMapSchema, EnvelopeV2Schema, PageDraftSchema, PageSchema, PutBackRequestSchema, QuestionDraftSchema, QuestionSchema, RoundSchema, PutBackResultSchema, ReadDraftResultSchema, ReadSourceRequestSchema, RulesSchema, SearchResultSchema, SourceSchema, StateChangeSchema, V2_PORTS, claimsToReview, confidenceOf, driveIsBacked, isComparable, latestSame, saysTheSame, saysTheSameAgainstMore, saysTheSameWithLess, uncertaintyOf, type Backing, type Claim, type PageDraft } from '../src/v2/index.js';
+import { AnswerSchema, CONTRACT_VERSION_V2, countIndependent, ClaimDraftSchema, ClaimSchema, DEFAULT_RULES, DriverMapSchema, EnvelopeV2Schema, PageDraftSchema, PageSchema, PutBackRequestSchema, QuestionDraftSchema, QuestionSchema, RoundSchema, PutBackResultSchema, ReadDraftResultSchema, ReadSourceRequestSchema, RulesSchema, SearchResultSchema, SourceSchema, StateChangeSchema, TakeQuestionResultSchema, V2_PORTS, claimsToReview, confidenceOf, driveIsBacked, isComparable, latestSame, saysTheSame, saysTheSameAgainstMore, saysTheSameWithLess, uncertaintyOf, type Backing, type Claim, type PageDraft } from '../src/v2/index.js';
 import { SYNTHETIC_NOTICE, createDemo } from '../src/v2/demo.js';
 
 const demo = createDemo();
 const ok = (schema: { safeParse(value: unknown): { success: boolean } }, value: unknown) => schema.safeParse(value).success;
 const claim = (kind: Claim['kind']) => structuredClone(demo.moments.at(-1)!.claims.find(item => item.kind === kind && item.state === 'standing')!);
-const draft: PageDraft = { kind: 'report', title: 'r', identity: { key: 'r', aliases: [] }, now: ['s1'], sentences: [{ id: 's1', text: 't', cites: [demo.claims[0]!.supports[0]!], claim: null }], unknowns: [], answer: null };
+const draft: PageDraft = { kind: 'report', title: 'r', identity: { key: 'r', aliases: [] }, now: ['s1'], sentences: [{ id: 's1', text: 't', cites: [demo.claims[0]!.supports[0]!], claim: null }], sections: [], unknowns: [], answer: null };
 
 test('v2 sits beside v1 and does not change its version', () => {
   assert.equal(CONTRACT_VERSION, '1.0.0'); assert.equal(CONTRACT_VERSION_V2, '2.0.0');
@@ -206,6 +206,10 @@ test('what leans on a claim is judged by its latest version, however often it on
   assert.deepEqual(names([first, make(plain, 'roof', 2, { ...gives('roof', 3, 'more_support'), state: 'withdrawn' }), make(plain, 'roof', 3), ...rest]), ['answer/1', 'above/1'], 'a withdrawn version is not passed over');
   assert.deepEqual(names([make(plain, 'roof', 1, gives('roof', 2, 'more_opposition')), make(plain, 'roof', 2, { state: 'contested' }), ...rest]), ['answer/1', 'above/1'], 'more against it is a reason to look again');
   assert.deepEqual(names([make(plain, 'roof', 1, gives('roof', 2, 'less_support')), make(plain, 'roof', 2), ...rest]), ['answer/1', 'above/1'], 'so is less behind it');
+  const cameTrue = (why: NonNullable<Claim['replacedWhy']>, then: Partial<Claim> = {}) => [make(plain, 'roof', 1, { ...gives('roof', 2, why), state: 'came_true' }), make(plain, 'roof', 2, then), ...rest];
+  assert.deepEqual(names(cameTrue('more_support')), [], 'more behind a forecast that came true asks nobody to look again');
+  assert.deepEqual(names(cameTrue('more_support', gives('roof', 3, 'was_wrong'))), ['answer/1', 'above/1'], 'until the version with more behind it is put right');
+  for (const why of ['was_wrong', 'has_changed', 'more_opposition', 'less_support'] as const) assert.deepEqual(names(cameTrue(why)), ['answer/1', 'above/1'], `came true and replaced: ${why}`);
   assert.deepEqual(names([first, ...rest]), ['answer/1', 'above/1'], 'a version that is not there holds nothing up');
   assert.equal(latestSame(ref('roof'), [first]), null);
 });
@@ -258,6 +262,23 @@ test('a page sentence with neither a passage nor a claim does not pass', () => {
   assert.equal(ok(PageDraftSchema, { ...draft, now: [] }), false);
   assert.equal(ok(PageDraftSchema, { ...draft, kind: 'question' }), false, 'a question page names its answer');
   assert.equal(ok(PageDraftSchema, { ...draft, kind: 'question', answer: { id: demo.claims[0]!.id, version: demo.claims[0]!.version } }), true);
+});
+
+test('the sections of a report only divide its sentences, which keep one order', () => {
+  const report = (sections: string[][], more: Partial<PageDraft> = {}) => ({ ...draft, sentences: ['s1', 's2', 's3', 's4'].map(id => ({ ...draft.sentences[0]!, id })), sections: sections.map((sentences, i) => ({ title: `Section ${i + 1}`, sentences })), ...more });
+  const why = (value: unknown) => PageDraftSchema.safeParse(value).error?.issues.map(({ path, message }) => `${path.join('.')}: ${message}`) ?? [];
+  for (const good of [[], [['s1', 's2', 's3', 's4']], [['s2'], ['s3', 's4']], [['s4']]]) assert.deepEqual(why(report(good)), [], JSON.stringify(good));
+  for (const [bad, said] of [
+    [[['s3', 's4'], ['s2']], 'expected no more, found s2'], [[['s2', 's4', 's3']], 'expected s3, found s4'], [[['s2'], ['s4']], 'expected s3, found s4'], [[['s2', 's3']], 'expected s4, found no more'],
+    [[['s2', 's3'], ['s3', 's4']], 'expected s4, found s3'], [[['s9']], 'no sentence s9 on this page'], [[['s4', 's9']], 'no sentence s9 on this page'], [[['s9', 's2']], 'no sentence s9 on this page'],
+  ] as const) assert.ok(why(report(bad.map(ids => [...ids])))[0]?.startsWith('sections: ') && why(report(bad.map(ids => [...ids])))[0]!.endsWith(said), JSON.stringify([bad, why(report(bad.map(ids => [...ids])))]));
+  assert.deepEqual(why(report([[]])).map(said => said.split(':')[0]), ['sections.0.sentences'], 'a heading over nothing, and nothing else is wrong');
+  assert.equal(ok(PageDraftSchema, { ...report([]), sections: undefined }), false, 'a report without sections says so');
+  // The order is that of the page, not that of the numbers.
+  assert.deepEqual(why(report([['s1', 's3']], { now: ['s4'], sentences: ['s4', 's1', 's3'].map(id => ({ ...draft.sentences[0]!, id })) })), []);
+  assert.deepEqual(why(report([['s4']], { kind: 'concept' })), ['sections: Only a report has sections']);
+  const page = { ...demo.pages[0]!, kind: 'report', sections: [{ title: 'Who disagrees', sentences: ['s4'] }] };
+  assert.equal(ok(PageSchema, page), true); assert.equal(ok(PageSchema, { ...page, sections: [{ title: 'Who disagrees', sentences: ['s3'] }] }), false, 'a published report keeps to it too');
 });
 
 test('a page published before v2 still reads', () => {
@@ -314,6 +335,23 @@ test('only a report comes back as a page, a source can be taken back out, and a 
   assert.equal(ok(AnswerSchema, answer), true);
   assert.equal(ok(AnswerSchema, { ...answer, missing: [] }), false);
   assert.equal(ok(AnswerSchema, { ...answer, state: 'partial' }), false);
+});
+
+test('whoever found nothing, or cannot do it, hands the question back and says what was searched for', () => {
+  const nothing = { what: 'nothing', questionId: demo.question.id, leaseId: demo.question.id, why: 'not_found', searched: ['waterproofing queue'], note: 'Three offices, none keeps a list.' };
+  assert.equal(ok(PutBackRequestSchema, nothing), true);
+  assert.equal(ok(PutBackRequestSchema, { ...nothing, searched: [] }), false, 'nothing was looked for');
+  assert.equal(ok(PutBackRequestSchema, { ...nothing, note: '' }), false);
+  assert.equal(ok(PutBackRequestSchema, { ...nothing, questionId: null, leaseId: null }), false, 'it always belongs to a question');
+  assert.equal(ok(PutBackRequestSchema, { ...nothing, leaseId: null }), true, 'the lease has ended, and the words are still worth keeping');
+  assert.equal(ok(PutBackRequestSchema, { ...nothing, why: 'cannot_do', searched: [] }), true);
+  assert.equal(ok(PutBackRequestSchema, { ...nothing, why: 'cannot_do', leaseId: null }), false, 'there is nothing to hand back');
+  assert.equal(ok(PutBackResultSchema, { what: 'nothing', question: demo.questions[0]! }), true);
+  assert.equal(ok(PutBackResultSchema, { what: 'nothing' }), false);
+  const taken = { question: demo.questions[0]!, lease: { id: demo.question.id, takenBy: 'finder', expiresAt: demo.now }, known: [], missing: [], lookFor: [] }, tried = [{ searched: nothing.searched, note: nothing.note, at: demo.now }];
+  assert.equal(ok(TakeQuestionResultSchema, { assignment: { ...taken, tried } }), true); assert.equal(ok(TakeQuestionResultSchema, { assignment: { ...taken, tried: [] } }), true);
+  assert.equal(ok(TakeQuestionResultSchema, { assignment: { ...taken, tried: [{ ...tried[0]!, searched: [] }] } }), false);
+  assert.equal(ok(TakeQuestionResultSchema, { assignment: taken }), false, 'the next one is always told, if only that nobody tried');
 });
 
 test('a source, a search and a draft can be read back', () => {

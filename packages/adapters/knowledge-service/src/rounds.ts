@@ -164,14 +164,15 @@ export function createPgRounds(pool:Pool,options:{writerGrant:KnowledgeWriterGra
         [...args,name,was,cite.sourceRef.objectId,cite.sourceRef.versionId,cite.passage]);
     }),
     finish:(context,task,{last,submissions,notes,unfinished})=>write(context.scope,async(client,args,now)=>{
-      const job=(await client.query<{question_id:string|null}>(unfinished?`UPDATE ccl_knowledge_digest_jobs SET state=CASE WHEN unfinished+1>=$5 THEN 'failed' ELSE 'queued' END,
-          unfinished=unfinished+1,after_round=$6,failures=0,reason='Some of what the writer said could not be used' WHERE ${here} AND id=$3 AND state='running' AND done_parts=$4 RETURNING question_id`:
+      const job=(await client.query<{question_id:string|null;state:JobRow['state']}>(unfinished?`UPDATE ccl_knowledge_digest_jobs SET state=CASE WHEN unfinished+1>=$5 THEN 'failed' ELSE 'queued' END,
+          unfinished=unfinished+1,after_round=$6,failures=0,reason='Some of what the writer said could not be used' WHERE ${here} AND id=$3 AND state='running' AND done_parts=$4 RETURNING question_id,state`:
         `UPDATE ccl_knowledge_digest_jobs SET state=$5,done_parts=done_parts+1,unfinished=0,after_round=NULL,failures=0,reason=NULL
-          WHERE ${here} AND id=$3 AND state='running' AND done_parts=$4 RETURNING question_id`,[...args,task.job,task.part,...unfinished?[MAX_UNFINISHED,task.round]:[last?'done':'queued']])).rows[0];
+          WHERE ${here} AND id=$3 AND state='running' AND done_parts=$4 RETURNING question_id,state`,[...args,task.job,task.part,...unfinished?[MAX_UNFINISHED,task.round]:[last?'done':'queued']])).rows[0];
       if(!job)throw new KnowledgeError('DIGEST_PART_TAKEN','This part was already finished, or is no longer being worked on',409);
       const {published,refused}=await publishInto(client,context,submissions,{now,rules:rulesIn(rules,sameModelSpaces,context.scope),round:task.round,questionId:job.question_id});
       const alike=published.filter(({proposedBy:wrote,reviewedBy:checked})=>wrote.kind==='agent'&&checked?.kind==='agent'&&!areTwoFamilies(wrote.model??'',checked.model??''));
-      for(const note of [...notes,...alike.map(({id,version,proposedBy,reviewedBy})=>({kind:'same_family',text:'写的和审的是同一家，这个分库准许',detail:{id,version,wrote:proposedBy.model,checked:reviewedBy!.model}})),...refused.map(({id,code,message})=>({kind:'refused',text:'过不了入账那道门',detail:{claim:submissions.find(item=>item.id===id)?.draft,code,message}}))])
+      const stuck=job.state==='failed'?[{kind:'needs_person',text:`做了 ${MAX_UNFINISHED} 次还是没做完，停下了，要人看`,detail:{sourceRef:task.sourceRef,part:task.part}}]:[];
+      for(const note of [...notes,...stuck,...alike.map(({id,version,proposedBy,reviewedBy})=>({kind:'same_family',text:'写的和审的是同一家，这个分库准许',detail:{id,version,wrote:proposedBy.model,checked:reviewedBy!.model}})),...refused.map(({id,code,message})=>({kind:'refused',text:'过不了入账那道门',detail:{claim:submissions.find(item=>item.id===id)?.draft,code,message}}))])
         await client.query(`INSERT INTO ccl_knowledge_digest_notes(project_id,space_id,round,job_id,part,note) VALUES($1,$2,$3,$4,$5,$6)`,[...args,task.round,task.job,task.part,note]);
       if(published.length&&job.question_id)await raiseQuestion(client,context,job.question_id,now.toISOString(),task.round);
     }),

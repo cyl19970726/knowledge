@@ -307,7 +307,7 @@ test('whatever the models say, the ledger takes the whole batch',async t=>{
     right:Claim={...old(35,{kind:'forecast',supports:[cite(customs,'p1')],times:{happened:null,published:null,learned,due:'2026-05-30'},forecast:{lookAt:'吊机',where:'西码头',countsAsTrue:'到了',countsAsFalse:'没到',saidBy:'海关',saidOdds:null,ourOdds:null}}),state:'came_true'},onIt=old(36,{kind:'explanation',supports:[cite(customs,'p2')],because:[{id:right.id,version:right.version}]}),
     unseen=old(37,{supports:[cite(source(9,['别的']),'p1')],because:[{id:counted.id,version:counted.version}]}),far=old(38,{kind:'explanation',supports:[cite(customs,'p3')],because:[{id:unseen.id,version:unseen.version}]}),
     thinks=old(39,{kind:'view',view:{saidBy:'海关',saidIn:cite(customs,'p3')}}),held=[base,counted,above,arrow,right,onIt,unseen,far,thinks];
-  const labels=['S1 p1','S1 p2','S1 p3','S2 p1','S2 p2','S2 p3'],seen={claims:0,replaced:0,onIt:0,views:0,apart:0,twice:0,torn:0,lost:0,whole:0},refused=new Map<string,number>();
+  const labels=['S1 p1','S1 p2','S1 p3','S2 p1','S2 p2','S2 p3'],seen={claims:0,replaced:0,onIt:0,views:0,apart:0,twice:0,torn:0,lost:0,whole:0},refused=new Map<string,number>(),calls=new Map<number,number>();
   for(let seed=1;seed<=2_000;seed++){
     const {next,pick}=seededRandom(seed),odds=()=>next(1_000)/1_000,some=<T>(all:readonly T[],chance:number)=>all.filter(()=>odds()<chance),names=['n1','n2','n3','n4','n5'];
     const claimed=(name:string):ProposedClaim=>{const kind=pick(['fact','number','explanation','drives','view'] as const),at=pick(labels);
@@ -322,6 +322,7 @@ test('whatever the models say, the ledger takes the whole batch',async t=>{
     const bad=():Misfit[]=>odds()<.12?[{item:'verdict',id:pick([...names,'n9',null]),cell:'arrow',value:'"clear"'}]:[],commandPassages=odds()<.15?[pick([...labels,'[S1 p2]','第二段'])]:[],round=library({proposal:{claims:names.map(claimed),commandPassages},mended:{claims:some(names,.8).map(claimed)},reviews:turns,rechecks:turns,same:pick(['yes','no','no','unknown'] as const),differsIn:some(['of','unit','scope','period','howCounted','revised'] as const,.4),
       misfits:{propose:odds()<.05?[{item:'claim',id:pick(names),cell:'kind',value:'"cause"'}]:[],review:[bad(),bad(),bad(),bad()],recheck:[bad(),bad(),bad(),bad()]}},{sources:[customs],claims:held}),{submissions,notes}=await round.run();
     assert.equal(round.asked.propose.desk.claims().length,7,'all but the settled one and the one about something else');
+    assert.ok(round.calls.length<=CALLS_PER_PART,`seed ${seed}: ${round.calls.join(' ')}`);calls.set(round.calls.length,(calls.get(round.calls.length)??0)+1);
     // Held against what the reviewers said, not against what the digest made of it: whatever goes in was let through by one line of the last turn, and nothing else could be read into that turn.
     for(const step of ['review','recheck'] as const)for(const {id:name,draft} of submissions){
       if(!name.startsWith('n')||step==='recheck'&&checkedAs(draft,round.asked.propose.desk).statedIn===null)continue;
@@ -336,7 +337,7 @@ test('whatever the models say, the ledger takes the whole batch',async t=>{
       .catch((error:{code?:string;message:string})=>{const code=error.code??error.message;refused.set(code,(refused.get(code)??0)+1);if(refused.get(code)===1)t.diagnostic(`seed ${seed}: ${error.message}`);return null;});
     if(result){seen.whole++;seen.claims+=submissions.length;seen.replaced+=submissions.filter(item=>item.draft.replaces).length;seen.views+=submissions.filter(item=>item.draft.view).length;seen.onIt+=submissions.filter(item=>item.draft.because.some(ref=>ref.id===right.id)).length;}
   }
-  t.diagnostic(JSON.stringify({...seen,refused:[...refused]}));
+  t.diagnostic(JSON.stringify({...seen,refused:[...refused],calls:[...calls].sort(([a],[b])=>a-b)}));
   assert.deepEqual([...refused],[]);assert.ok(seen.replaced>seen.onIt&&Object.values(seen).every(count=>count>0),'every kind of trouble was among them');
 });
 test('a long source is cut into parts between passages',()=>{

@@ -26,9 +26,11 @@ const GOOD: Record<string, { request: object; data: object }> = {
   'read-page': { request: { pageId: page.pageRef.objectId, purpose }, data: page },
   'read-source': { request: { sourceRef: source.record.ref, purpose }, data: source },
   'search': { request: { text: '接水', limit: 5, purpose }, data: { passages: [{ cite: { sourceRef: source.record.ref, passage: source.passages[0]!.id }, title: source.title, text: source.passages[0]!.text }], sentences: [] } },
+  'claims': { request: { purpose, limit: 20 }, data: { claims: [demo.claims[0]!], nextCursor: null } },
+  'read-draft': { request: { draftId: question.id, purpose }, data: { draftId: question.id, gate: 'rejected', pageRef: null, reason: '有一句对不上原文', refused: [{ sentence: 's2', why: '原文没有这么说' }] } },
   'put-back': { request: putSource, data: { what: 'source', sourceRef: source.record.ref, job: null } },
   'put-question': { request: { text: '楼顶的水，冬天谁来接？', parent: null, about: [], from: 'unknown', why: '告示只写到秋天', wrongClaim: null }, data: { question, merged: false } },
-  'take-question': { request: { taker: 'finder', can: ['find_sources'], leaseSeconds: 600 }, data: { assignment: { question, lease, known: [], missing: [question.text], lookFor: [] } } },
+  'take-question': { request: { taker: 'finder', can: ['find_sources'], leaseSeconds: 600 }, data: { assignment: { question, lease, known: [], missing: [question.text], lookFor: [], tried: [] } } },
 };
 
 interface Heard { path: string; headers: IncomingHttpHeaders; body: any }
@@ -57,7 +59,7 @@ async function atBench(work: (bench: Bench) => Promise<void>): Promise<void> {
   try { await work(bench); } finally { server.closeAllConnections(); await new Promise(done => server.close(done)); rmSync(folder, { recursive: true, force: true }); }
 }
 
-test('each of the seven commands goes to its own port with what the contract asks for, and its answer lands in the file', () => atBench(async bench => {
+test('each of the nine commands goes to its own port with what the contract asks for, and its answer lands in the file', () => atBench(async bench => {
   assert.deepEqual([...COMMANDS.keys()].sort(), Object.keys(GOOD).sort());
   for (const [command, name] of COMMANDS) {
     const { code, result } = await bench.go(command, undefined, { out: `${command}.json` }), { path, headers, body } = bench.heard.at(-1)!;
@@ -67,7 +69,7 @@ test('each of the seven commands goes to its own port with what the contract ask
     assert.ok(V2_PORTS[name].request.safeParse(body).success);
     assert.equal(headers.authorization, `Bearer ${TOKEN}`);
     assert.equal(headers['idempotency-key'], result.key ?? undefined);
-    assert.equal(result.key === null, ['read-page', 'read-source', 'search'].includes(command), 'only what changes something has a key');
+    assert.equal(result.key === null, ['read-page', 'read-source', 'search', 'claims', 'read-draft'].includes(command), 'only what changes something has a key');
   }
   assert.deepEqual(readdirSync(bench.folder).sort(), [...COMMANDS.keys(), 'in'].sort().map(name => `${name}.json`), 'nothing half written is left behind');
 }));
@@ -278,7 +280,7 @@ test('an answer out of shape, or about another space, is not taken for one', () 
   bench.answer = (_heard, reply) => void reply.end(enveloped({ passages: [], sentences: 'none' }));
   const odd = await bench.go('search');
   assert.deepEqual([odd.code, odd.result.error.code, odd.result.error.cells[0].at], [1, 'REPLY_NOT_UNDERSTOOD', 'data.sentences']);
-  const newer = { assignment: { question, lease: { ...lease, id: undefined }, known: [], missing: [], lookFor: [] } };
+  const newer = { assignment: { question, lease: { ...lease, id: undefined }, known: [], missing: [], lookFor: [], tried: [] } };
   bench.answer = (_heard, reply) => void reply.end(enveloped(newer));
   const taken = await bench.go('take-question', undefined, { out: 'taken.json' });
   assert.deepEqual([taken.code, taken.result.error.reply.data.assignment.question.id], [2, question.id], 'what was taken is not lost with it');
