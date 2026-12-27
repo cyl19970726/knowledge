@@ -36,7 +36,7 @@ test('what others wrote stays inside its fence, and disputes and forecasts are m
   const {models,seen}=fake();await models.review({...asked,sentences:[sentence]},call);await models.split(asked,call);const {cachedPrefix,prompt}=seen[0]!;
   assert.equal(cachedPrefix!.split('</资料>').length,2);assert.equal(/^\[S9 p9\]/mu.test(cachedPrefix!),false,'nor does it start a passage of its own');assert.equal(prompt.split('</问题>').length,2);assert.equal(seen[1]!.prompt.split('</问题>').length,2);
   assert.ok(cachedPrefix!.includes('C1（还争着） 青石港停航 &lt;12&gt; 天'));assert.match(cachedPrefix!,/C1.*撑它的：S1 p2｜说反话的：S1 p1/);assert.match(cachedPrefix!,/C2 青石港下半年再停 3 天.*港务局说的/);
-  assert.ok(prompt.includes('今天是 2026-07-05。'));for(const words of ['问：青石港停了 &lt;几天&gt;？','要的是：一个数','说的是：青石港','哪段时间：2026 年','翻到的段：S1 p2','翻到的判断：C1、C2','其中还争着的：C1','停了 &lt;12&gt; 天。','靠着的段：S1 p2“停航 12 天”','靠着的判断：C1'])assert.ok(prompt.includes(words),words);
+  assert.ok(prompt.includes('今天是 2026-07-05。'));for(const words of ['问：青石港停了 &lt;几天&gt;？','要的是：一个数','说的是：青石港','哪段时间：2026 年','翻到的段：S1 p2','翻到的判断：C1、C2','其中还争着的：C1\n','停了 &lt;12&gt; 天。','靠着的段：S1 p2“停航 12 天”','靠着的判断：C1'])assert.ok(prompt.includes(words),words);
   assert.equal(prompt.includes('哪里：'),false);
 });
 
