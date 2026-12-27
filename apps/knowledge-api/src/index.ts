@@ -358,11 +358,11 @@ export async function createKnowledgeApi(config:KnowledgeApiConfig):Promise<Know
       error=>process.stderr.write(`Passage backfill stopped; the next start resumes it: ${message(error)}\n`));};
   const v2:V2Host={app,now:config.now??(()=>new Date()),capabilities:id=>capabilitiesOf.get(id)??emptyCapabilities,warnings:config.syntheticFixture?['synthetic_engineering_fixture']:[]};
   if(config.writerGrant)await mountV2Claims(v2,{pool:config.pool,writerGrant:config.writerGrant,sameModelSpaces:config.sameModelReviewSpaces});
-  if(config.writerGrant)await mountV2Questions(v2,{pool:config.pool,writerGrant:config.writerGrant,store,reader:service});
+  const questions=config.writerGrant?await mountV2Questions(v2,{pool:config.pool,writerGrant:config.writerGrant,store,reader:service}):undefined;
   const rounds=config.writerGrant?await mountV2Rounds(v2,{pool:config.pool,writerGrant:config.writerGrant,sources:sourceRegistry,passages,sameModelSpaces:config.sameModelReviewSpaces,
     ...identities&&config.libraryModels&&config.modelDisclosure?{atWork:{identities,models:config.libraryModels,disclosure:config.modelDisclosure}}:{}}):null;
   if(config.writerGrant)mountV2Map(v2,{pool:config.pool});
-  mountV2Sources(v2,{pool:config.pool,writerGrant:config.writerGrant,sources:sourceRegistry,passages,readerIds:config.sourceReaderIds??principals.map(entry=>entry.principal.id),onStored:rounds?.onStored});
+  mountV2Sources(v2,{pool:config.pool,writerGrant:config.writerGrant,sources:sourceRegistry,passages,readerIds:config.sourceReaderIds??principals.map(entry=>entry.principal.id),onStored:rounds?.onStored,questions});
   return {app,service,research,coordination,rounds,listen:()=>new Promise<ReturnType<typeof createHttpServer>>((resolve,reject)=>{const server=createHttpServer(app);
     if(config.writerGrant){const stop=new AbortController();server.once('close',()=>stop.abort());server.once('listening',()=>{void backfillPassages(stop.signal);if(rounds)keepWorking(rounds,stop.signal);});}
     server.once('error',reject);server.listen(config.port??4311,config.host??'127.0.0.1',()=>resolve(server));})};
