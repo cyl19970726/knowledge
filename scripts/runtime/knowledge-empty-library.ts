@@ -10,7 +10,7 @@ import {tokenSha256,type ApiPrincipal,type KnowledgeApiConfig} from '../../apps/
 const ACTIONS={
   writer:['sources:features','questions:read','questions:write','questions:take','claims:read'],
   reviewer:['review:read','review:decide','questions:read','claims:read'],
-  person:['sources:write','sources:revoke','questions:read','questions:write','claims:read','rounds:read'],
+  person:['sources:write','sources:revoke','questions:read','questions:write','claims:read','rounds:read','ask:write'],
 };
 type Role=keyof typeof ACTIONS;
 /**
