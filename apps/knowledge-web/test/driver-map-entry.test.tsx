@@ -93,8 +93,10 @@ test('a wrong file after the token has run out: only what is wrong with it is sa
 
 test('after reading again the focus goes to what came, unless the reader has pressed somewhere meanwhile, be it on nothing', async () => {
   for (const blank of [false, true]) {
-    let broken = true;
-    before = async ({ port }) => { if (port !== 'map') return null; if (broken) return refuse(500, 'INTERNAL_ERROR'); await rest(150); return null; };
+    let broken = true, answer = () => {};
+    // The map comes when the test lets it, not after so many milliseconds.
+    const allowed = new Promise<void>(done => { answer = done; });
+    before = async ({ port }) => { if (port !== 'map') return null; if (broken) return refuse(500, 'INTERNAL_ERROR'); await allowed; return null; };
     await begin();
     await choose(file('one'));
     await until(() => buttons().includes('再读一次'), 'the map did not come');
@@ -104,6 +106,7 @@ test('after reading again the focus goes to what came, unless the reader has pre
     press(button('再读一次'));
     await until(() => words().startsWith('正在读题'), 'being read');
     if (blank) press(all('.dm-main')[0]!); else await until(() => page.activeElement.textContent === '正在读题', 'the focus on what says so');
+    answer();
     await until(onMap, 'the map');
     await rest(200);
     // By name: to show how two parts of the page differ would take all of the page.
