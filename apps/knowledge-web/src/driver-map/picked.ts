@@ -5,12 +5,13 @@ import { lineId } from './layout.ts';
 
 export type Picked = { kind: 'line' | 'node' | 'loop'; id: string } | { kind: 'changes' | 'review' | 'asks' } | null;
 /**
- * A page or a source being read. `said` is what is picked in it: on a page a sentence, or a claim (opening a page from a line lands
- * on the sentence that states it); in a source a passage.
+ * A page, a source, or a thing on the map that has no page, being read. `said` is what is picked in it: on a page a sentence, or a claim
+ * (opening a page from a line lands on the sentence that states it); in a source a passage; of a thing one of its claims.
  */
-export type Open = { kind: 'page' | 'source'; id: string; said: string | null };
+export type Open = { kind: 'page' | 'source' | 'thing'; id: string; said: string | null };
 export type ListName = 'questions' | 'pages' | 'sources';
 export type View = {
+  /** Whose home page it is: a question's id. Null is the first one asked. */ topic: string | null;
   at: string | null; /** Picking makes a new one, even of what is picked already. Everything else keeps the one there is, so it shows whether the reader has just picked. */ picked: Picked; trail: string[];
   /** Null is the map. */
   list: ListName | null;
@@ -21,7 +22,7 @@ export type View = {
   /** On a phone, whether what is picked in the front page shows its sheet. It is not in the address: only a tap there raises it, never arriving, going back or reloading. */
   raised: boolean;
 };
-export const HOME: View = { at: null, picked: null, trail: [], list: null, by: null, only: null, open: [], raised: false };
+export const HOME: View = { topic: null, at: null, picked: null, trail: [], list: null, by: null, only: null, open: [], raised: false };
 
 /** Every change lowers the sheet, but for the tap that raises it. */
 export const changed = (view: View, change: Partial<View>): View => ({ ...view, raised: false, ...change });
@@ -51,19 +52,19 @@ export function readView(hash: string): View {
   const query = new URLSearchParams(hash.replace(/^#/, '')), open: Open[] = [], list = query.get('list');
   // In the order they were opened; `said` belongs to the one before it.
   for (const [key, value] of query) {
-    if (key === 'page' || key === 'source') open.push({ kind: key, id: value, said: null });
+    if (key === 'page' || key === 'source' || key === 'thing') open.push({ kind: key, id: value, said: null });
     else if (key === 'said' && open.length) open.at(-1)!.said = value;
   }
   const of = (kind: 'line' | 'node' | 'loop'): Picked => query.has(kind) ? { kind, id: query.get(kind)! } : null;
   return {
-    at: query.get('at'), list: isList(list) ? list : null, by: query.get('by'), only: query.get('only'), open: open.slice(-DEEPEST),
+    topic: query.get('topic') || null, at: query.get('at'), list: isList(list) ? list : null, by: query.get('by'), only: query.get('only'), open: open.slice(-DEEPEST),
     picked: of('line') ?? of('node') ?? of('loop') ?? PLAIN.filter(kind => query.has(kind)).map(kind => ({ kind }))[0] ?? null,
     trail: query.getAll('trail').filter(Boolean), raised: false,
   };
 }
 export function writeView(view: View): string {
   const query = new URLSearchParams();
-  for (const key of ['at', 'list', 'by', 'only'] as const) if (view[key]) query.set(key, view[key]);
+  for (const key of ['topic', 'at', 'list', 'by', 'only'] as const) if (view[key]) query.set(key, view[key]);
   for (const id of view.trail) query.append('trail', id);
   if (view.picked) query.set(view.picked.kind, 'id' in view.picked ? view.picked.id : '1');
   for (const { kind, id, said } of view.open) { query.append(kind, id); if (said) query.append('said', said); }
