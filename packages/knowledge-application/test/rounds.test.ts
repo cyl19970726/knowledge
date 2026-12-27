@@ -62,7 +62,7 @@ function runner(jobs:{texts?:string[];question?:string}[],digest:(input:{begin:B
     models:{writer:'small',reviewer:'large',forRound:(name,begin)=>{assert.equal(name,'synthetic/synthetic/1');return {begin} as never;}},reviewer:{principalId:'reviewer',kind:'agent',model:'large'},
     writer:{principal:{id:'writer',clientInstallationId:'writer',projectId:'synthetic',spaceIds:['synthetic'],purposes,actor:{kind:'agent',model:'small'}},authorization:{actions:[],adapterIds:[],rightsPolicyIds:[]}},
     features:{readSource:async(_context,ref)=>source(Number(ref.objectId))},
-    digest:async({models,part,first,operation})=>{await digest({begin:(models as unknown as {begin:BeginCall}).begin,part:part.map(item=>item.text).join('|'),first,operation});return {submissions:over.unfinished?[{id:'n1'} as never]:[],notes:[],unknowns:part.some(item=>item.text.includes('？'))?['合成的问题？']:[],unfinished:over.unfinished?.(part[0]!.text)??false};}});
+    digest:async({models,part,first,operation})=>{await digest({begin:(models as unknown as {begin:BeginCall}).begin,part:part.map(item=>item.text).join('|'),first,operation});return {submissions:over.unfinished?[{id:'n1'} as never]:[],notes:[],unknowns:part.some(item=>item.text.includes('？'))?[{text:'合成的问题？',claim:null}]:[],unfinished:over.unfinished?.(part[0]!.text)??false};}});
   const hand=(index:number,where=scope)=>round.onStored({scope:where,purpose} as CapabilityContext,{sourceRef:{...scope,domain:'source',objectId:String(index),versionId:'v',contentDigest:null},questionId:null,leaseId:null});
   return {round,log,reports,time,state,hand,port,hold:(run:()=>Promise<void>)=>{closing=run;}};
 }

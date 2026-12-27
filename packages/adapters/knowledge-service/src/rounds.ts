@@ -1,12 +1,12 @@
 import {randomUUID} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
 import type {Cost,Scope} from '@commerce/knowledge-contracts';
-import {DEFAULT_RULES,type ClaimRef,type Question,type Round,type Rules,type StateChange,type Unfinished,type UnfinishedItem} from '@commerce/knowledge-contracts/v2';
-import {CALLS_PER_PART,LANE_ORDER,ProviderOutputError,areTwoFamilies,lanesOpen,limitReached,rulesIn,sumCost,type CallsByLane,type DigestTask,type Lane,type ReadContext,type RoundPort} from '@commerce/knowledge-application';
+import {DEFAULT_RULES,type Claim,type ClaimRef,type Question,type Round,type Rules,type StateChange,type Unfinished,type UnfinishedItem} from '@commerce/knowledge-contracts/v2';
+import {CALLS_PER_PART,LANE_ORDER,ProviderOutputError,areTwoFamilies,doubtSeed,lanesOpen,limitReached,rulesIn,sumCost,type CallsByLane,type DigestTask,type Lane,type ReadContext,type RoundPort} from '@commerce/knowledge-application';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {assertKnowledgeWriterAuthority,type KnowledgeWriterGrant} from '@commerce/knowledge-core/writer-authority';
 import {asReader,publishInto,restateInto} from './claims.ts';
-import {handIn,raiseQuestions,takeBack} from './questions.ts';
+import {askDoubts,handIn,raiseQuestions,takeBack} from './questions.ts';
 import {installCapabilityWriterGuards} from './transaction.ts';
 
 /** A part that came to nothing this often, or was worked through this often and something of it could still not be used, is given up. A person has to look. */
@@ -79,7 +79,20 @@ export function createPgRounds(pool:Pool,options:{writerGrant:KnowledgeWriterGra
   const openRound=async(db:Db,args:string[])=>(await db.query<RoundRow>(`SELECT round,started_at,ended_at,step,restated FROM ccl_knowledge_rounds WHERE ${here} AND ended_at IS NULL`,args)).rows[0];
   const startRound=async(db:Db,args:string[],now:Date)=>{await db.query(`INSERT INTO ccl_knowledge_rounds(project_id,space_id,round,started_at,step)
     SELECT $1,$2,COALESCE(max(round),0)+1,$3::timestamptz,'ingest' FROM ccl_knowledge_rounds WHERE ${here}`,[...args,now]);};
-  const endRound=async(db:Db,args:string[],round:number,now:Date,stopped:string|null)=>{await db.query(`UPDATE ccl_knowledge_rounds SET ended_at=GREATEST($4,started_at),stopped=$5 WHERE ${here} AND round=$3`,[...args,round,now,stopped]);};
+  /**
+   * With a round ends what its writers left open: some of it becomes questions, out of the parts that are done and where the claim it came up with got in. The first that each part
+   * left open comes before the second of any.
+   */
+  const endRound=async(db:PoolClient,context:ReadContext,round:number,now:Date,stopped:string|null)=>{const args=argsOf(context.scope);
+    const doubts=(await db.query<{text:string;parent:string|null;claim:ClaimRef;drives:Claim['drives']|null;object_id:string;version_id:string;digest:string}>(`SELECT n.note->>'text' AS text,q.id AS parent,n.note#>'{detail,claim}' AS claim,c.draft->'drives' AS drives,j.object_id,j.version_id,v.payload->>'contentDigest' AS digest
+      FROM ccl_knowledge_digest_notes n JOIN ccl_knowledge_digest_jobs j ON j.project_id=$1 AND j.space_id=$2 AND j.id=n.job_id AND j.done_parts>n.part
+      JOIN ccl_knowledge_claims c ON c.project_id=$1 AND c.space_id=$2 AND c.id=n.note#>>'{detail,claim,id}' AND c.version=n.note#>>'{detail,claim,version}'
+      JOIN ccl_knowledge_source_versions v ON v.project_id=$1 AND v.space_id=$2 AND v.object_id=j.object_id AND v.version_id=j.version_id
+      JOIN ccl_knowledge_source_heads h ON h.project_id=$1 AND h.space_id=$2 AND h.object_id=j.object_id AND NOT h.revoked
+      LEFT JOIN ccl_knowledge_questions q ON q.project_id=$1 AND q.space_id=$2 AND q.id=j.question_id
+      WHERE n.project_id=$1 AND n.space_id=$2 AND n.round=$3 AND n.note->>'kind'='unknown' ORDER BY row_number() OVER(PARTITION BY n.job_id,n.part ORDER BY n.seq),n.seq`,[...args,round])).rows;
+    await askDoubts(db,context,doubts.flatMap(({object_id:objectId,version_id:versionId,digest:contentDigest,...doubt})=>doubtSeed({...doubt,sourceRef:{...context.scope,domain:'source',objectId,versionId,contentDigest}})??[]),{round,atMost:limits.selfQuestionsPerRound},options);
+    await db.query(`UPDATE ccl_knowledge_rounds SET ended_at=GREATEST($4,started_at),stopped=$5 WHERE ${here} AND round=$3`,[...args,round,now,stopped]);};
   const today=()=>new Date(realNow()).toISOString().slice(0,10);
   async function callsToday(db:Db,args:string[]):Promise<CallsByLane>{
     const rows=(await db.query<{lane:Lane;calls:number}>(`SELECT lane,sum(calls)::int AS calls FROM ccl_knowledge_round_calls WHERE ${here} AND day=$3 GROUP BY lane`,[...args,today()])).rows;
@@ -160,9 +173,9 @@ export function createPgRounds(pool:Pool,options:{writerGrant:KnowledgeWriterGra
           await client.query(`UPDATE ccl_knowledge_rounds SET restated=true WHERE ${here} AND round=$3`,[...args,round.round]);
         }
         const lanes=lanesOpen(await callsToday(client,args),limits),job=await waiting(client,args,lanes,round.round);
-        if(!job){await endRound(client,args,round.round,now,await waiting(client,args,LANE_ORDER,round.round)?'day':await waiting(client,args,LANE_ORDER)?'unfinished':null);return null;}
+        if(!job){await endRound(client,context,round.round,now,await waiting(client,args,LANE_ORDER,round.round)?'day':await waiting(client,args,LANE_ORDER)?'unfinished':null);return null;}
         if(await callsIn(client,args,round.round)+CALLS_PER_PART>limits.modelCallsPerRound){
-          await endRound(client,args,round.round,now,'round');
+          await endRound(client,context,round.round,now,'round');
           // In the same breath, so that nobody looking on takes the library for idle in between.
           if(await mayStart(client,args,now))await startRound(client,args,now);
           continue;
@@ -206,10 +219,10 @@ export function createPgRounds(pool:Pool,options:{writerGrant:KnowledgeWriterGra
         await client.query(`INSERT INTO ccl_knowledge_digest_notes(project_id,space_id,round,job_id,part,note) VALUES($1,$2,$3,$4,$5,$6)`,[...args,task.round,task.job,task.part,note]);
       if(published.length)await raiseQuestions(client,context,{job:task.job,questionId:job.question_id},options,task.round);
     }),
-    giveBack:(scope,task,why,reason,{endRound:ends}={endRound:false})=>write(scope,async(client,args,now)=>{
+    giveBack:(context,task,why,reason,{endRound:ends}={endRound:false})=>write(context.scope,async(client,args,now)=>{
       const given=await client.query(`UPDATE ccl_knowledge_digest_jobs SET state=CASE WHEN $5='never' OR $5='again' AND failures+1>=$6 THEN 'failed' ELSE 'queued' END,
         failures=failures+CASE WHEN $5='later' THEN 0 ELSE 1 END,stopped_at=$8,reason=$4 WHERE ${here} AND id=$3 AND state='running' AND tries=$7`,[...args,task.job,reason.slice(0,1000),why,MAX_FAILURES,task.attempt,now]);
-      if(ends&&given.rowCount)await endRound(client,args,task.round,now,codeOf(reason));
+      if(ends&&given.rowCount)await endRound(client,context,task.round,now,codeOf(reason));
     }),
     rounds:(context,{questionId,limit})=>asReader(pool,context,async(client,args,_readable,hidden)=>{
       if(!(await client.query(`SELECT 1 FROM ccl_knowledge_questions WHERE ${here} AND id=$3`,[...args,questionId])).rowCount)throw new KnowledgeError('QUESTION_UNKNOWN','This question is not in this space',404);

@@ -137,8 +137,9 @@ test('what a verdict is held against comes from the draft: the passage that stat
 });
 test('one cell with a word that may not be there costs that one item, and says which cell and which word',()=>{
   const claims=[fact({id:'n1'}),{...fact({id:'n2'}),kind:'cause'},{...proposed({id:'n3'}),drives:{...proposed().drives!,direction:'推动',weight:5}},{...fact({id:'n4'}),supports:['S1p7']},{...fact({id:'n5'}),old:{claim:'C1',how:'agrees'}},'一句话',fact({id:'n7'})];
-  const {value,misfits}=siftAnswer.proposal({claims,unknowns:['哪天到？'],commandPassages:['p3']})!;
-  assert.deepEqual([value.claims.map(claim=>claim.id),value.unknowns,value.commandPassages],[['n1','n7'],['哪天到？'],['p3']]);
+  const {value,misfits}=siftAnswer.proposal({claims,unknowns:[{text:'哪天到？',claim:'n1'},{text:'谁来修？',claim:'第一条'},{text:'修了没有？'},'一句话',{claim:'n1'}],commandPassages:['p3']})!;
+  assert.deepEqual([value.claims.map(claim=>claim.id),value.unknowns,value.commandPassages],[['n1','n7'],[{text:'哪天到？',claim:'n1'},{text:'谁来修？',claim:null},{text:'修了没有？',claim:null}],['p3']],'what is left open keeps its words, and is worth no second try');
+  assert.deepEqual(siftAnswer.proposal({claims:[],unknowns:'没有',commandPassages:[]}),{value:{claims:[],unknowns:[],commandPassages:[]},misfits:[]});
   assert.deepEqual(misfits.map(({item,id:of,cell,value:filled})=>[item,of,cell,filled]),[['claim','n2','kind','"cause"'],['claim','n3','drives.direction','"推动"'],['claim','n3','drives.weight','5'],
     ['claim','n4','supports.0','"S1p7"'],['claim','n5','old.how','"agrees"'],['claim',null,'whole','"一句话"']]);
   const long=siftAnswer.proposal({claims:[{...fact(),kind:'长'.repeat(500)}],unknowns:[],commandPassages:[]})!;assert.equal(long.misfits[0]!.value.length,200);

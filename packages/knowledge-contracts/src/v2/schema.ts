@@ -310,6 +310,8 @@ export const QuestionSchema = z.strictObject({
   about: List(EndpointSchema, 10),
   /** The claim a person pointed at and called wrong. Left out in questions stored before this cell existed. */
   wrongClaim: ClaimRefSchema.nullable().default(null),
+  /** What made the library ask by itself: the claim whose writer left this open, and the source that was being worked through. Null for what anybody else asked. */
+  cameFrom: z.strictObject({ claim: ClaimRefSchema, sourceRef: SourceRefSchema }).nullable().default(null),
   from: QuestionOriginSchema, lane: LaneSchema,
   /** Proposed by a model. */
   impact: WeightSchema,

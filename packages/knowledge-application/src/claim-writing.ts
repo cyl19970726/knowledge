@@ -29,7 +29,9 @@ const ProposedClaimSchema=z.object({
   view:z.object({saidBy:z.string(),saidIn:At}).nullable(),
 });
 export type ProposedClaim=z.infer<typeof ProposedClaimSchema>;
-export const ProposalSchema=z.object({claims:z.array(ProposedClaimSchema),unknowns:z.array(z.string()),commandPassages:z.array(z.string())});
+/** Something important that the sources leave open, and the claim it came up with. */
+const DoubtSchema=z.object({text:z.string(),claim:z.union([Fresh,Known]).nullable()});
+export const ProposalSchema=z.object({claims:z.array(ProposedClaimSchema),unknowns:z.array(DoubtSchema),commandPassages:z.array(z.string())});
 export type Proposal=z.infer<typeof ProposalSchema>;
 
 const Finding=z.object({at:At,quote:z.string()});
@@ -64,7 +66,8 @@ function sift<T>(item:Misfit['item'],list:readonly unknown[],schema:z.ZodType<T>
   return list.flatMap(raw=>{const parsed=schema.safeParse(raw);if(parsed.success)return [parsed.data];misfits.push(...misfitsOf(item,raw,parsed.error));return [];});
 }
 const Items=z.array(z.unknown()),Outer={reading:z.object({kind:z.unknown(),side:z.string().nullable(),mentions:z.array(z.string()),passages:Items,renamed:Items}),
-  proposal:ProposalSchema.extend({claims:Items}),review:z.object({verdicts:Items}),comparison:z.looseObject({})};
+  // What is left open is worth no second try: one that cannot be read is left out, and one that names no claim it could have come up with keeps its words.
+  proposal:ProposalSchema.extend({claims:Items,unknowns:readable(DoubtSchema.extend({claim:DoubtSchema.shape.claim.catch(null)}))}),review:z.object({verdicts:Items}),comparison:z.looseObject({})};
 type Sifted<T>={value:T;misfits:Misfit[]};
 /** What each step gives back, item by item. Null when the answer as a whole has another shape: then there is nothing to go by. */
 export const siftAnswer={

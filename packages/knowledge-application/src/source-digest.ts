@@ -36,8 +36,8 @@ export interface NamedSubmission extends ClaimSubmission {id:string;made:ClaimRe
 /** Everything that did not become a claim, and why; and who checked an arrow the second time. Kept for people to look at and never shown to a model again. */
 export interface DigestNote {kind:'void_finding'|'needs_person'|'dropped'|'said_already'|'same_words'|'refused'|'commands_in_source'|'not_in_source'|'compared'|'rechecked'|'too_many'|'misfit'|'unknown'|'same_family';text:string;detail:unknown}
 export interface DigestResult {submissions:NamedSubmission[];notes:DigestNote[];
-  /** Open points the writer named. They become questions once the ledger of questions takes part in a round. */
-  unknowns:string[];
+  /** What the writer left open. Where the claim it came up with is one the library has, it may become a question. Out of a part with commands in it none does: nobody checks these words, and whoever takes a question acts on them. */
+  unknowns:{text:string;claim:ClaimRef|null}[];
   /** Something the writer said could not be used, so this part is not done: it has to be worked through once more. */
   unfinished:boolean}
 
@@ -181,11 +181,13 @@ export function createSourceDigest(options:SourceDigestOptions){
       return lost.length===0;
     };
     /** Nothing of this part goes in. */
-    const forAPerson=(claims:readonly ProposedClaim[],unknowns:string[]):DigestResult=>{
-      for(const claim of claims)notes.push({kind:'needs_person',text:'这一截里有认不出的命令段，这一条要人看',detail:{claim}});return {submissions:[],notes,unknowns,unfinished};};
+    const forAPerson=(claims:readonly ProposedClaim[]):DigestResult=>{
+      for(const claim of claims)notes.push({kind:'needs_person',text:'这一截里有认不出的命令段，这一条要人看',detail:{claim}});return {submissions:[],notes,unknowns:leftOpen(()=>null),unfinished};};
     const proposedBy=(id:string):Actor=>({principalId:writer.principal.id,kind:'agent',model:writers.get(id)!});
     const proposed=await models.propose({desk,main,questions}),proposal=take('propose',proposed),{claims:told}=apart(proposal.claims,proposed.misfits);
-    if(!heed(proposal))return forAPerson(told,proposal.unknowns);
+    const leftOpen=(claimOf:(label:string)=>ClaimRef|null):DigestResult['unknowns']=>{const commands=notes.some(({kind})=>kind==='commands_in_source');
+      return proposal.unknowns.map(({text,claim})=>({text,claim:claim===null||commands?null:claimOf(claim)}));};
+    if(!heed(proposal))return forAPerson(told);
     for(const {id} of told)writers.set(id,proposed.model);
     if(told.length>MAX_CLAIMS)notes.push({kind:'too_many',text:`一次最多收 ${MAX_CLAIMS} 条，后面的没有要`,detail:told.slice(MAX_CLAIMS)});
 
@@ -307,7 +309,7 @@ export function createSourceDigest(options:SourceDigestOptions){
       const {claims:mended,twice}=apart(answer.claims.filter(claim=>asked.has(claim.id)),answered.misfits),back=new Set<string>(mended.map(claim=>claim.id));
       for(const id of back)writers.set(id,answered.model);
       for(const [id,item] of asked)if(!back.has(id)&&!twice.has(id)&&!answered.misfits.some(misfit=>misfit.id===id))drop(item.claim,item.problems);
-      if(!heed(answer))return forAPerson([...[...passed.values()].map(item=>item.proposed),...mended],proposal.unknowns);
+      if(!heed(answer))return forAPerson([...[...passed.values()].map(item=>item.proposed),...mended]);
       // Words that changed are new words, and so is whatever leaned on them.
       const again=new Set<string>([...back,...[...passed].flatMap(([id,item])=>onCommands(item.proposed)||labels(item.draft.opposes).some(desk.distrusted)?[id]:[])]);for(let size=-1;size!==again.size;){size=again.size;for(const [id,item] of passed)if(item.proposed.because.some(base=>again.has(base)))again.add(id);}
       const moved=[...passed].filter(([id])=>again.has(id)).map(([id,item])=>{passed.delete(id);drafts.delete(id);return item.proposed;});
@@ -346,6 +348,7 @@ export function createSourceDigest(options:SourceDigestOptions){
       const draft=opposed(old,cites,{desk,proposedBy:proposedBy(proposed.id)}),id=`${label} again`;
       if(draft)ready.set(id,{id,because:[],old:{claim:label,how:'same'},submission:{id:label,made:{id:old.id,version:randomUUID()},...asChecked(draft,old.searchedAgainst),reviewedBy}});
     }
-    return {submissions:inOrder([...ready.values()]).map(({submission})=>submission),notes,unknowns:proposal.unknowns,unfinished};
+    const unknowns=leftOpen(label=>{const old=desk.claim(there.get(label)??label);return old?{id:old.id,version:old.version}:ready.has(label)?refs.get(label)!:null;});
+    return {submissions:inOrder([...ready.values()]).map(({submission})=>submission),notes,unknowns,unfinished};
   };
 }
