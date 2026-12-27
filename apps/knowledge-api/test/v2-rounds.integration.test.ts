@@ -55,7 +55,7 @@ function scripted(before:(step:keyof ClaimModels,text:string,signal:AbortSignal)
       review:step('review',()=>'',passes),recheck:step('recheck',()=>'',passes),
       place:step('place',({arrows})=>arrows.map(({claim})=>claim.text).join('\n'),({arrows,known:there})=>{known.push([...there]);tried.push(Object.fromEntries(arrows.map(({claim,tried})=>[claim.drives!.from.name,tried])));return arrows.flatMap(({n,claim})=>{const said=spots[claim.drives!.from.name];return said?[{n,lands:true,where:'东湾',spot:false,called:null,what:'合成的事',cause:'合成的缘故',sure:true,...said}]:[];});}),
       checkPlaces:step('checkPlaces',()=>'',({arrows})=>arrows.map(({n,claim})=>{const no=turnedDown.has(claim.drives!.from.name);return {n,ok:!no,called:true,wrong:no?'合成的不对':null};})),
-      conclude:async input=>answers.conclude?step('conclude',()=>'',(asked:typeof input)=>{weighed.push(asked);return answers.conclude!(asked);})(input):away(),checkConclusion:step('checkConclusion',()=>'',({written})=>({parts:piecesOf(written).map(({called},index)=>{const ok=!answers.against?.test(called);return {part:index+1,ok,wrong:ok?null:'合成的不行'};})})),
+      conclude:async input=>answers.conclude?step('conclude',()=>'',(asked:typeof input)=>{weighed.push(asked);return answers.conclude!(asked);})(input):away(),checkConclusion:step('checkConclusion',()=>'',({written,claims})=>({parts:piecesOf(written,claims).map(({called},index)=>{const ok=!answers.against?.test(called);return {part:index+1,ok,wrong:ok?null:'合成的不行'};})})),
     };}});
   return {models,seen,spots,turnedDown,known,tried,weighed,answers};
 }

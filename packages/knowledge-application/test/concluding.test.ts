@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {ClaimSchema,ConclusionRowSchema,ConclusionSchema,PlacementSchema,type Claim,type ClaimRef,type ConclusionRow,type Placement,type Question,type Source} from '@commerce/knowledge-contracts/v2';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
-import {CALLS_PER_CONCLUSION,CLAIMS_SHOWN,CONCLUSION_CHARS,conclusionFrom,conclusionToWrite,createConcluder,createConclusionReader,fitConclusion,onlyMended,piecesOf,siftConclusion,withoutFaults,type ClaimToWeigh,type Concluded,type ConclusionAsked,type ConclusionDraft,type ConclusionToWrite,type ConclusionWritten,type ShownClaim} from '../src/concluding.ts';
+import {CALLS_PER_CONCLUSION,CLAIMS_SHOWN,CONCLUSION_CHARS,conclusionFrom,conclusionToWrite,createConcluder,createConclusionReader,fitConclusion,onlyMended,piecesOf,saysOnly,siftConclusion,withoutFaults,type ClaimToWeigh,type Concluded,type ConclusionAsked,type ConclusionDraft,type ConclusionToWrite,type ConclusionWritten,type ShownClaim} from '../src/concluding.ts';
 import type {CapabilityContext} from '../src/sources.ts';
 
 /** Every text and name here is made up. */
@@ -72,7 +72,7 @@ type Against=Record<string,string|null|undefined>;
 function concluder(written:ConclusionWritten[],verdicts:Against[]=[],sources:(objectId:string)=>Partial<Source>|null|Error=()=>({})){
   const calls:string[]=[],asked:(ConclusionAsked&{sentBack?:unknown;written?:ConclusionDraft})[]=[],shut=new Set<string>();
   const conclude=createConcluder({mayShare:source=>!shut.has(source.title!),features:{readSource:async(_context,{objectId})=>{const found=sources(objectId);if(found instanceof Error)throw found;return found&&{title:`原件 ${Number(objectId.slice(-3))}`,features:{publisher:'合成周刊'},...found} as Source;}}});
-  return {calls,asked,shut,run:(toWrite:ConclusionToWrite)=>conclude({writer,reviewer,toWrite,models:{conclude:async input=>{calls.push('write');asked.push(input);return {value:written.length>1?written.shift()!:written[0]!,misfits:[],model:'large-back'};},checkConclusion:async input=>{calls.push('check');asked.push(input);const no=verdicts.shift()??{};return {value:{parts:piecesOf(input.written).flatMap(({called},index)=>called in no&&no[called]===undefined?[]:[{part:index+1,ok:!(called in no),wrong:no[called]??null}])},misfits:[],model:'small-back'};}}})};
+  return {calls,asked,shut,run:(toWrite:ConclusionToWrite)=>conclude({writer,reviewer,toWrite,models:{conclude:async input=>{calls.push('write');asked.push(input);return {value:written.length>1?written.shift()!:written[0]!,misfits:[],model:'large-back'};},checkConclusion:async input=>{calls.push('check');asked.push(input);const no=verdicts.shift()??{};return {value:{parts:piecesOf(input.written,input.claims).flatMap(({called},index)=>called in no&&no[called]===undefined?[]:[{part:index+1,ok:!(called in no),wrong:no[called]??null}])},misfits:[],model:'small-back'};}}})};
 }
 test('one model writes the sentence, another checks it, and it goes in with who did what',async()=>{
   const place=PlacementSchema.parse({claim:refOf(late),questionId:topic.id,lands:true,where:'临海省',what:'预计晚 3 到 5 个月',cause:'缺焊工',sure:true,by:reviewer,reviewedBy:reviewer,wrong:null,at:'2026-05-21T00:00:00.000Z'}),before={text:'有些晚了。',because:[refOf(cranes)],nearest:[],columns:[{title:'拖晚了',note:null,claims:[{claim:refOf(cranes),short:'晚装'}]}],fell:true};
@@ -91,6 +91,18 @@ test('whatever a program or the reviewer has against a piece goes back once and 
   const answer=concluder([good,{...reworded({'1.title':'别的'}),answer:'有些晚了。',because:[1]}],[{头一句:'说重了'}]),mended=(await answer.run(ready())).row!;assert.deepEqual([mended.text,mended.because,mended.columns[0]!.title],['有些晚了。',[refOf(late)],'拖晚了']);assert.equal(answer.calls.length,CALLS_PER_CONCLUSION);
   // Nobody has to say more than once that a piece is wrong, and one without a word about it is not taken for good.
   const silent=concluder([good],[{'第 1 栏标题下那句':undefined},{'第 1 栏标题下那句':undefined}]),left=await silent.run(ready());assert.deepEqual([left.row!.columns[0]!.note,left.notes.map(({text})=>text)],[null,['第 1 栏标题下那句不要了：审的人没说这一样行不行']]);
+});
+test('the sentence is asked about once more for each claim under it that is only expected, or only one party’s word',async()=>{
+  const says=(text:string,kind:'fact'|'view'|'forecast'='fact')=>saysOnly({kind,text}).join('、'),expected='只是预计或可能',one='一家说的';
+  for(const text of ['新泊位预计晚 3 个月','新泊位可能停工','预期明年开港','有望明年开港'])assert.equal(says(text),expected,text);
+  for(const text of ['海风公司说，码头都能照期完工','海风公司表示没有焊工','海风公司称在建 40 座','海风公司在信里称，码头晚了','海风公司判断，明年开港','海风公司估算，还差 40 座'])assert.equal(says(text),one,text);
+  for(const text of ['新泊位晚了 3 个月','青石港名称改了','这一处被称为老港','据说吊机要装两个月','说明书写着，吊机装两个月','停工的可能性写在附表里','青石港尽可能多开泊位','海关判断标准改了','这条线对称铺设'])assert.equal(says(text),'',text);
+  assert.deepEqual([says('海风公司说，预计晚 3 个月'),says('码头都能照期完工','view'),says('明年开港','forecast')],[`${expected}、${one}`,one,`${expected}、${one}`]);
+  const told=claim(8,'海风公司说，东湾的码头可能停工'),claims=numbered([...six,told]),draft={...good,because:[1,3,7]},pieces=piecesOf(draft,claims);assert.deepEqual([pieces.slice(0,4).map(({called,text,on})=>[called,text,on]),pieces.length-piecesOf(draft).length],[[['头一句',good.answer,[1,3,7]],['头一句（靠的 1 号）',expected,[1]],['头一句（靠的 7 号）',`${expected}、${one}`,[7]],['第 1 栏的标题','拖晚了',[1,2]]],2],'and not for one in a column');
+  // It is the sentence that is wrong then, so it goes back, and falls the second time.
+  const no={'头一句（靠的 1 号）':'写成了已经晚了'},better={...reworded({'1.title':'别的'}),answer:'有些地方是，预计要晚。'},mended=concluder([good,better],[no]),{row,notes}=await mended.run(ready());
+  assert.deepEqual([row!.text,row!.columns[0]!.title,notes,(mended.asked[2]!.sentBack as {faults:unknown}).faults],['有些地方是，预计要晚。','拖晚了',[],[{called:'头一句（靠的 1 号）',why:'写成了已经晚了'}]]);
+  for(const [again,why] of [[no,'写成了已经晚了'],[{'头一句（靠的 1 号）':undefined},'审的人没说这一样行不行']] as [Against,string][]){const fell=await concluder([good],[no,again]).run(ready());assert.deepEqual([fell.row,fell.notes.map(({text})=>text)],[null,[`退回改过一次，头一句还是不行，不换：头一句（靠的 1 号）${why}`]]);}
 });
 test('what is still wrong the second time is left out by itself, and a note says what and why',async()=>{
   const three=[...good.columns,{title:'别的',note:'别的事',claims:[{n:6,short:'白沙市停收申请'}]}],all={...good,columns:three},shape=(row:Concluded['row'])=>row&&row.columns.map(({title,note,claims})=>[title,note,...claims.map(({claim,short})=>`${Number(claim.id.slice(-3))-200} ${short}`)]);

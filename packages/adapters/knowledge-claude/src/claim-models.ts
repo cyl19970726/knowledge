@@ -1,5 +1,5 @@
 import {z} from 'zod';
-import {ComparisonSchema,ProposalSchema,ReadingSchema,ReviewSchema,groundsOf,sentenceOf,siftAnswer,siftConclusion,siftPlaces,ConclusionCheckSchema,ConclusionWrittenSchema,PlaceCheckSchema,PlacingSchema,piecesOf,type Answer,type AskedFor,type BeginCall,type ClaimForReview,type ClaimModels,type ConclusionAsked,type ConclusionDraft,type Desk,type LibraryModels,type Misfit,type PlaceLine,type PlacesAsked,type Tried,type Verdict} from '@commerce/knowledge-application';
+import {ComparisonSchema,ProposalSchema,ReadingSchema,ReviewSchema,groundsOf,sentenceOf,siftAnswer,siftConclusion,siftPlaces,ConclusionCheckSchema,ConclusionWrittenSchema,PlaceCheckSchema,PlacingSchema,piecesOf,saysOnly,type Answer,type AskedFor,type BeginCall,type ClaimForReview,type ClaimModels,type ConclusionAsked,type ConclusionDraft,type Desk,type LibraryModels,type Misfit,type PlaceLine,type PlacesAsked,type Tried,type Verdict} from '@commerce/knowledge-application';
 import {knowledgeCost,type ClaudeModelPort} from './model-port.ts';
 import type {LocalRole} from './config.ts';
 import {LIST,asWritten,cells,dayNames,escape,fenced,lay,outputFormat,textsOf} from './model-text.ts';
@@ -48,12 +48,12 @@ const concluding=({question:{text,about,wondered},withColumns,claims,before}:Con
   columns:withColumns?'这道题要分栏。':'这道题不分栏，columns 写空的。',
   before:before?`上一版：\n<资料>\n答案：${escape(before.text??'没写，那时撑不住')}\n${before.columns.map(({title,note})=>`栏：${escape(title)}；${escape(note??'')}`).join('\n')||'没分栏'}\n</资料>${before.fell?'\n上一版靠的判断里，有的现在站不住了。':''}`:'没有上一版。',
   claims:`判断：\n<资料>\n${claims.map(({n,claim:{text,kind,scope,confidence,state,view,forecast,times},from,place})=>{const by=view?.saidBy??forecast?.saidBy;return [`${n}. ${escape(text)}`,
-    `${KIND[kind]}；范围：${escape(scope??'没写')}；把握：${confidence?SURE[confidence]:'不给'}${state==='contested'?'；有争':''}`,...by?[`谁说的：${escape(by)}`]:[],`出自：${from.map(name=>escape(name??'不知道谁发的')).join('、')}（${times.published??'不知道哪天发的'}）`,
+    `${KIND[kind]}；范围：${escape(scope??'没写')}；把握：${confidence?SURE[confidence]:'不给'}${[...state==='contested'?['有争']:[],...saysOnly({kind,text})].map(mark=>`；${mark}`).join('')}`,...by?[`谁说的：${escape(by)}`]:[],`出自：${from.map(name=>escape(name??'不知道谁发的')).join('、')}（${times.published??'不知道哪天发的'}）`,
     ...place?[`归位：${escape(place.where!)}${place.spot?`，只说其中一处${place.called?`，叫${escape(place.called)}`:''}`:''}；怎么样了：${escape(place.what!)}；因为：${escape(place.cause??'')}`]:[]].join('\n   ');}).join('\n')}\n</资料>`});
 /** Each piece under the name that it goes back by. */
 const conclusionText=(said:ConclusionDraft)=>[...piecesOf(said).map(({called,text})=>`${called}：${escape(text)}`),...said.because.length?[`头一句靠：${LIST(said.because.map(String))}`]:[]].join('\n');
 /** Each piece with a number of its own, and with the claims it is held against. Whoever checks it sees the mark that readers will see. */
-const piecesText=(written:ConclusionDraft,claims:ConclusionAsked['claims'])=>piecesOf(written).map(({key,called,text,on},index)=>{const [n]=on,marked=/\.\d+$/.test(key)&&claims.some(item=>item.n===n&&item.claim.state==='contested');
+const piecesText=(written:ConclusionDraft,claims:ConclusionAsked['claims'])=>piecesOf(written,claims).map(({key,called,text,on},index)=>{const [n]=on,marked=/\.\d+$/.test(key)&&claims.some(item=>item.n===n&&item.claim.state==='contested');
   return `${index+1}. ${called}：${escape(text)}${marked?'（有争）':''}${on.length?`\n   只拿这几号对：${LIST(on.map(String))}`:''}`;}).join('\n');
 
 /** Every job through the command on this machine, whose own ledger counts the calls of each round once more. Whoever writes the claims and whoever checks them stand for the two sides. */

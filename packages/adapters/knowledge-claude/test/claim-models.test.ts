@@ -144,10 +144,10 @@ test('whoever places the arrows gets the topic, the places there are and each ar
 test('whoever writes the sentence gets the question, each claim with who said it and where it lands, and what it says now, and whoever checks gets what was written',async()=>{
   const writer=fake('large',[{...written,answer:'有些地方是，晚 &lt;5 个月。'}]),checker=fake('small',[{parts:[{part:1,ok:false,wrong:'说重了 &lt;一处&gt;'}]}]),models=createClaudeClaimModels({portFor:role=>role==='conclude_write'?writer.port:checker.port,begin:counted().begin});
   assert.deepEqual([await models.conclude({...toConclude,sentBack:null}),await models.checkConclusion({...toConclude,written})],[{value:{...written,answer:'有些地方是，晚 <5 个月。'},misfits:[],model:'large-back'},{value:{parts:[{part:1,ok:false,wrong:'说重了 <一处>'}]},misfits:[],model:'small-back'}]);
-  const claims='判断：\n<资料>\n1. 东湾缺&lt;焊工&gt;，预计晚开工 3 到 5 个月\n   谁推着谁；范围：东湾；把握：低\n   出自：合成周刊、不知道谁发的（2026-05-02）\n   归位：东湾，只说其中一处，叫月牙码头；怎么样了：预计晚 3 到 5 个月；因为：缺焊工\n2. 开了工的都能照期完工\n   看法；范围：没写；把握：不给；有争\n   谁说的：海风公司\n   出自：合成&lt;晚报&gt;（不知道哪天发的）\n</资料>',question='题：缺焊工是不是在拖慢&lt;新码头&gt;？\n题里问的那样东西：青石国的新码头\n';
+  const claims='判断：\n<资料>\n1. 东湾缺&lt;焊工&gt;，预计晚开工 3 到 5 个月\n   谁推着谁；范围：东湾；把握：低；只是预计或可能\n   出自：合成周刊、不知道谁发的（2026-05-02）\n   归位：东湾，只说其中一处，叫月牙码头；怎么样了：预计晚 3 到 5 个月；因为：缺焊工\n2. 开了工的都能照期完工\n   看法；范围：没写；把握：不给；有争；一家说的\n   谁说的：海风公司\n   出自：合成&lt;晚报&gt;（不知道哪天发的）\n</资料>',question='题：缺焊工是不是在拖慢&lt;新码头&gt;？\n题里问的那样东西：青石国的新码头\n';
   assert.deepEqual([writer.seen[0]!.cachedPrefix,writer.seen[0]!.prompt],[claims,`${question}这道题要分栏。\n\n没有上一版。\n\n写这道题的答案。`]);
   const text='头一句：有些地方是，预计晚 3 到 5 个月。\n第 1 栏的标题：拖晚了\n第 1 栏标题下那句：缺&lt;焊工&gt;\n第 1 栏里 1 号的短说法：东湾预计晚开工\n第 2 栏的标题：照样在建\n第 2 栏标题下那句：还有不少\n第 2 栏里 2 号的短说法：海风公司说能完工',on=[1,1,1,1,2,2,2];
-  const pieces=text.split('\n').map((line,index)=>`${index+1}. ${line}${index===6?'（有争）':''}\n   只拿这几号对：${on[index]}`).join('\n');
+  const lines=text.split('\n'),pieces=[lines[0]!,'头一句（靠的 1 号）：只是预计或可能',...lines.slice(1)].map((line,index)=>`${index+1}. ${line}${index===7?'（有争）':''}\n   只拿这几号对：${[1,...on][index]}`).join('\n');
   assert.deepEqual([checker.seen[0]!.cachedPrefix,checker.seen[0]!.prompt],[claims,`${question}\n写好的，一样一样审：\n<资料>\n${pieces}\n</资料>`],'each piece with the claims it is held against and the mark that a reader sees, and no word of what it said before');
   // What went back is shown with what is wrong in it, and what it says now with whether that still holds. A question that the library asked itself stands inside the fence, like the words of a source.
   const prompt=async(over:Partial<ConclusionAsked>,sentBack:SentBack|null=null)=>{const port=fake('large',[written]);await createClaudeClaimModels({portFor:only(port.port),begin:counted().begin}).conclude({...toConclude,...over,sentBack});return port.seen[0]!.prompt;};
@@ -161,9 +161,9 @@ test('whoever writes the sentence gets the question, each claim with who said it
   for(const cell of Object.keys(ConclusionWrittenSchema.shape.columns.element.shape))assert.ok(new RegExp(`\\n  - (?:claims：.*)?${cell}[：（]|每条写 n（编号）和 ${cell}`).test(CONCLUDE_PROMPT),cell);for(const most of Object.values(CONCLUSION_CHARS))assert.ok(CONCLUDE_PROMPT.includes(`不超过 ${most} 个字`),String(most));
   for(const cell of Object.keys(ConclusionCheckSchema.shape.parts.element.shape))assert.ok(CONCLUDE_REVIEW_PROMPT.includes(`\n  - ${cell}：`),cell);assert.match(CONCLUDE_REVIEW_PROMPT,/有几处不行，一次说全/,'it goes back only once');
   // The words by which each piece is shown are the words that the instructions go by.
-  for(const words of ['只拿这几号对','头一句','标题','标题下那句','短说法','（有争）','没写，说判断撑不住'])assert.ok(CONCLUDE_REVIEW_PROMPT.includes(words),words);assert.ok(CONCLUDE_PROMPT.includes('只改那几样，别的一个字都不动'));
+  for(const words of ['只拿这几号对','头一句','头一句（靠的','只是预计或可能','一家说的','标题','标题下那句','短说法','（有争）','没写，说判断撑不住'])assert.ok(CONCLUDE_REVIEW_PROMPT.includes(words),words);assert.ok(CONCLUDE_PROMPT.includes('只改那几样，别的一个字都不动'));
   // Three things that a checker once held against a good one, and one that it was right about.
-  for(const rule of ['头一句靠哪几号，只管头一句。','短说法里没写“有争”。“（有争）”由程序加在那一句旁边，读的人看得见。','别的号里说了什么、它没写，不算它的毛病。','只是一家公司说自己的事，写成了大家都这样，不行。'])assert.ok(CONCLUDE_REVIEW_PROMPT.includes(rule),rule);assert.ok(CONCLUDE_PROMPT.includes('只是一家公司说自己的事，写“有一家”，不写成大家都这样。'));
+  for(const rule of ['头一句靠哪几号，只管头一句。','短说法里没写“有争”。“（有争）”由程序加在那一句旁边，读的人看得见。','别的号里说了什么、它没写，不算它的毛病。','只是一家公司说自己的事，写成了大家都这样，不行。','地名缩成了一两个字，看不出是哪儿的。','没写是哪儿，只写“五个省”“一处码头”。地名写了、又缩得看不出是哪儿，才算毛病。','判断自己说已经发生了，行。'])assert.ok(CONCLUDE_REVIEW_PROMPT.includes(rule),rule);for(const rule of ['只是一家公司说自己的事，写“有一家”，不写成大家都这样。','旁边标着“只是预计或可能”的，写进答案要带上“预计”“可能”','标着“一家说的”的，写进答案要写“有一家说”，或者写明是谁。','地名写全，哪一样都是。','只管答案那句话：判断说已经发生了的，照已经发生写'])assert.ok(CONCLUDE_PROMPT.includes(rule),rule);
 });
 test('an answer that does not fit is refused, and still counted',async()=>{
   for(const [answer,outcome] of [['no json','completed'],[{claims:[]},'completed'],[claims,'truncated'],[claims,'refused']] as const){

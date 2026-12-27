@@ -92,10 +92,17 @@ export interface Fault {key:string;called:string;why:string;out?:true}
 export interface SentBack {said:ConclusionDraft;faults:readonly Pick<Fault,'called'|'why'>[]}
 const SENTENCE={key:'answer',called:'头一句'},COLUMNS={key:'columns',called:'分栏'};
 const titleOf=(at:number)=>({key:`${at}.title`,called:`第 ${at+1} 栏的标题`}),noteOf=(at:number)=>({key:`${at}.note`,called:`第 ${at+1} 栏标题下那句`}),shortOf=(at:number,index:number,n:number)=>({key:`${at}.${index}`,called:`第 ${at+1} 栏里 ${n} 号的短说法`});
-/** In the order in which they are read. Whoever checks them names them by their place in this list, from one. */
-export function piecesOf({answer,because,nearest,columns}:ConclusionDraft):Piece[]{
+const EXPECTED=/预计|预期|(?<![不尽])可能(?!性)|也许|或许|有望/u,ONE_PARTY=/表示|认为|指出|声称|宣称|透露|(?:判断|估算|估计)[，,：:]|(?<![名对简俗职统人号通])称(?![为作重呼])|(?<![小据传听解])说(?![明法服成])/u;
+/** What a short sentence loses first of what a claim says: that it is only expected, and that it is one party who says so. A program has only its words to go by. So whoever writes and whoever checks is told to look, and nothing is turned down over it. */
+export const saysOnly=({kind,text}:Pick<Claim,'kind'|'text'>):string[]=>[...kind==='forecast'||EXPECTED.test(text)?['只是预计或可能']:[],...kind==='forecast'||kind==='view'||ONE_PARTY.test(text)?['一家说的']:[]];
+/**
+ * In the order in which they are read. Whoever checks them names them by their place in this list, from one. With the claims at hand the sentence is asked about once more for each that it leans on and that is only expected, or only one party's word:
+ * looked at as a whole it passes too easily.
+ */
+export function piecesOf({answer,because,nearest,columns}:ConclusionDraft,claims:readonly Pick<ClaimToWeigh,'n'|'claim'>[]=[]):Piece[]{
   if(answer===null)return [{...SENTENCE,text:`没写，说判断撑不住；最靠近的是 ${nearest.join('、')}`,on:[]}];
-  return [{...SENTENCE,text:answer,on:because},...columns.flatMap(({title,note,claims},at)=>{const on=claims.map(({n})=>n);
+  const only=because.flatMap(n=>{const its=claims.find(item=>item.n===n),marks=its?saysOnly(its.claim):[];return marks.length?[{key:SENTENCE.key,called:`${SENTENCE.called}（靠的 ${n} 号）`,text:marks.join('、'),on:[n]}]:[];});
+  return [{...SENTENCE,text:answer,on:because},...only,...columns.flatMap(({title,note,claims},at)=>{const on=claims.map(({n})=>n);
     return [{...titleOf(at),text:title,on},...note===null?[]:[{...noteOf(at),text:note,on}],...claims.flatMap(({n,short},index)=>short===null?[]:[{...shortOf(at,index,n),text:short,on:[n]}])];})];
 }
 /** What is left once each piece at fault is out: without its title a column goes, and without two of them all do. Null where it is the sentence, since nothing stands without that. */
@@ -177,7 +184,7 @@ export function createConcluder({features,mayShare}:{features:Pick<SourceFeature
     const refOf=(n:number)=>{const {claim:{id,version}}=claims[n-1]!;return {id,version};};
     /** A piece that nobody said a word about is not taken for a good one. */
     const check=async(written:ConclusionDraft):Promise<{model:string;faults:Fault[]}>=>{const {value:{parts},model}=await models.checkConclusion({...asked,written});
-      return {model,faults:piecesOf(written).flatMap(({key,called},index)=>{const own=parts.filter(({part})=>part===index+1),no=own.filter(({ok})=>!ok);return own.length?no.map(({wrong})=>({key,called,why:wrongOf(wrong)})):[{key,called,why:'审的人没说这一样行不行'}];})};};
+      return {model,faults:piecesOf(written,claims).flatMap(({key,called},index)=>{const own=parts.filter(({part})=>part===index+1),no=own.filter(({ok})=>!ok);return own.length?no.map(({wrong})=>({key,called,why:wrongOf(wrong)})):[{key,called,why:'审的人没说这一样行不行'}];})};};
     const rowOf=({answer,because,nearest,columns}:ConclusionDraft,wrote:string,checked:string):Concluded['row']=>({questionId:question.id,text:answer,because:because.map(refOf),nearest:nearest.map(refOf),columns:columns.map(({title,note,claims:items})=>({title,note,claims:items.map(({n,short})=>({claim:refOf(n),short}))})),
       by:{principalId:writer.principal.id,kind:'agent',model:wrote},reviewedBy:{...reviewer,model:checked}});
     // Whoever checks it looks at the first version even where a program has faulted some of it, since it goes back only once.
@@ -186,7 +193,7 @@ export function createConcluder({features,mayShare}:{features:Pick<SourceFeature
     const mended=await models.conclude({...asked,sentBack:{said:first.written,faults:back.map(({called,why})=>({called,why}))}}),{written,faults}=fitConclusion(onlyMended(first.written,back,mended.value),asked);
     /** Leaves out what is at fault, and says so. */
     const cut=(draft:ConclusionDraft,found:readonly Fault[]):ConclusionDraft|null=>{const left=withoutFaults(draft,found),texts=new Map(piecesOf(draft).map(({key,text})=>[key,text]));
-      if(!left){notes.push(notConcluded(question.id,`退回改过一次，头一句还是不行，不换：${found.filter(({key})=>key===SENTENCE.key).map(({why})=>why).join('；')}`,shown,{first:{said:first.written,faults:back},second:{said:draft,faults:found}}));return null;}
+      if(!left){notes.push(notConcluded(question.id,`退回改过一次，头一句还是不行，不换：${found.filter(({key})=>key===SENTENCE.key).map(({called,why})=>called===SENTENCE.called?why:`${called}${why}`).join('；')}`,shown,{first:{said:first.written,faults:back},second:{said:draft,faults:found}}));return null;}
       const told=[...found.map(({key,called,why})=>({text:`${called}不要了：${why}`,said:texts.get(key)??null})),...draft.columns.length>1&&!left.columns.length?[{text:'剩下不到两栏，就不分栏了',said:draft.columns}]:[]];
       notes.push(...told.map(({text,said}):DigestNote=>({kind:'conclusion_cut',text,detail:{question:question.id,said}})));return left;};
     const left=cut(written,faults);if(!left)return {row:null,notes};
