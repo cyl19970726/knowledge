@@ -56,6 +56,7 @@ export * from './sources.ts';
 export {createPgSourcePassages,type PgSourcePassages} from './passages.ts';
 export {createPgSourceFeatures} from './source-features.ts';
 export {createPgLibrarySources} from './library-sources.ts';
+export {createPgSourceLines} from './source-lines.ts';
 export * from './source-owner.ts';
 export * from './uses.ts';
 export * from './reviews.ts';
