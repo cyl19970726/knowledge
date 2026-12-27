@@ -67,12 +67,14 @@ export async function unreadableSources(db:Pick<PoolClient,'query'>,{scope,princ
 /** The cutter refuses the text, or the database refuses these very rows. A lock, a full disk or a lost connection would meet the next source as well; a connection lost without a code fails at the rollback. */
 const isOwnFault=(error:unknown):boolean=>{const code=(error as {code?:unknown}|null)?.code;
   return error instanceof KnowledgeError||typeof code!=='string'||/^(?:22|23|54)[0-9A-Z]{3}$/.test(code);};
+/** Somebody else held what this needed. The same again usually goes through. */
+const BUSY=new Set<unknown>(['40001','40P01','55P03']),MAX_BUSY=3;
 export interface SkippedSource {spaceId:string;objectId:string;versionId:string;reason:string}
 export interface PgSourcePassages extends SourcePassagePort {
   /**
    * Cuts sources that have no passages yet, a small transaction at a time. Stopping loses nothing; the next run goes on.
    * A source that cannot be cut is named in `skipped` and does not hold up the others; the next run tries it again.
-   * Anything that is not the fault of that one source ends the run instead.
+   * Anything that is not the fault of that one source ends the run instead, a lock held by others only after a few tries.
    */
   backfill(projectId:string,options?:{signal?:AbortSignal;batch?:number}):Promise<{done:number;skipped:SkippedSource[]}>;
 }
@@ -118,16 +120,17 @@ export function createPgSourcePassages(pool:Pool,options:{writerGrant?:Knowledge
         FROM ccl_knowledge_source_heads h JOIN ccl_knowledge_source_passages p
           ON p.project_id=h.project_id AND p.space_id=h.space_id AND p.object_id=h.object_id AND p.version_id=h.head_version
         CROSS JOIN LATERAL (SELECT lower(normalize(p.text,NFKC)) AS body OFFSET 0) n
-        CROSS JOIN LATERAL (SELECT sum(LEAST(char_length(t.term),4))::int AS score FROM unnest($4::text[]) AS t(term) WHERE position(t.term in n.body)>0) lex
+        CROSS JOIN LATERAL (SELECT sum(t.weight)::int AS score FROM unnest($4::text[],$5::text[],$6::int[]) AS t(term,pattern,weight)
+          WHERE CASE WHEN t.pattern IS NULL THEN position(t.term in n.body)>0 ELSE n.body ~ t.pattern END) lex
         WHERE h.project_id=$1 AND h.space_id=$2 AND NOT h.revoked AND h.readers ? $3 AND lex.score>0
-          AND ccl_source_passage_grams(p.text) && ARRAY(SELECT unnest(ccl_source_passage_grams(t.term)) FROM unnest($4::text[]) AS t(term))
-        ORDER BY lex.score DESC,p.object_id,p.passage LIMIT $5)
+          AND ccl_source_passage_grams(p.text) && ARRAY(SELECT unnest(ccl_source_passage_grams(t.spelling)) FROM unnest($7::text[]) AS t(spelling))
+        ORDER BY lex.score DESC,p.object_id,p.passage LIMIT $8)
         SELECT hits.*,v.payload->>'contentDigest' AS digest,f.title AS given,(SELECT left(p.text,600) FROM ccl_knowledge_source_passages p WHERE p.project_id=$1 AND p.space_id=$2
           AND p.object_id=hits.object_id AND p.version_id=hits.version_id AND p.passage=1) AS opening
         FROM hits JOIN ccl_knowledge_source_versions v ON v.project_id=$1 AND v.space_id=$2 AND v.object_id=hits.object_id AND v.version_id=hits.version_id
           LEFT JOIN ccl_knowledge_source_features f ON f.project_id=$1 AND f.space_id=$2 AND f.object_id=hits.object_id AND f.version_id=hits.version_id
         ORDER BY hits.score DESC,hits.object_id,hits.passage`,
-        [...reader,terms,limit])).rows;
+        [...reader,terms.map(term=>term.spellings[0]),terms.map(term=>term.pattern),terms.map(term=>term.weight),terms.flatMap(term=>term.spellings),limit])).rows;
       return {uncut:waiting,termsDropped,hits:rows.map(row=>({sourceRef:{...context.scope,domain:'source',objectId:row.object_id,versionId:row.version_id,contentDigest:row.digest},
         title:row.given??sourceTitle(row.opening),passage:`p${row.passage}`,text:row.text,score:row.score}))};
     },
@@ -137,7 +140,7 @@ export function createPgSourcePassages(pool:Pool,options:{writerGrant?:Knowledge
     },
     passages:(context,ref)=>read(context,ref,null),
     async backfill(projectId,{signal,batch=5}={}){
-      let done=0;const skipped:SkippedSource[]=[];
+      let done=0,busy=0;const skipped:SkippedSource[]=[];
       // The first look takes no lock, so a start with nothing to do disturbs nobody.
       while(!signal?.aborted&&(await uncut(pool,projectId,1,skipped)).length){
         const client=await pool.connect();
@@ -149,9 +152,9 @@ export function createPgSourcePassages(pool:Pool,options:{writerGrant?:Knowledge
             try{await storeSourcePassages(client,{projectId,...key},row.text,row.cut);}
             catch(error){if(!isOwnFault(error))throw error;await client.query('ROLLBACK TO SAVEPOINT one_source');failed.push({...key,reason:error instanceof Error?error.message:String(error)});}
           }
-          await client.query('COMMIT');done+=rows.length-failed.length;skipped.push(...failed);
-        }catch(error){await client.query('ROLLBACK').catch(()=>{});throw error;}finally{client.release();}
-        await new Promise(resolve=>setTimeout(resolve,50)); // Leaves the project lock to whoever is waiting for it.
+          await client.query('COMMIT');done+=rows.length-failed.length;skipped.push(...failed);busy=0;
+        }catch(error){await client.query('ROLLBACK').catch(()=>{});if(!BUSY.has((error as {code?:unknown}|null)?.code)||++busy>MAX_BUSY)throw error;}finally{client.release();}
+        await new Promise(resolve=>setTimeout(resolve,50*4**busy)); // Leaves the project lock to whoever is waiting for it.
       }
       return {done,skipped};
     },

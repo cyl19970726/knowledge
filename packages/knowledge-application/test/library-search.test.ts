@@ -23,7 +23,8 @@ test('a hit comes out as a passage that can be cited, and nothing is said when a
 
 test('whatever was left out is said beside the answer',async()=>{
   assert.deepEqual((await look('船')).said,['这句话没法搜：至少要有两个连着的字。没找到不等于库里没有。']);
-  for(const text of ['5月','2%','A股','为什么'])assert.deepEqual((await look(text)).said,[],text);
+  for(const text of ['5月','2%','A股','船票'])assert.deepEqual((await look(text)).said,[],text);
+  for(const text of ['为什么','船在哪'])assert.deepEqual((await look(text)).said,['这句话拆不出词，只把整句照字面找了一遍。没找到不等于库里没有。'],text);
   assert.deepEqual((await look('合成的船票',{hits:[hit],uncut:3})).said,['还有 3 份原件没切成段，这次没找过。']);
   assert.deepEqual((await look('合成的船票',{termsDropped:true})).said,['这句话太长，只拿前面一部分词去找了。']);
   await assert.rejects(createLibrarySearch({search:async()=>assert.fail('not asked')})(context,{text:'合成',limit:1,purpose:'marketing_decision'},()=>{}),{code:'PURPOSE_MISMATCH'});

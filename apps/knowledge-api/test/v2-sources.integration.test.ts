@@ -266,6 +266,7 @@ dbTest('a search finds the passages this reader may read, each ready to be cited
   assert.equal((await search('reader','合成的船',{limit:1})).passages.length,1);
   assert.deepEqual(await search('reader','毫不相干的词组'),nothing);
   assert.deepEqual(await search('reader','船'),{passages:[],warnings:['这句话没法搜：至少要有两个连着的字。没找到不等于库里没有。']});
+  assert.deepEqual(await search('reader','为什么'),{passages:[],warnings:['这句话拆不出词，只把整句照字面找了一遍。没找到不等于库里没有。']});
   assert.deepEqual((await search('reader',Array.from({length:70},(_,index)=>`word${index}`).join(' '))).warnings,['这句话太长，只拿前面一部分词去找了。']);
   // Whoever is not among the readers does not even hear that there is something.
   assert.deepEqual(await search('stranger','下次停靠改到什么时候'),nothing);assert.deepEqual(await search('reader','下次停靠改到什么时候',{space:OTHER}),nothing);

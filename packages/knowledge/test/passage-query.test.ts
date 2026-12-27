@@ -3,29 +3,49 @@ import assert from 'node:assert/strict';
 import {planPassageQuery} from '../src/passage-query.ts';
 import {planWikiLexicalQuery} from '../src/wiki-lexical-query.ts';
 
-/** Every query here is synthetic. */
-const terms=(query:string)=>planPassageQuery(query).terms;
+/** Every query and every text here is synthetic. */
+const terms=(query:string)=>planPassageQuery(query).terms.map(term=>term.spellings[0]);
+/** The terms of a query that a text holds, by the same rule as the database: a pattern if there is one, or else the very words. */
+const held=(query:string,text:string)=>{const body=text.normalize('NFKC').toLowerCase();
+  return planPassageQuery(query).terms.filter(({spellings:[term],pattern})=>pattern===null?body.includes(term!):new RegExp(pattern).test(body)).map(term=>term.spellings[0]);};
 
-test('a number stays with what it counts, and a letter with its character, however they are spaced',()=>{
-  assert.deepEqual(terms('5月'),['5月','5 月']);assert.deepEqual(terms('5月和5月'),terms('5月'),'asked twice, looked for once');assert.deepEqual(terms('5 月'),terms('5月'));assert.deepEqual(terms('５月'),terms('5月'));
-  assert.deepEqual(terms('2%'),['2%','2 %']);assert.deepEqual(terms('２％'),terms('2%'));assert.deepEqual(terms('3.5‰'),['3.5‰','3.5 ‰']);
-  assert.deepEqual(terms('A股'),['a股']);
-  assert.ok(terms('20℃').includes('20°'));assert.ok(terms('船票12月涨了多少').includes('12月'));assert.ok(!terms('船票12月涨了多少').includes('2月'));
-  assert.ok(terms('A股的船票').includes('a股'));assert.ok(!terms('ABC股').some(term=>term.includes('c股')),'the last letter of a word is not on its own');
-  assert.ok(!terms('船票5的倍数').some(term=>term.startsWith('5')),'5的 counts nothing');
+test('a number is looked for with what it counts, however they are spaced, and never inside a longer number',()=>{
+  for(const query of ['5月','5 月','５月','5月和5 月'])assert.deepEqual(planPassageQuery(query),{terms:[{spellings:['5月','5 月'],pattern:'(?<![0-9])5 ?月',weight:1}],termsDropped:false,literal:false},query);
+  const finds:[string,string[],string[]][]=[
+    ['5月',['5月靠岸','2026 年 5 月靠岸','４月或５月','运费从30，5月起涨','2026.5月'],['15月','25 月','5个月','五月']],
+    ['2%',['涨了2%','涨了 2 %','涨２％'],['12%','0.2%','2 成']],
+    ['2,200元',['要2,200元','要 2,200 元'],['要12,200元']],
+    ['3.5倍',['是3.5倍','是 3.5 倍'],['是13.5倍','是5倍','是3x5倍']],
+    ['5 GW',['一共5 GW','一共5gw'],['15GW','5 GWh']],['20℃',['到20 ℃'],['120℃']],
+    ['A股',['沪深A股','在 A 股上市','Ａ股'],['HNA股东大会','3A股','a big 股']],['A 股',['A股'],['HNA股东']]];
+  for(const [query,yes,no] of finds){const measure=planPassageQuery(query).terms.find(term=>term.spellings.length>1)!.spellings[0]!;
+    for(const text of yes)assert.ok(held(query,text).includes(measure),`${query} in ${text}`);for(const text of no)assert.ok(!held(query,text).includes(measure),`${query} not in ${text}`);}
+  assert.deepEqual(held('5月','15月'),[]);assert.deepEqual(held('2%','0.2%'),[]);assert.deepEqual(held('200','一共1200份，2000元'),[]);assert.deepEqual(held('200','一共200份'),['200']);
+  const weighed=(query:string,text:string)=>planPassageQuery(query).terms.filter(term=>held(query,text).includes(term.spellings[0])).reduce((sum,term)=>sum+term.weight,0);
+  assert.ok(weighed('200元','只要200元')>weighed('200元','要1,200元'));assert.ok(weighed('这 3 个船厂','船厂搬走了')>weighed('这 3 个船厂','仓库里有 3 个苹果'),'a number and what it counts alone weigh less than a word');
+});
+
+test('numbers side by side each keep their own unit, and what counts nothing is no measure',()=>{
+  assert.deepEqual(terms('5，6月'),['6月']);assert.deepEqual(terms('2026,300元').filter(term=>term!.endsWith('元')),['300元']);
+  assert.ok(terms('运费从30，5月起涨').includes('5月'));assert.ok(terms('2026.5月').includes('5月'));assert.ok(!terms('3.5倍').includes('5倍'));
+  assert.ok(terms('船票12月涨了多少').includes('12月'));assert.ok(!terms('船票12月涨了多少').includes('2月'));
+  assert.ok(terms('A股的船票').includes('a股'));for(const query of ['ABC股','3A股'])assert.ok(!terms(query).includes(query==='ABC股'?'c股':'a股'),query);
+  assert.ok(planPassageQuery(`${'1'.repeat(1000)}月`).terms.every(term=>term.spellings.length===1),'no number is that long');
+  for(const query of ['word0 word1','HBM3 涨价'])assert.ok(planPassageQuery(query).terms.every(term=>term.spellings.length===1),`${query}: the number belongs to its word`);
+  assert.ok(!terms('船票5的倍数').some(term=>term!.startsWith('5')),'5的 counts nothing');
 });
 
 test('what leaves no words is looked for as it stands, and only a single character cannot be',()=>{
-  for(const query of ['为什么','？！','a b','前5'])assert.deepEqual(planPassageQuery(query),{terms:[query.normalize('NFKC')],termsDropped:false},query);
-  for(const query of ['船','的','x','🚢',' 船 ','\u0000','\u0000船\u0000','\uD83D'])assert.deepEqual(planPassageQuery(query),{terms:[],termsDropped:false},JSON.stringify(query));
-  assert.deepEqual(terms('？\u0000？'),['? ?'],'what no database stores is not sent to one');
+  for(const query of ['为什么','？！','a b','前5','船在哪','𠮷的船'])assert.deepEqual(planPassageQuery(query),{terms:[{spellings:[query.normalize('NFKC')],pattern:null,weight:Math.min(Array.from(query).length,4)}],termsDropped:false,literal:true},query);
+  for(const query of ['船','的','x','🚢','𠮷',' 船 ','\u0000','\u0000船\u0000','\uD83D','船\uD83D'])assert.deepEqual(planPassageQuery(query),{terms:[],termsDropped:false,literal:false},JSON.stringify(query));
+  for(const query of ['？\u0000？','？\uD83D？'])assert.deepEqual(terms(query),['? ?'],'what no database stores is not sent to one');
   assert.deepEqual(terms('。'.repeat(64)),['。'.repeat(64)]);
-  assert.deepEqual(planPassageQuery('。'.repeat(65)),{terms:['。'.repeat(64)],termsDropped:true});
+  assert.deepEqual(planPassageQuery('。'.repeat(65)),{terms:[{spellings:['。'.repeat(64)],pattern:null,weight:4}],termsDropped:true,literal:true});
 });
 
-test('the words of the page planner come first and a name no dictionary knows is paired up',()=>{
-  const query='鑫澜宸的船票怎么翻了一倍',plan=planWikiLexicalQuery(query).terms,found=terms(query);
-  assert.deepEqual(found.slice(0,plan.length),plan);assert.ok(found.includes('鑫澜')&&found.includes('澜宸'));assert.equal(new Set(found).size,found.length);
+test('the words of the page planner come first, then numbers, then names no dictionary knows',()=>{
+  const query='鑫澜宸的船票5月翻了一倍',plan=planWikiLexicalQuery(query).terms,found=terms(query);
+  assert.ok(plan.length>1);assert.deepEqual(found.slice(0,plan.length),plan);assert.equal(found[plan.length],'5月');assert.ok(found.indexOf('鑫澜')>plan.length&&found.includes('澜宸'));assert.equal(new Set(found).size,found.length);
   const words=(count:number)=>Array.from({length:count},(_,index)=>`word${index}`).join(' ');
   for(const [asked,dropped] of [[words(64),false],[words(65),true],[`${words(64)} 5月`,true]] as const)assert.deepEqual([terms(asked).length,planPassageQuery(asked).termsDropped],[64,dropped]);
 });

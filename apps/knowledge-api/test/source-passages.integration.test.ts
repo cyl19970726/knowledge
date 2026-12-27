@@ -92,11 +92,13 @@ dbTest('one sentence finds the passages, in Chinese and in English, always in th
 }));
 
 dbTest('what the dictionary leaves over is still looked for: a month, a share, a phrase of small words',{timeout:60_000},async()=>fixture(async({context,passages,add})=>{
-  const may=await add('合成的船 5 月靠岸。'),same=await add('合成的船5月离岸。'),december=await add('合成的船12月停航。'),fare=await add('船票涨了 2%。'),stock=await add('船东在A股上市。'),why=await add('没有人知道这是为什么。');
+  const may=await add('合成的船 5 月靠岸。'),same=await add('合成的船5月离岸。'),december=await add('合成的船12月停航。'),fare=await add('船票涨了 2%。'),dear=await add('船票涨了12%，再涨0.2%。'),stock=await add('船东在 A 股上市。'),meeting=await add('HNA股东大会。'),why=await add('没有人知道这是为什么。');
   const found=async(query:string)=>(await passages.search(context,query)).hits.map(hit=>hit.sourceRef.objectId).sort(),ids=(...refs:KnowledgeRef[])=>refs.map(ref=>ref.objectId).sort();
   assert.deepEqual(await found('5月'),ids(may,same),'with and without a space between');
-  assert.deepEqual(await found('12月'),ids(december));assert.deepEqual(await found('2%'),ids(fare));assert.deepEqual(await found('Ａ股'),ids(stock));assert.deepEqual(await found('为什么'),ids(why));
-  assert.equal((await passages.search(context,'12月的船')).hits[0].sourceRef.objectId,december.objectId);
+  assert.deepEqual(await found('12月'),ids(december));assert.deepEqual(await found('2月'),[],'not in 12月');
+  assert.deepEqual(await found('2%'),ids(fare));assert.deepEqual(await found('0.2 %'),ids(dear));assert.deepEqual(await found('Ａ股'),ids(stock));assert.ok((await found('股东大会')).includes(meeting.objectId));
+  assert.deepEqual(await found('为什么'),ids(why));assert.deepEqual(await found('为什么是'),[],'as it stands, or not at all');
+  const {hits}=await passages.search(context,'5月的船票');assert.deepEqual(hits.map(hit=>hit.score),[2,2,1,1],'the words weigh more than the month');
   for(const query of ['船','\u0000船','？\u0000？'])assert.deepEqual(await found(query),[],JSON.stringify(query));
 }));
 
@@ -187,10 +189,12 @@ dbTest('what would meet the next source as well ends the run and blames nobody',
   await forget(value);
   const refuse=(state:string)=>pool.query(`CREATE OR REPLACE FUNCTION synthetic_refusal() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'synthetic refusal' USING ERRCODE='${state}'; END $f$`);
   await refuse('40P01');await pool.query('CREATE TRIGGER synthetic_refusal BEFORE INSERT ON ccl_knowledge_source_passages FOR EACH ROW EXECUTE FUNCTION synthetic_refusal()');
-  for(const state of ['40P01','40001','53100','55P03','57014']){await refuse(state);await assert.rejects(passages.backfill(projectId),hasCode(state));assert.equal(await count(pool),0);}
+  for(const state of ['40P01','53100','57014']){await refuse(state);await assert.rejects(passages.backfill(projectId),hasCode(state));assert.equal(await count(pool),0);}
   for(const state of ['22021','23514','54000']){await refuse(state);const {done,skipped}=await passages.backfill(projectId);assert.deepEqual([done,skipped.length],[0,3],state);}
-  await pool.query('DROP TRIGGER synthetic_refusal ON ccl_knowledge_source_passages');
-  assert.deepEqual(await passages.backfill(projectId),{done:3,skipped:[]},'the next run goes on');
+  // Held by somebody else: that passes. A sequence counts on through a rollback.
+  await pool.query('CREATE SEQUENCE synthetic_tries');
+  await pool.query(`CREATE OR REPLACE FUNCTION synthetic_refusal() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN IF nextval('synthetic_tries')<=2 THEN RAISE EXCEPTION 'synthetic refusal' USING ERRCODE='40P01'; END IF; RETURN NEW; END $f$`);
+  assert.deepEqual(await passages.backfill(projectId),{done:3,skipped:[]},'tried again and done');
 }));
 
 dbTest('a query too long to be used whole says so',{timeout:60_000},async()=>fixture(async({context,passages,add})=>{
