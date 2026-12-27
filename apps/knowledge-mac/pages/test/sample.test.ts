@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ClaimSchema, DriverMapSchema, QuestionSchema, RoundSchema, SourceLineSchema, SourceSchema, UnfinishedSchema } from '@commerce/knowledge-contracts/v2';
+import { ClaimSchema, ConclusionSchema, DriverMapSchema, QuestionSchema, RoundSchema, SourceLineSchema, SourceSchema, UnfinishedSchema, type ClaimRef } from '@commerce/knowledge-contracts/v2';
 import { sampleLibrary } from '../src/sample/index.ts';
 import { claimKey, topicsIn } from '../src/reads.ts';
 
@@ -21,10 +21,12 @@ test('it says of every claim for which question it was found, and tells each que
 test('it holds one topic with an answer and one without', async () => {
   const [answered, plain, ...more] = topicsIn(questions);
   assert.equal(more.length, 0);
-  const answer = await library.answer({ questionId: answered!.id });
-  assert.equal(answer!.columns.length, 3);
-  assert.equal(await library.answer({ questionId: plain!.id }), null);
-  for (const ref of [...answer!.because, ...answer!.columns.flatMap(column => column.claims)]) assert.ok(claims.some(claim => claim.id === ref.id && claim.version === ref.version && claim.state !== 'replaced'), 'the answer rests on what is in force');
+  const said = await library.conclusion({ questionId: answered!.id }), named = (ref: ClaimRef) => claims.find(claim => claimKey(claim) === claimKey(ref))!;
+  assert.deepEqual(ConclusionSchema.parse(said), said); assert.equal(said!.columns.length, 3); assert.equal(await library.conclusion({ questionId: plain!.id }), null);
+  for (const ref of [...said!.because, ...said!.columns.flatMap(column => column.claims.map(item => item.claim))]) assert.ok(named(ref) && named(ref).state !== 'replaced', 'the answer rests on what is in force');
+  // What a service works out is what it would work out.
+  assert.equal(said!.confidence, ['low', 'medium', 'high'].find(level => said!.because.some(ref => (named(ref).confidence ?? 'low') === level)));
+  for (const { claim, contested } of said!.columns.flatMap(column => column.claims)) assert.equal(contested, named(claim).state === 'contested');
 });
 test('it holds every kind of thing a page has to tell apart', async () => {
   const [answered, plain] = topicsIn(questions), placed = await library.map({ questionId: answered!.id }), bare = await library.map({ questionId: plain!.id });

@@ -59,6 +59,7 @@ button, a { font: inherit; color: inherit; text-align: left; text-decoration: no
 .answer:only-child { grid-column: 1 / 3; padding-right: 0; }
 .asked { color: var(--q); line-height: 24px; margin-bottom: 6px; }
 .under { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; margin-top: 14px; font-size: 18px; font-weight: 600; line-height: 26px; }
+.under .tag { display: inline-block; }
 .sure { display: inline-flex; gap: 5px; margin: 0 11px; vertical-align: -2px; }
 .sure i { width: 17px; height: 17px; border: 2px solid var(--k); }
 .sure i[data-full] { background: var(--k); }
@@ -82,14 +83,17 @@ button, a { font: inherit; color: inherit; text-align: left; text-decoration: no
 .columns .drawing { margin-top: 26px; }
 .undrawn { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 24px; margin-top: 20px; font-size: 16px; font-weight: 600; line-height: 22px; }
 .columns .share { display: block; width: 100%; margin-top: 25px; }
-.cells { display: grid; justify-content: space-between; gap: 14px 6px; max-width: calc(44px * 7 + 13px * 6); }
+.cells { display: grid; justify-content: space-between; gap: 14px 6px; }
 .cells i { aspect-ratio: 11 / 12; border: 2px solid var(--q); }
 .cells i[data-full] { background: var(--k); border-color: var(--k); }
 .cells[data-held] i[data-full] { background: var(--r); border-color: var(--r); }
 .share strong { display: block; font: 900 46px/54px var(--song); margin-top: 24px; }
+.share b + strong { margin-top: 0; } .share .cells + b { margin-top: 24px; }
 .share small { font-size: 44px; margin-left: 2px; }
-.share b { display: block; font-size: 18px; font-weight: 600; line-height: 26px; }
-.say { display: block; margin-top: 16px; line-height: 26px; }
+.share b { display: flex; font-size: 18px; font-weight: 600; line-height: 26px; }
+.say { display: flex; margin-top: 16px; line-height: 26px; }
+.shorts > .link { margin-top: 18px; }
+:is(.say, .share b) { flex-wrap: wrap; gap: 4px 10px; } :is(.say, .share b) > span { min-width: 0; } :is(.say, .share b) > .tag { margin-left: 0; }
 [aria-pressed='true']:not(.link) { background: var(--bl); border-radius: 4px; box-shadow: 0 0 0 7px var(--bl); }
 .columns[data-plain] { grid-template-columns: minmax(0, 1fr); }
 .columns[data-plain] .claims { columns: 2 420px; column-gap: 48px; }
@@ -230,6 +234,11 @@ button, a { font: inherit; color: inherit; text-align: left; text-decoration: no
   .gave, .notes { left: calc(24px + min(540px, 100% - 40px - var(--notes) - var(--reach)) + var(--reach)); }
   .reach-note { width: 26px; }
   .columns { gap: 0 40px; } .columns > section + section::before { left: -20px; }
+}
+/* Four beside each other would be too narrow to read, so they stand two and two, until there is only room for one. */
+.stage[data-room='less'] .columns[data-count='4'] {
+  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  > section:nth-child(n + 3) { border-top: 1px solid var(--ln); padding-top: 20px; margin-top: 24px; } > section:nth-child(3)::before { display: none; }
 }
 .stage[data-room='least'] {
   .head, .columns, .thing .columns { grid-template-columns: minmax(0, 1fr) !important; }

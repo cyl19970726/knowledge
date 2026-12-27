@@ -50,7 +50,7 @@ export function Frame({ shell, around = NOTHING, onTold = {}, children }: { shel
   return shell ? <div className="window" data-shell>{children}</div> : <Chrome {...{ around, told }}>{children}</Chrome>;
 }
 
-const PART: Record<Part, string> = { questions: '小题', map: '图', rounds: '查的进度', claims: '收下的判断', sources: '原件单子', answer: '答案' };
+const PART: Record<Part, string> = { questions: '小题', map: '图', rounds: '查的进度', claims: '收下的判断', sources: '原件单子', conclusion: '答案' };
 /** What came the last time and did not come now. */
 const lostSince = (before: TopicData, now: TopicData): Part[] => (Object.keys(now.lacks) as Part[]).filter(part => !before.lacks[part]);
 function Window({ topics, library, book, seen, shell, again: readAgain }: { topics: TopicLine[]; library: Library; book: Book; seen: Seen; shell: Shell | null; again: () => void }) {

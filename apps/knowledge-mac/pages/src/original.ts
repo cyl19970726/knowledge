@@ -13,6 +13,18 @@ export function notesOn(data: Pick<TopicData, 'versions' | 'arrows'>, ref: Ref):
     notes.set(cite.passage, [...notes.get(cite.passage) ?? [], { claim, against: claim.opposes.includes(cite), arrow: arrowFor(data, claim) }]);
   return notes;
 }
+/** What stands beside the paper. A sentence that already stands beside the passage right before is not said again: it belongs to both, and is `here` when either is the one that was asked for. */
+export function besideOf(notes: ReadonlyMap<string, Note[]>, passages: readonly { id: string }[], asked: string | null): ReadonlyMap<string, { notes: Note[]; here: boolean }> {
+  const beside = new Map<string, { notes: Note[]; here: boolean }>(), same = (a: Note, b: Note) => claimKey(a.claim) === claimKey(b.claim) && a.against === b.against;
+  let before: { note: Note; at: string }[] = [];
+  for (const { id } of passages) {
+    before = (notes.get(id) ?? []).map(note => ({ note, at: before.find(other => same(other.note, note))?.at ?? id }));
+    const own = before.filter(({ at }) => at === id).map(({ note }) => note);
+    if (own.length) beside.set(id, { notes: own, here: id === asked });
+    if (id === asked) for (const { at } of before) beside.get(at)!.here = true;
+  }
+  return beside;
+}
 export const sentencesIn = (notes: ReadonlyMap<string, Note[]>): number => new Set([...notes.values()].flat().map(note => claimKey(note.claim))).size;
 /** The newest first; without a day last. */
 export const byDay = (sources: SourceLine[]): SourceLine[] => [...sources].sort((a, b) => (b.publishedAt ?? '').localeCompare(a.publishedAt ?? ''));

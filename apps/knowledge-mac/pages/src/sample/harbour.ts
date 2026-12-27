@@ -1,8 +1,7 @@
 // SYNTHETIC. The harbour, its four landings and every source, sentence, name, day and number here are made up. None of it reports anything that happened,
 // and it must never be loaded as knowledge. This topic has an answer, and its lines are told where in the topic they land.
-import { buildDriverMap, confidenceOf, DEFAULT_RULES, type Actor, type Cite, type Claim, type Endpoint, type FoundFor, type Placement, type Question, type Round, type Source } from '@commerce/knowledge-contracts/v2';
+import { buildDriverMap, confidenceOf, DEFAULT_RULES, type Actor, type Cite, type Claim, type Conclusion, type Endpoint, type FoundFor, type Placement, type Question, type Round, type Source } from '@commerce/knowledge-contracts/v2';
 import { DEMO_SCOPE, SYNTHETIC_NOTICE } from '@commerce/knowledge-contracts/v2/demo';
-import type { Answer } from '../library.ts';
 
 const uuid = (group: number, index: number) => `${String(group).padStart(8, '0')}-0000-4000-8000-${String(index).padStart(12, '0')}`, sha = (group: number, index: number) => `${group}${String(index).padStart(3, '0')}`.padStart(64, '0');
 const writer: Actor = { principalId: 'sample-writer', kind: 'agent', model: 'sample-model-a' }, reviewer: Actor = { principalId: 'sample-reviewer', kind: 'agent', model: 'sample-model-b' }, person: Actor = { principalId: 'sample-person', kind: 'human', model: null };
@@ -79,9 +78,12 @@ const questions = [topic,
   asked(3, '北滩的人，改走公路了吗？', BEITAN, 3, 'beitan/1'), asked(4, '石桥排着的船，年底能放完吗？', SHIQIAO, 2, 'shiqiao/2'), asked(5, '2024 年底停航的那阵子，北滩哪些班次真的取消了？', BEITAN, 1, 'beitan/1'),
   asked(6, '清晨的雾，散得比前几年晚了吗？', FOG, 3, 'lamp/1', { state: 'answered' })];
 
-const answer: Answer = {
-  text: '天气在拦，多半是晚开；今年多停的，多是船坏了没人修', sure: 'low', because: ['dongwan/1', 'beitan/1', 'shiqiao/2', 'shuangting/1', 'broken/1', 'sold/1'].map(claimRef),
-  columns: [{ title: '开晚了', note: '4 处，都是因为天气', claims: ['dongwan/1', 'beitan/1', 'shiqiao/2', 'shuangting/1'].map(claimRef) }, { title: '停下了', note: '今年多停的班次', claims: ['broken/1', 'dock/1'].map(claimRef) }, { title: '照样在开', note: '年底前的船票', claims: ['sold/1'].map(claimRef) }],
+/** A column, with each of its claims in a few words. */
+const column = (title: string, note: string, shorts: Record<string, string>): Conclusion['columns'][number] => ({ title, note, claims: Object.entries(shorts).map(([key, short]) => ({ claim: claimRef(key), short, contested: SCRIPT.some(item => item.key === key && item.opposes) })) });
+const conclusion: Conclusion = {
+  questionId: topic.id, text: '天气在拦，多半是晚开；今年多停的，多是船坏了没人修', confidence: 'low', because: ['dongwan/1', 'beitan/1', 'shiqiao/2', 'shuangting/1', 'broken/1', 'sold/1'].map(claimRef), nearest: [],
+  columns: [column('开晚了', '4 处，都是因为天气', { 'dongwan/1': '东湾一度停卖早票', 'beitan/1': '北滩头班晚 2 小时', 'shiqiao/2': '石桥遇大浪分批放船', 'shuangting/1': '霜汀新船推到明年开春' }), column('停下了', '今年多停的班次', { 'broken/1': '因为船坏了没人修', 'dock/1': '六条船排队等同一位师傅，拖停了一批' }), column('照样在开', '年底前的船票', { 'sold/1': '已经卖出去' })],
+  round: 3, by: writer, reviewedBy: reviewer, at: at(3, '09:55'), needsReview: false, previous: null, newBecause: [],
 };
 
 const current = claims.filter(claim => claim.state !== 'replaced');
@@ -99,4 +101,4 @@ const sources = Object.entries(SOURCES).map(([name, [title, publisher, published
     record: { ref, head: ref, sourceSchemaVersion: 'synthetic/1', sourceKind: 'synthetic', assertionKind: 'source_claim', sourceGroups: [], supersedes: null, receiptId: uuid(14, index + 1), actualCoverage: [], readability: { metadataVisible: true, contentReadable: true, anchorResolved: true, assurance: 'local_transaction', reasons: [] }, limitations: [SYNTHETIC_NOTICE] },
     passages: passages.map((text, i) => ({ id: `p${i + 1}`, text, heardFrom: { name: publisher }, leanedOnBy: current.filter(claim => claim.supports.some(item => item.sourceRef.objectId === ref.objectId && item.passage === `p${i + 1}`)).map(({ id, version }) => ({ id, version })) })) };
 });
-export const harbour = { topic, questions, claims, foundFor: SCRIPT.map((item): FoundFor => ({ claim: claimRef(item.key), questionId: foundFor(item) })), rounds, sources, answer, map };
+export const harbour = { topic, questions, claims, foundFor: SCRIPT.map((item): FoundFor => ({ claim: claimRef(item.key), questionId: foundFor(item) })), rounds, sources, conclusion, map };

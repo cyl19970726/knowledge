@@ -3,10 +3,10 @@ import type { Cite, Claim } from '@commerce/knowledge-contracts/v2';
 import type { ReactNode } from 'react';
 import type { Panel } from './because.ts';
 import type { Place } from './history.ts';
-import { isShaken, nowOf } from './leans.ts';
+import { marksOf, nowOf } from './leans.ts';
 import type { Why } from './library.ts';
 import { claimKey, refKey, type TopicData } from './reads.ts';
-import { lackWord, LEVEL, passageNo, sourceName, tagsOf, wordsIn } from './words.ts';
+import { lackWord, LEVEL, passageNo, sourceName, wordsIn } from './words.ts';
 
 /** The three ways on from anything: a name changes the page, a sentence or a line opens beside it, an origin turns to its passage. */
 export type Ways = { onGo: (at: Place, name: string) => void; onOpen: (panel: Panel) => void; /** What is open beside the page. */ panel: Panel | null; /** Whether every open question is shown, and how to get there. */ unfolded: boolean; onUnfold: () => void };
@@ -21,8 +21,8 @@ export const Icon = ({ of, size = 20 }: { of: keyof typeof ICONS; size?: number 
 
 /** Breaks between words. A piece too long to keep whole may still break. */
 export const Text = ({ children }: { children: string }) => <>{wordsIn(children).map((word, i) => word.length > 9 ? word : <span key={i} className="word">{word}</span>)}</>;
-/** What is worth a mark: the state of a claim, and that something it leans on no longer holds where the library has not said so yet. */
-export const Tags = ({ data, claim }: { data: Pick<TopicData, 'versions'>; claim: Claim }) => <>{[...tagsOf(claim), ...claim.state !== 'needs_review' && isShaken(data.versions, claim) ? ['要重看'] : []].map(tag => <span key={tag} className="tag">{tag}</span>)}</>;
+export const Marks = ({ of }: { of: string[] }) => <>{of.map(tag => <span key={tag} className="tag">{tag}</span>)}</>;
+export const Tags = ({ data, claim }: { data: Pick<TopicData, 'versions'>; claim: Claim }) => <Marks of={marksOf(data.versions, claim)} />;
 /** The three boxes of how sure something is. */
 export const Sure = ({ level }: { level: keyof typeof LEVEL | null }) => <span className="sure" aria-hidden="true">{[1, 2, 3].map(step => <i key={step} data-full={(level !== null && step <= LEVEL[level]) || undefined} />)}</span>;
 

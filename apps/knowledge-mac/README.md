@@ -28,13 +28,28 @@ The application is signed for the Mac it was built on. After a new build the Key
 
 A topic, one thing in it, and a source. Whatever is pressed leads on in one of three ways: a name turns to a page of its own, a line or a sentence opens what it stands on at the right while the page stays, and an origin turns to its passage. Going back brings a page back as it was left.
 
-One thing the pages show is not in contract v2 yet: the answer. `Library.answer` gives the sentence, what it rests on, how sure it is and its columns, or null. A service gives null, and the topic then stands there itself with its lines and every sentence taken in.
+What a question comes down to is the conclusion the library wrote (`/conclusions`): one sentence, how sure it is, the claims it leans on, and up to four columns. A smaller question has one of its own, without columns. Without columns, or without a conclusion, the page shows the lines and every sentence taken in.
+
+Every claim a column names stands in it once (`columnsOf` in `pages/src/front.ts`). A column has one picture at the most:
+
+| The column has, of claims that still hold | It draws |
+| --- | --- |
+| two or more lines that are on the map | those lines |
+| fewer, and a share in percent | the first share, as cells to count |
+| one line and no share | that line |
+| none of these | nothing |
+
+Beside the cells stands the number, large. Where the sentence states it itself, in figures or as 七成, it is shown large within the sentence and not a second time (`aroundShare` in `pages/src/words.ts`).
+
+Whatever is not in the picture is a sentence below it, in the short words of the conclusion or, where it has none, in the claim's own. So is a claim that has been changed or taken back since, with that mark on it: a drawing can only show that somebody disagrees. As many sentences are shown as the first screen has room for, and three in any case; 还有…句 opens all that the column names. Where the page is narrower, four columns stand two and two, and at the narrowest every column is below the last.
+
+Three cells of a conclusion are read and not shown yet, because nobody has agreed to a drawing of them: what it said before (`previous`), what is new under it (`newBecause`), and what came closest where there is no sentence (`nearest`).
 
 Where in the topic a line lands comes from the map, and `pages/src/place.ts` is the only file that reads it there: a node of kind `place`, the `short` name of a cause, and `what` became of the place. A line nobody has placed is drawn by the names its source uses. Two nodes may read the same, 东湾一处, where each is one landing of several: they stay two, the own name (`spot.called`) stands under the shared one or in brackets after it, and where the library has none the page makes none up. `pages/src/thing.ts` keeps the sentences of the two apart: a name that a source gives counts for a place only if no other sentence in force, drawn or not, uses it for something else, and for one landing of several it never does.
 
 A drawing shows each thing once. One that is driven and drives in turn stands on the side where more is drawn; its other lines are on its own page. What does not fit on the first screen is left out, the lightest lines first. One row below the drawing says all that is missing from it: those lines, the ones that hang nowhere, and what the map itself left out (`hidden`, `underReview`). `pages/src/order.ts` puts the two sides in the order with the fewest crossings.
 
-Which claims belong to a topic the library says itself: `foundFor` of `/claims` names the question each wording was found for. With one topic the pages take all of them; with several, `belonging` in `pages/src/reads.ts` takes those found for the topic or for a question under it, whichever wording of a claim it was, and besides them whatever the map (the lines in `unplaced` too) or the answer names. Those that belong to no topic are counted on every topic and open from there: 没归到哪道题, or 不在这几道题里 if some were found for a question that hangs under no topic.
+Which claims belong to a topic the library says itself: `foundFor` of `/claims` names the question each wording was found for. With one topic the pages take all of them; with several, `belonging` in `pages/src/reads.ts` takes those found for the topic or for a question under it, whichever wording of a claim it was, and besides them whatever the map (the lines in `unplaced` too) or the conclusion names. Those that belong to no topic are counted on every topic and open from there: 没归到哪道题, or 不在这几道题里 if some were found for a question that hangs under no topic.
 
 What opens on the right is as wide as the reader makes it. The border is the one of the other workbenches, `apps/knowledge-web/src/resizable-workbench.tsx`; when the web pages go away, that file moves here. A double click on it brings back the drawn width, but what is kept is the share of the window that is at that moment, so in a window of another size it is another width.
 
@@ -45,14 +60,15 @@ Every part of a page is asked for apart, and three things are never mixed up:
 | What happened | What the page says |
 | --- | --- |
 | It came, and there is none | 还没有… |
-| The service has no such port: 501, or 404 without a code | 这个库还给不出…, and 再读一次 |
+| The service has no such port: 501, or 404 without a code | 这个库还给不出…, and 再读一次, but not for the answer |
 | It did not come | …没读到, and 再读一次 |
 
-- With several topics, the page says 归这道题的判断没读全 if the map, the questions or the answer did not come, or if the service does not say for which question a claim was found: one from before there was `foundFor` does not. Then nothing is said of claims without a topic either.
+- A conclusion without a sentence is no answer yet: 还没有答案, as where nobody has written one.
+- With several topics, the page says 归这道题的判断没读全 if the map, the questions or the conclusion did not come, or if the service does not say for which question a claim was found: one from before there was `foundFor` does not. Then nothing is said of claims without a topic either.
 - A sentence that has been put otherwise gives the last wording. If that did not come, it says 现在那句没读到.
 - A page that cannot be read again stays as it was, with one line above it. While it is being read, asking again does nothing.
 - Only sources that are read to the end count as read. The others come from `unfinished` of the rounds.
-- `pages/src/leans.ts` marks what a sentence leans on and that was changed or taken back, by the rules of the contract (`claimsToReview`), before the library has marked it itself.
+- `pages/src/leans.ts` marks what a sentence leans on and that was changed or taken back, by the rules of the contract (`claimsToReview`), before the library has marked it itself. The same words with more behind them are the same claim. The answer is marked 要重看 when either of the two says so: the conclusion (`needsReview`) or the claims under it.
 
 ## Connecting to a service
 
@@ -67,6 +83,8 @@ To try it against the sample:
 ```sh
 cd apps/knowledge-mac && node --import tsx pages/test/samples/serve.ts /tmp/connection.json
 ```
+
+With one more word, such as `four` or `review`, the harbour gets one of the conclusions in `pages/test/samples/answers.ts` instead of its own.
 
 ## Looking at the app without touching it
 

@@ -7,19 +7,21 @@ import { DOES, DOES_TO, wholeName } from './words.ts';
 /** `BOARD` is how high the drawing board is. However low the window, a drawing may be as high as `FLOOR`, which is four places. `UNDER` is what is said below it. */
 const BOARD = 440, FLOOR = 340, UNDER = 70;
 const topOf = (item: HTMLElement | null): number => { let top = 0; for (let at = item; at; at = at.offsetParent as HTMLElement | null) top += at.offsetTop; return top; };
-/** How much room there is to draw: how wide, and how high until the first screenful ends. Before that is known, as much as on the drawing board. */
-function useRoom(first: number): [RefObject<HTMLDivElement | null>, number, number] {
+/** How much room there is: how wide, and how high until the first screenful ends, less what stands `under` it, but `least` in any case. Before that is known, as much as on the drawing board. */
+export function useRoom(first: number, least = FLOOR, under = UNDER): [RefObject<HTMLDivElement | null>, number, number] {
   const box = useRef<HTMLDivElement>(null), [{ width, high }, setRoom] = useState({ width: first, high: BOARD });
   useLayoutEffect(() => {
     const item = box.current!, stage = item.closest<HTMLElement>('.stage');
-    const measure = () => { const width = item.clientWidth, high = Math.max(FLOOR, (stage?.clientHeight ?? 0) + topOf(stage) - topOf(item) - UNDER); if (width) setRoom(now => now.width === width && now.high === high ? now : { width, high }); };
+    const measure = () => { const width = item.clientWidth, high = Math.max(least, (stage?.clientHeight ?? 0) + topOf(stage) - topOf(item) - under); if (width) setRoom(now => now.width === width && now.high === high ? now : { width, high }); };
     measure();
     if (typeof ResizeObserver === 'undefined') return;
     const watching = new ResizeObserver(measure);
     watching.observe(item);
     if (stage) watching.observe(stage);
+    // What stands above it moves it down when it grows.
+    for (let above = item.previousElementSibling; above; above = above.previousElementSibling) watching.observe(above);
     return () => watching.disconnect();
-  }, []);
+  }, [least, under]);
   return [box, width, high];
 }
 type Picking = { onThing: (id: string, name: string) => void; onLine: (key: string) => void; picked: string | null };
@@ -81,5 +83,5 @@ export function Around({ it, into, out, onThing, onLine, picked }: { it: Pick<En
 /** A share as cells to count. */
 export function Cells({ percent, held, label }: { percent: number; held: boolean; label: string }) {
   const { cells, full, across } = cellsOf(percent);
-  return <div className="cells" role="img" aria-label={label} data-held={held || undefined} style={{ gridTemplateColumns: `repeat(${across}, minmax(0, 44px))` }}>{Array.from({ length: cells }, (_, i) => <i key={i} data-full={i < full || undefined} />)}</div>;
+  return <div className="cells" role="img" aria-label={label} data-held={held || undefined} style={{ gridTemplateColumns: `repeat(${across}, minmax(0, 44px))`, maxWidth: 57 * across - 13 }}>{Array.from({ length: cells }, (_, i) => <i key={i} data-full={i < full || undefined} />)}</div>;
 }
