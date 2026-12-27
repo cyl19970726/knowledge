@@ -44,11 +44,12 @@ export function nextInTurn(open:readonly Pick<Question,'lane'|'impact'>[],had:re
 }
 /** After this many a name has turns of its own. */
 export const OWN_TURNS=12;
-/** How many went out to one identity out of a lane, to this very name or to others of it, and the number of the latest change that did. */
+/** How many went out to one identity out of a lane, to this very name or to others of it, and the number of the latest change that did. Of each other name only the first `OWN_TURNS` are in it, whatever the lane. */
 export interface Takes {lane:Lane;own:boolean;times:number;last:number}
 /**
  * What somebody had so far, for `nextInTurn`. The names of one identity share their turns until this one has had enough to have its own: names that always come in the same
  * order would else each get the same kinds for ever, and never the one that only they can do. A new name starts with the others, or names that keep changing would all begin at the beginning.
+ * A name that has turns of its own adds nothing more to the shared ones: coming between the new names each time, it would else give all of them the same kinds for ever.
  */
 export function turnsSoFar(takes:readonly Takes[]):{lane:Lane;times:number}[]{
   const own=takes.filter(item=>item.own),counted=own.reduce((sum,{times})=>sum+times,0)<OWN_TURNS?takes:own;

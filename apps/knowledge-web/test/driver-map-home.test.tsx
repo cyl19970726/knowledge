@@ -24,7 +24,7 @@ import { named, nearestPlace, placesOf } from '../src/driver-map/TimeRail.tsx';
 import type { HomeData, MapData, Reads } from '../src/driver-map/types.ts';
 import { verdict, verdictThen } from '../src/driver-map/DetailPanel.tsx';
 import { step, type Spot } from '../src/driver-map/walk.ts';
-import { backingOf, claimOf, loopsWith, momentWord, oddsWord, questionOf, relationOf, sentenceOf, topicOf, underReview, wayTo } from '../src/driver-map/words.ts';
+import { askedWhere, backingOf, claimOf, loopsWith, momentWord, oddsWord, questionOf, relationOf, sentenceOf, topicOf, underReview, wayTo } from '../src/driver-map/words.ts';
 import { syntheticHomes } from './driver-map-samples/index.ts';
 import { ready } from './driver-map-samples/ready.ts';
 
@@ -375,9 +375,16 @@ test('a question row says the answer, how sure, how many sources, what is missin
     const markup = draw({ list: 'questions' }, wide), row = (text: string) => markup.slice(markup.lastIndexOf('<li>', markup.indexOf(`<strong>${text}`)), markup.indexOf('</li>', markup.indexOf(`<strong>${text}`)));
     for (const text of ['改错的', '人问的', '自己想的']) assert.match(markup, new RegExp(`<section[^>]*aria-label="${text}"`));
     assert.match(row('防水要排到什么时候？'), /<button[\s\S]*新报名的，防水要排到明年春天。[\s\S]*两种说法[\s\S]*把握中[\s\S]*2 个来源支持，1 个反对[\s\S]*第三家说的，新工队哪天开工[\s\S]*在查/);
-    assert.match(row('楼顶的水谁来接？'), /新加[\s\S]*还没有答案[\s\S]*没有一份说谁来接[\s\S]*排着，第 1 个/);
+    assert.match(row('楼顶的水谁来接？'), /新加[\s\S]*还没有答案[\s\S]*没有一份说谁来接[\s\S]*<span>排着<\/span>/, 'which place it has only the service knows');
     assert.doesNotMatch(row('楼顶的水谁来接？'), /<button|把握/, 'without a page there is nothing to open');
   }
+});
+
+test('a question that the library came up with while it read a source does not say that a page names it', () => {
+  const made = { claim: { id: 'c', version: 'c1' }, sourceRef: home.claims.flatMap(claim => claim.supports)[0].sourceRef };
+  assert.equal(askedWhere({ from: 'unknown', cameFrom: null }), '页上写着还不知道');
+  assert.equal(askedWhere({ from: 'unknown', cameFrom: made }), '原件里没说清的');
+  for (const [from, words] of [['person', '你出的'], ['chat', '聊出来的'], ['forecast_due', '预测到期']] as const) assert.equal(askedWhere({ from, cameFrom: made }), words, 'where else it came from says more');
 });
 
 test('pages are found by the round that changed them or by the first letter, sources by day or by publisher', () => {

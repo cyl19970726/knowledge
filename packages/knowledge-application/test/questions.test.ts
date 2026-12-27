@@ -243,7 +243,7 @@ type Item={name:string;question:Question;counts:Counts;line:Waiting};
 function days(rounds:number,first:[string,Question['from'],1|2|3][],outcome:(name:string)=>'new'|'none'|'dead',born:(round:number)=>[string,Question['from'],1|2|3][]=()=>[],who=(_round:number)=>'甲',cannot=(_who:string,_name:string)=>false,askedAgain=(_round:number,_out:string[]):string[]=>[]){
   let clock=0;const made=([name,from,impact]:[string,Question['from'],1|2|3]):Item=>({name,question:{...make(from),impact},counts:{dryRounds:0,impactWas:null,passedBy:{}},line:{id:name,asked:clock++,taken:null,again:null}}),items=first.map(made),had:{who:string;lane:Question['lane'];at:number}[]=[],out:string[]=[],jumped=new Map<string,boolean>();
   for(let round=0;round<rounds;round++){items.push(...born(round).map(made));for(const name of askedAgain(round,out))items.find(item=>item.name===name)!.line.again=clock++;
-    const taker=who(round),identity=taker.split('/')[0]!,theirs=had.filter(item=>item.who.split('/')[0]===identity);
+    const taker=who(round),identity=taker.split('/')[0]!,theirs=had.filter((item,at)=>item.who.split('/')[0]===identity&&(item.who===taker||had.slice(0,at).filter(({who})=>who===item.who).length<OWN_TURNS));
     const open=items.filter(item=>item.question.state==='waiting'&&!cannot(taker,item.name)),next=nextInTurn(open.map(item=>item.question),turnsSoFar(theirs.map(item=>({lane:item.lane,own:item.who===taker,times:1,last:item.at}))));if(!next){out.push('');continue;}
     const kind=`${next.lane} ${next.impact}`,alike=open.filter(({question})=>question.lane===next.lane&&question.impact===next.impact),first=waitedLongest(alike.map(({line})=>line),[kind,`${kind} ${taker}`].some(key=>jumped.get(key)))!,item=alike.find(({line})=>line===first)!;
     out.push(item.name);for(const key of [kind,`${kind} ${taker}`])jumped.set(key,jumps(first));item.line.taken=clock++;had.push({who:taker,lane:next.lane,at:item.line.taken});
@@ -267,6 +267,8 @@ test('nobody waits for ever: not behind one that kills every worker, not behind 
   const strict=days(120,mixed,always,()=>[],names('one','two'),only);assert.ok(strict.count('难')>=12,`${strict.count('难')} times`);
   // A new name each time shares the turns of the others, or each would begin with what people asked.
   const fresh=days(60,mixed,always,()=>[],round=>`甲/${round}`);assert.deepEqual(each(fresh,'难','易','自'),[15,15,30]);
+  // A name that stays, and between any two times that it comes a new one. Once the one that stays has turns of its own, it leaves theirs to the new ones.
+  const beside=days(120,[['难','person',3],['中','person',2],['小','person',1]],always,()=>[],round=>round%2?`甲/${round}`:'甲/old',(who,name)=>name==='难'&&who==='甲/old');assert.ok(beside.count('难')>=20,`${beside.count('难')} times`);
 });
 test('names share their turns until one had twelve, and one that jumps the line does not do so twice running',()=>{
   const take=(lane:Question['lane'],own:boolean,times:number,last:number)=>({lane,own,times,last});assert.equal(OWN_TURNS,12);

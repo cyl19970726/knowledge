@@ -13,6 +13,8 @@ export const LAYER = ['你给的选题', '直接影响它的', '影响它们的'
 export const STEP: Record<NonNullable<Round['step']>, string> = { split: '拆题', find: '找资料', ingest: '收资料', judge: '判断', write: '写页', next: '出下一题' };
 export const QUESTION_STATE = { waiting: '排着', taken: '在查', digesting: '在消化', answered: '有答案了', parked: '先放着' } as const;
 export const QUESTION_FROM = { person: '你出的', chat: '聊出来的', unknown: '页上写着还不知道', disputed: '两边说法打架', expired: '太久没复查', forecast_due: '预测到期', empty_cell: '该有人推着它，没人查过' } as const;
+/** Where a question came from. One that the library came up with while it read a source is on no page yet. */
+export const askedWhere = ({ from, cameFrom }: Pick<Question, 'from' | 'cameFrom'>): string => from === 'unknown' && cameFrom ? '原件里没说清的' : QUESTION_FROM[from];
 
 export const LANE: Record<Question['lane'], string> = { fix: '改错的', person: '人问的', self: '自己想的' };
 

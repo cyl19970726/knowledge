@@ -5,7 +5,7 @@ import { Lack } from './Reader.tsx';
 import { passagesKey, passagesOf, refKey, usePassages } from './sources.ts';
 import { AskGlyph, LineGlyph } from './stroke.tsx';
 import type { HomeData, ReadSource, Ref } from './types.ts';
-import { backingOf, claimOf, CONFIDENCE, dayWord, IMPACT, oddsWord, passageNo, periodWord, QUESTION_FROM, QUESTION_STATE, SOURCE_KIND, STATE } from './words.ts';
+import { askedWhere, backingOf, claimOf, CONFIDENCE, dayWord, IMPACT, oddsWord, passageNo, periodWord, QUESTION_STATE, SOURCE_KIND, STATE } from './words.ts';
 
 /** Opens a whole source, at one passage. */
 export type OpenSource = (source: Ref, passage: string) => void;
@@ -124,7 +124,7 @@ export function QuestionDetail({ question, children }: { question: Question; chi
     <h2>{question.text}</h2>
     <dl className="dm-question">
       <div><dt>为什么问</dt><dd>{question.why}</dd></div>
-      <div><dt>从哪来</dt><dd>{QUESTION_FROM[question.from]}</dd></div>
+      <div><dt>从哪来</dt><dd>{askedWhere(question)}</dd></div>
       <div><dt>走到哪</dt><dd>{QUESTION_STATE[question.state]}，{IMPACT[question.impact]}</dd></div>
     </dl>
     {children}
