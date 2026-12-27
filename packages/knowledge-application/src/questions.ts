@@ -98,7 +98,9 @@ const excerpt=(text:string,max:number)=>text.slice(0,max).replace(/[\ud800-\udbf
 /** One ledger per space: what the library still has to look up, whoever asked. */
 export function createQuestionApplication(options:{port:QuestionPort;rules?:Rules;
   /** The page as it stands now, under the rights of a page read; null when this reader gets none. */
-  readPage:(context:ReadContext,pageRef:KnowledgeRef)=>Promise<{ref:KnowledgeRef;title:string;body:string}|null>}){
+  readPage:(context:ReadContext,pageRef:KnowledgeRef)=>Promise<{ref:KnowledgeRef;title:string;body:string}|null>;
+  /** Told when that read broke: the question still goes out, so nobody else would hear of it. */
+  onUnread?:(questionId:string,error:unknown)=>void}){
   const {port}=options,{selfQuestionsPerRound:perRound,modelCallsPerRound,secondsPerCall}=(options.rules??DEFAULT_RULES).limits;
   /** No round can take longer than all its calls at full length. Whoever digests longer than that has died. */
   const digestSeconds=modelCallsPerRound*secondsPerCall;
@@ -108,11 +110,13 @@ export function createQuestionApplication(options:{port:QuestionPort;rules?:Rule
         throw new KnowledgeError('REF_SCOPE_MISMATCH','A question can only point at pages of its own space',403);
     return port.put(context,seed,key);
   }
-  async function take(context:CapabilityContext,request:Request<'takeQuestion'>,key:string|null,round?:number):Promise<Result<'takeQuestion'>>{
+  async function take(context:CapabilityContext,request:Request<'takeQuestion'>,key:string|null,round?:number,warn:(text:string)=>void=()=>{}):Promise<Result<'takeQuestion'>>{
     const taken=await port.take(context,request,key,round===undefined?undefined:{round,perRound});
     if(!taken)return {assignment:null};
     const {question,lease}=taken;
-    const page=question.pageRef&&await options.readPage(context,question.pageRef);
+    // From here on the question is out under this lease, so nothing that goes wrong may keep it from whoever took it.
+    const page=question.pageRef&&await options.readPage(context,question.pageRef).catch((error:unknown)=>{options.onUnread?.(question.id,error);return null;});
+    if(question.pageRef&&!page)warn('这道题挂在一张页上，这次没读到那张页，所以“已经知道的”是空的。');
     const known:Assignment['known']=page?[{text:excerpt(`${page.title}\n\n${page.body}`,KNOWN_CHARS),claim:null,pageRef:page.ref}]:[];
     return {assignment:{question,lease,known,missing:[excerpt(question.text,MISSING_CHARS)],lookFor:[]}};
   }
@@ -121,7 +125,7 @@ export function createQuestionApplication(options:{port:QuestionPort;rules?:Rule
       if(LANE_OF_ORIGIN[draft.from]==='person'&&context.principal.actor?.kind!=='human'&&!context.authorization.actions.includes('questions:ask-for-person'))
         throw new KnowledgeError('QUESTION_ORIGIN_FORBIDDEN','Only a person, or whoever may ask for one, can use the person lane',403);
       return put(context,draft,key);},
-    async takeQuestion(context:CapabilityContext,request:Request<'takeQuestion'>,key:string){authorizeCapability(context,'questions:take');return take(context,request,key);},
+    async takeQuestion(context:CapabilityContext,request:Request<'takeQuestion'>,key:string,warn?:(text:string)=>void){authorizeCapability(context,'questions:take');return take(context,request,key,undefined,warn);},
     async questions(context:CapabilityContext,request:Request<'questions'>){authorizeCapability(context,'questions:read');
       if(request.purpose!==context.purpose)throw new KnowledgeError('PURPOSE_MISMATCH','Requested purpose differs from authenticated context',403);
       return port.list(context,request);},

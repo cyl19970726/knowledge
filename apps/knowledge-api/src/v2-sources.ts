@@ -1,0 +1,12 @@
+import type {Pool} from 'pg';
+import {createPutBack,createReadSource,type OnStored,type SourceOwnerPort,type SourcePassagePort} from '@commerce/knowledge-application';
+import {createPgLibrarySources,createPgSourceFeatures} from '@commerce/knowledge-service-adapter';
+import type {KnowledgeWriterGrant} from '@commerce/knowledge-core/writer-authority';
+import {mountV2,type V2Host} from './v2-route.ts';
+
+/** Reading a source is always there; handing one in only where writing is allowed, and after the question ledger, whose rows it looks at. */
+export function mountV2Sources(host:V2Host,options:{pool:Pool;writerGrant?:KnowledgeWriterGrant;sources:SourceOwnerPort;passages:SourcePassagePort;readerIds:readonly string[];onStored?:OnStored}):void{
+  const {pool,writerGrant,sources,passages,readerIds,onStored}=options;
+  mountV2(host,'readSource',createReadSource(createPgSourceFeatures(pool,{sources,passages})));
+  if(writerGrant)mountV2(host,'putBack',createPutBack({port:createPgLibrarySources(pool,{writerGrant,readerIds,now:host.now}),onStored}));
+}

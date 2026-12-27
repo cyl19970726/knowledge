@@ -121,7 +121,7 @@ test('an assignment fits the contract, with the page a question hangs on and tex
   const context:CapabilityContext={scope,principal:{id:'synthetic',clientInstallationId:'synthetic',projectId:scope.projectId,spaceIds:[scope.spaceId],purposes:['exploration_reading']},
     purpose:'exploration_reading',authorization:{actions:[],adapterIds:[],rightsPolicyIds:[]}};
   const taken:Question={...make('unknown'),text:'长'.repeat(2000),pageRef,state:'taken',lease},unused=async()=>{throw new Error('Not part of this test');};
-  let readable=true;const leaseId=randomUUID();
+  let readable=true;const leaseId=randomUUID(),broken=async()=>{throw new Error('synthetic break');};
   const {internal}=createQuestionApplication({port:{put:unused,settle:unused,list:unused,take:async()=>({question:taken,lease:{id:leaseId,...lease}})},
     readPage:async(_context,ref)=>{assert.deepEqual(ref,pageRef);return readable?{ref:now,title:'合成页',body:'\u{1f33f}'.repeat(3000)}:null;}});
   const take=async()=>TakeQuestionResultSchema.parse(await internal.take(context,{taker:'synthetic',can:['find_sources'],leaseSeconds:60})).assignment!;
@@ -130,5 +130,12 @@ test('an assignment fits the contract, with the page a question hangs on and tex
   assert.deepEqual([known.length,known[0].pageRef,known[0].claim,missing],[1,now,null,['长'.repeat(1000)]]);
   assert.ok(known[0].text.startsWith('合成页\n\n')&&!/[\ud800-\udbff]$/.test(known[0].text));
   readable=false;assert.deepEqual((await take()).known,[]);
+  // The question is out under a lease by then, so whoever took it gets it whatever becomes of the page.
+  const able={...context,authorization:{...context.authorization,actions:['questions:take']}},want={taker:'synthetic',can:['find_sources' as const],leaseSeconds:60};
+  for(const [readPage,pageRefOf,warned] of [[broken,pageRef,1],[async()=>null,pageRef,1],[broken,null,0]] as const){
+    const app=createQuestionApplication({port:{put:unused,settle:unused,list:unused,take:async()=>({question:{...taken,pageRef:pageRefOf},lease:{id:leaseId,...lease}})},readPage,onUnread:id=>void unread.push(id)}),warnings:string[]=[],unread:string[]=[];
+    const {assignment}=TakeQuestionResultSchema.parse(await app.takeQuestion(able,want,'key',text=>void warnings.push(text)));
+    assert.deepEqual([assignment!.lease.id,assignment!.known,warnings.length,unread],[leaseId,[],warned,readPage===broken&&pageRefOf?[taken.id]:[]]);
+  }
   await assert.rejects(internal.put(context,{text:'合成',parent:null,about:[{name:'别处',pageRef:{...pageRef,spaceId:'synthetic-other'}}],from:'unknown',why:'synthetic'}),(error:{code?:string})=>error.code==='REF_SCOPE_MISMATCH');
 });

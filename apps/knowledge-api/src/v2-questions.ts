@@ -16,6 +16,7 @@ export const currentPageReader=(store:Pick<KnowledgeStore,'head'>,reader:Reader)
 /** The question ledger. Mounted only where writing is allowed, behind the same authentication as v1. */
 export async function mountV2Questions(host:V2Host,options:{pool:Pool;writerGrant:KnowledgeWriterGrant;store:Pick<KnowledgeStore,'head'>;reader:Reader}):Promise<void>{
   await migrateQuestions(options.pool);
-  const questions=createQuestionApplication({port:createPgQuestions(options.pool,{writerGrant:options.writerGrant,now:host.now}),readPage:currentPageReader(options.store,options.reader)});
+  const questions=createQuestionApplication({port:createPgQuestions(options.pool,{writerGrant:options.writerGrant,now:host.now}),readPage:currentPageReader(options.store,options.reader),
+    onUnread:(id,error)=>process.stderr.write(`Question ${id} went out without what it hangs on: ${error instanceof Error?error.message:'unknown error'}\n`)});
   mountV2(host,'putQuestion',questions.putQuestion);mountV2(host,'takeQuestion',questions.takeQuestion);mountV2(host,'questions',questions.questions);
 }

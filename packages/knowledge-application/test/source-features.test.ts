@@ -63,6 +63,17 @@ test('a model fills the gaps, and never what a program knew or a person settled'
   assert.deepEqual([program.kept,program.features.kind,program.features.side],[['kind'],'commentary','合成的立场'],'a program that does not know empties nothing');
 });
 
+test('a program that knows goes before a model, and one that does not know empties nothing',()=>{
+  const guessed=applyFeatures(firstFeatures({publisher:'合成船务',publishedAt:null},CHINESE,'program'),{kind:'report'},{model:'model-a'}).features;
+  const known=applyFeatures(guessed,{kind:'data',publisher:'合成船务局',side:null},'program');
+  assert.deepEqual(known.kept,[]);assert.deepEqual([known.features.kind,known.features.publisher],['data','合成船务局']);
+  for(const name of ['kind','publisher','side'] as const)assert.equal(known.features.by[name],'program');
+  const blank=applyFeatures(known.features,{kind:'unknown',publisher:null,mentions:[]},'program');
+  assert.deepEqual(blank.kept,['kind','publisher']);assert.deepEqual(blank.features,known.features);
+  const settled=applyFeatures(known.features,{kind:'original_document',side:null},null).features;
+  assert.deepEqual(applyFeatures(settled,{kind:'data',side:'合成的立场'},'program'),{features:settled,kept:['kind','side']});
+});
+
 test('a proposal cannot carry a fingerprint, its own authorship, or one passage twice',()=>{
   const ok=(value:unknown)=>FeatureProposalSchema.safeParse(value).success,base={model:'model-a',features:{},heardFrom:[]};
   assert.equal(ok(base),true);assert.equal(ok({...base,heardFrom:[{passage:'p1',heardFrom:null},{passage:'p2',heardFrom:{name:'合成船务'}}]}),true);
