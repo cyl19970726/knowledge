@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {ClaimSchema,saysTheSame,saysTheSameAgainstMore,type Claim,type ClaimRef} from '@commerce/knowledge-contracts/v2';
 import {claimFingerprint,type WrittenClaim} from '../src/claims.ts';
-import {asChecked,checkedAs,countedApart,createDesk,draftClaim,heldAgainst,judgeVerdict,notHeldAgainst,opposed,passageNamed,quoteIsThere,siftAnswer,withOpposition,withoutOpposition,type Checked,type DeskSource,type ProposedClaim,type Verdict} from '../src/claim-writing.ts';
+import {asChecked,checkedAs,countedApart,createDesk,draftClaim,heldAgainst,judgeVerdict,notHeldAgainst,opposed,passageNamed,quoteIsThere,sentenceOf,siftAnswer,withOpposition,withoutOpposition,type Checked,type DeskSource,type ProposedClaim,type Verdict} from '../src/claim-writing.ts';
 
 /** Every text and name here is made up. */
 const id=(index:number)=>`00000000-0000-4000-8000-${String(index).padStart(12,'0')}`;
@@ -22,6 +22,11 @@ test('a quote counts when it stands in the passage letter by letter, spaces and 
   assert.equal(quoteIsThere('三号吊机……停了两天',TEXT.p6),false,'pieces joined by dots');
   for(const nothing of ['','  ','。','因'])assert.equal(quoteIsThere(nothing,TEXT.p6),false,JSON.stringify(nothing));
   assert.equal(quoteIsThere('三号吊机',undefined),false);
+});
+test('a sentence is the same without its spaces and punctuation, but a number keeps what makes it that number',()=>{
+  const all=['新吊机要等两年','新吊机要等两年。',' 新吊机，要等“两年”！','判断：新吊机要等两年','（新吊机要等两年）……'];assert.deepEqual(new Set(all.map(sentenceOf)),new Set(['新吊机要等两年']));
+  for(const [one,two] of [['涨了 1.5 倍','涨了 15 倍'],['涨了 -5%','涨了 5%'],['亏了 -$5','亏了 $5'],['亏了 － ￥5 万','亏了 ￥5 万'],['差 –€5','差 €5'],['占 5%','占 5'],['2024-2025 年','20242025 年'],['新吊机要等两年','新吊机还要等两年']] as const)assert.notEqual(sentenceOf(one),sentenceOf(two));
+  assert.equal(sentenceOf('等到 2026.'),sentenceOf('等到（2026）'),'at its edge it is punctuation again');
 });
 test('what a reviewer says counts only with words that are there; what does not count is no pass',()=>{
   // The claims of these tests as they would be stored, by what stands behind them.
