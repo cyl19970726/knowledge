@@ -7,6 +7,7 @@ import {SourceUpsertSchema,type Cost,type KnowledgeRef} from '@commerce/knowledg
 import {DEFAULT_RULES,EnvelopeV2Schema,UnfinishedSchema,V2_PORTS,type Claim,type DriverMap,type Question,type Round,type Rules,type Unfinished} from '@commerce/knowledge-contracts/v2';
 import {ProviderOutputError,claimFingerprint,type Answer,type CapabilityContext,type ClaimModels,type LibraryModels,type NamedSubmission,type PlaceLine,type PlacedRow,type ProposedClaim,type Tried,type WrittenClaim} from '@commerce/knowledge-application';
 import {createPgClaimLookup,createPgLibrarySources,createPgMap,createPgQuestions,createPgRounds,createPgSourceRegistry} from '@commerce/knowledge-service-adapter';
+import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {cutPassages} from '@commerce/knowledge-core/passages';
 import {assertKnowledgeWriterAuthority,type KnowledgeWriterGrant} from '@commerce/knowledge-core/writer-authority';
 import {readTestDatabase} from '../../../scripts/runtime/test-database.mjs';
@@ -30,13 +31,14 @@ const DONE={last:true,submissions:[],notes:[],unfinished:false};
  * `torn` one claim could not be used.
  */
 const SMALL='claude-haiku-5-5',LARGE='claude-sonnet-5-6';
+const away=async():Promise<never>=>{throw new KnowledgeError('MODEL_UNAVAILABLE','synthetic',503);};
 function scripted(before:(step:keyof ClaimModels,text:string,signal:AbortSignal)=>Promise<void>|void=()=>undefined,torn:(text:string)=>boolean=()=>false){
   const seen:{step:string;model:string;round:string;lane:string;operation:string}[]=[],spots:Record<string,Partial<PlaceLine>>={},turnedDown=new Set<string>(),known:string[][]=[],tried:Record<string,Tried|null>[]=[];
   const passes:ClaimModels['review'] extends (input:infer I)=>Promise<Answer<infer O>>?(input:I)=>O:never=({claims})=>claims.map(({id,draft,statedIn:[at]})=>({claimId:id as `n${number}`,verdict:'pass',...draft.drives?{arrow:'stated',arrowQuote:{at:at as `S${number} p${number}`,quote:draft.drives.from.name}}:{arrow:'not_an_arrow',arrowQuote:null},
     mustFix:[],minor:[],missedOpposes:[],numbers:[],lookedAt:[]}));
   const models=(names:{writer:string;reviewer:string}):LibraryModels=>({...names,forRound(round,begin):ClaimModels{
     const step=<I,O>(name:keyof ClaimModels,textOf:(input:I)=>string,answer:(input:I)=>O)=>async(input:I):Promise<Answer<O>>=>{
-      const model={read:SMALL,compare:SMALL,propose:names.writer,mend:names.writer,review:names.reviewer,recheck:LARGE,place:SMALL,checkPlaces:LARGE}[name],{call,end}=await begin({step:name,model});seen.push({step:name,model,round,lane:call.lane,operation:call.operationId});
+      const model={read:SMALL,compare:SMALL,propose:names.writer,mend:names.writer,review:names.reviewer,recheck:LARGE,place:SMALL,checkPlaces:LARGE,conclude:LARGE,checkConclusion:SMALL}[name],{call,end}=await begin({step:name,model});seen.push({step:name,model,round,lane:call.lane,operation:call.operationId});
       try{const text=textOf(input);await before(name,text,call.signal);const value=answer(input);await end({cost:COST,modelReturned:model});
         return {value,model,misfits:name==='propose'&&torn(text)?[{item:'claim',id:'n9',cell:'kind',value:'"synthetic"'}]:[]};}catch(error){await end({failed:error});throw error;}};
     return {
@@ -53,6 +55,7 @@ function scripted(before:(step:keyof ClaimModels,text:string,signal:AbortSignal)
       review:step('review',()=>'',passes),recheck:step('recheck',()=>'',passes),
       place:step('place',({arrows})=>arrows.map(({claim})=>claim.text).join('\n'),({arrows,known:there})=>{known.push([...there]);tried.push(Object.fromEntries(arrows.map(({claim,tried})=>[claim.drives!.from.name,tried])));return arrows.flatMap(({n,claim})=>{const said=spots[claim.drives!.from.name];return said?[{n,lands:true,where:'东湾',spot:false,called:null,what:'合成的事',cause:'合成的缘故',sure:true,...said}]:[];});}),
       checkPlaces:step('checkPlaces',()=>'',({arrows})=>arrows.map(({n,claim})=>{const no=turnedDown.has(claim.drives!.from.name);return {n,ok:!no,called:true,wrong:no?'合成的不对':null};})),
+      conclude:away,checkConclusion:away,
     };}});
   return {models,seen,spots,turnedDown,known,tried};
 }

@@ -1,8 +1,7 @@
 import {z} from 'zod';
 import {ONE_SPOT,PLACEMENT_MAX,PLACE_WHOLE,nameKey,placeKey,placementFinder,placementHolds,sameWordsFinder,type Actor,type Claim,type ClaimRef,type Placement,type Question,type Source} from '@commerce/knowledge-contracts/v2';
-import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {sift,type Misfit} from './claim-writing.ts';
-import {groundsOf} from './claims.ts';
+import {ADDRESS,shareableSources,tidy,wrongOf} from './model-cells.ts';
 import {notFound} from './quantities.ts';
 import type {Answer,ClaimModels,DigestNote} from './source-digest.ts';
 import type {SourceFeaturePort} from './source-features.ts';
@@ -72,12 +71,7 @@ export function placesToFill({topic,claims,elsewhere,placements,faulted,readersO
 
 /** One call asks about this many arrows at most, and names this many places. Whatever is left over is asked about the next time. */
 export const ARROWS_AT_ONCE=20,PLACES_NAMED=40;
-const ADDRESS=/:\/\/|\bwww\.|\b[a-z0-9-]+\.(?:com|net|org|io|gov|edu|cn|ai|dev|app|co)\b/iu;
-/** One line, and nothing in it that a ledger cannot hold. */
 const among=(some:readonly string[],all:readonly string[])=>some.every(id=>all.includes(id));
-/** As long as the ledger takes. A sign that would be cut in half goes as a whole. */
-const WRONG_MAX=500;
-const tidy=(text:string|null)=>text?.replace(/[\s\p{Cc}\p{Cs}]+/gu,' ').trim()||null;
 /** What a program can say against a line before anybody looks at it, or the line as it would be stored. The place stays as it was written: which two of them are one, only the very same words can say. */
 export function fitPlace(line:PlaceLine,claim:Claim):{line:PlaceLine}|{why:string}{
   const where=tidy(line.where),what=tidy(line.what),cause=tidy(line.cause),own=line.lands?tidy(line.called):null;
@@ -105,12 +99,7 @@ export function fitPlace(line:PlaceLine,claim:Claim):{line:PlaceLine}|{why:strin
  */
 export function createPlacer({features,mayShare}:{features:Pick<SourceFeaturePort,'readSource'>;mayShare:(source:Source)=>boolean}){
   return async function placeArrows({writer,reviewer,models,toFill:{topic,arrows:waiting,known:there,again,unanswered=null},unusable=()=>false,silent=()=>false}:{writer:CapabilityContext;reviewer:Actor;models:Pick<ClaimModels,'place'|'checkPlaces'>;toFill:PlacesToFill;unusable?:(error:unknown)=>boolean;silent?:(error:unknown)=>boolean}):Promise<{rows:PlacedRow[];notes:DigestNote[]}>{
-    const notes:DigestNote[]=[],rows:PlacedRow[]=[],read=new Map<string,Promise<Source|null>>();
-    const sourceOf=(claim:Claim)=>groundsOf(claim).map(({sourceRef,passage})=>{const at=`${sourceRef.objectId}/${sourceRef.versionId}`,
-      source=read.get(at)??features.readSource(writer,{...sourceRef,contentDigest:null},[passage]).then(found=>found&&mayShare(found)?found:null).catch((error:unknown)=>{if(error instanceof KnowledgeError&&error.status<500)return null;throw error;});
-      read.set(at,source);return source;});
-    /** Null where a source may not go to a model: then what was made of it may not either. */
-    const sourcesOf=async(claim:Claim)=>{const all=await Promise.all(sourceOf(claim));return all.every(source=>source!==null)?[...new Set(all)].map(({title,features:{publisher}})=>({title,publisher})):null;};
+    const notes:DigestNote[]=[],rows:PlacedRow[]=[],shareable=shareableSources({features,mayShare},writer),sourcesOf=async(claim:Claim)=>(await shareable(claim))?.map(({title,features:{publisher}})=>({title,publisher}))??null;
     // What stands in one call may turn up in any of its lines. So it is only about arrows that the very same people hear of, and names no place that one of them would not hear of. The rest wait for the next time.
     const batch:(Omit<ArrowToPlace,'n'>&{doubted:boolean})[]=[],known:string[]=[];let readers:readonly string[]|null=null;
     for(const {claim,tried,doubted,readers:its} of waiting){if(batch.length===ARROWS_AT_ONCE)break;if(readers&&!(among(readers,its)&&among(its,readers))||doubted&&batch.some(arrow=>arrow.doubted))continue;const from=await sourcesOf(claim);if(from){readers??=its;batch.push({claim,from,tried,doubted});}}
@@ -141,7 +130,7 @@ export function createPlacer({features,mayShare}:{features:Pick<SourceFeaturePor
     for(const {arrow,line:{n,...cells}} of lines){const [verdict,...more]=checked.value.filter(item=>item.n===n);
       if(!verdict||more.length){note('审的人没说清这一行行不行',arrow,cells);continue;}
       const called=verdict.called?cells.called:null;if(called!==cells.called)notes.push({kind:'dropped',text:'审的人说这不是它自己的名字，只扔这一格',detail:{claim:refOf(arrow),called:cells.called}});
-      rows.push({claim:refOf(arrow),questionId:topic.id,...cells,called,by:{principalId:writer.principal.id,kind:'agent',model:placed.model},reviewedBy:{...reviewer,model:checked.model},wrong:verdict.ok?null:(tidy(verdict.wrong)??'审的人说不行，没说哪里不行').slice(0,WRONG_MAX).replace(/[\uD800-\uDBFF]$/,'')});}
+      rows.push({claim:refOf(arrow),questionId:topic.id,...cells,called,by:{principalId:writer.principal.id,kind:'agent',model:placed.model},reviewedBy:{...reviewer,model:checked.model},wrong:verdict.ok?null:wrongOf(verdict.wrong)});}
     return done();
   };
 }
