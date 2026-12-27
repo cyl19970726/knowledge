@@ -6,14 +6,16 @@ import type { Picked } from './picked.ts';
 import { Backing, Evidence, LineKind, QuestionDetail, type OpenSource } from './Evidence.tsx';
 import { JustChanged } from './Guard.tsx';
 import { AskGlyph, KindGlyph, LineGlyph } from './stroke.tsx';
-import type { HomeData, ReadSource, Ref } from './types.ts';
-import { asksOf, claimOf, heaviest, holding, JUST_CHANGED, LAYER, linesInto, linesOut, listed, loopEdges, loopsWith, nameIn, questionOf, relationOf, topicOf, underReview } from './words.ts';
+import type { MapData, ReadSource, Ref } from './types.ts';
+import { asksOf, claimOf, heaviest, holding, LAYER, linesInto, linesOut, listed, loopEdges, loopsWith, nameIn, questionOf, relationOf, topicOf, unasked, underReview, unsaid } from './words.ts';
 
 /** Opens a page, at a sentence if one is given: a sentence id, or the key of the claim it states. */
 export type OpenPage = (page: Ref, said?: string) => void;
-export type PanelProps = { readSource: ReadSource; data: HomeData; map: DriverMap; picked: Picked; onPick: (picked: Picked) => void; onPage: OpenPage; onSource: OpenSource;
+/** Opens what is known of a thing on the map that has no page, at a claim if its key is given. */
+export type OpenThing = (id: string, said?: string) => void;
+export type PanelProps = { readSource: ReadSource; data: MapData; map: DriverMap; picked: Picked; onPick: (picked: Picked) => void; onPage: OpenPage; onThing: OpenThing; onSource: OpenSource;
   /** Reads the home page again. */ onAgain: () => Promise<void> };
-type RowProps = { data: HomeData; map: DriverMap; onPick: (picked: Picked) => void };
+type RowProps = { data: MapData; map: DriverMap; onPick: (picked: Picked) => void };
 
 export function DetailPanel(props: PanelProps) {
   const { data, map, picked } = props, round = data.rounds.at(-1);
@@ -32,13 +34,13 @@ export function DetailPanel(props: PanelProps) {
 export function ClaimRow({ data, map, edge, label, onPick }: RowProps & { edge: MapEdge; label?: 'from' | 'to' }) {
   return <li><button type="button" className="dm-row" data-focus={`line:${lineId(edge)}`} onClick={() => onPick({ kind: 'line', id: lineId(edge) })}>
     <LineGlyph look={edge} band={loopsWith(map, edge).length > 0} />
-    <span><strong>{label ? nameIn(map, edge[label]) : relationOf(map, edge)}</strong>{claimOf(data, edge.claim)?.text ?? JUST_CHANGED}</span>
+    <span><strong>{label ? nameIn(map, edge[label]) : relationOf(map, edge)}</strong>{claimOf(data, edge.claim)?.text ?? unsaid(data)}</span>
     {edge.changed && <b className="dm-new">变</b>}
   </button></li>;
 }
 export function AskRow({ data, node, onPick }: Omit<RowProps, 'map'> & { node: MapNode }) {
   return <li><button type="button" className="dm-row" data-focus={`node:${node.id}`} onClick={() => onPick({ kind: 'node', id: node.id })}>
-    <AskGlyph /><span><strong>{node.name}</strong>{questionOf(data, node)?.why ?? JUST_CHANGED}</span>
+    <AskGlyph /><span><strong>{node.name}</strong>{questionOf(data, node)?.why ?? unasked(data)}</span>
     {node.changed && <b className="dm-new">变</b>}
   </button></li>;
 }
@@ -59,7 +61,7 @@ export function verdict(map: DriverMap): string[] {
   const held = many ? [] : top.flatMap(id => { const by = endsOf(holding(map, id)); return by.length ? [`${top.length > 1 ? nameIn(map, id) : '它'}眼下被${by.length > NAMED ? ` ${by.length} 样` : listed(by.map(end => nameIn(map, end)))}拦着。`] : []; });
   return [`影响最大的${isWhich(top.map(id => nameIn(map, id)))}${against}。`, ...held];
 }
-export const Verdict = ({ map }: { map: DriverMap }) => <>{verdict(map).map(text => <span key={text}>{text}</span>)}</>;
+export const Verdict = ({ map }: { map: DriverMap }) => { const said = verdict(map); return <>{(said.length ? said : ['还没看到谁在影响它。']).map(text => <span key={text}>{text}</span>)}</>; };
 const held = (edges: MapEdge[]) => edges.some(edge => edge.direction === 'holds_back');
 export const intoTitle = (edges: MapEdge[]) => held(edges) ? '谁在推它，谁在拦它' : '谁在推它';
 export const outTitle = (edges: MapEdge[]) => !held(edges) ? '它推着谁' : edges.every(edge => edge.direction === 'holds_back') ? '它拦着谁' : '它推着谁，拦着谁';
@@ -92,28 +94,32 @@ export function SinceThen({ data, map, latest, onPick }: RowProps & { latest: Dr
   return <>
     {(['wrong', 'moved', 'review', 'gone', 'unseen'] as const).map(kind => { const items = since.filter(item => item.kind === kind); return items.length > 0 &&
       <Rows key={kind} title={SINCE_TITLE[kind]}>{items.map(({ then, now }) => {
-        const edge = then ?? now!, body = <><LineGlyph look={edge} /><span><strong>{relationOf(then ? map : latest, edge)}</strong>{then && now ? changeWord(then, now, data) : claimOf(data, edge.claim)?.text ?? JUST_CHANGED}</span></>;
+        const edge = then ?? now!, body = <><LineGlyph look={edge} /><span><strong>{relationOf(then ? map : latest, edge)}</strong>{then && now ? changeWord(then, now, data) : claimOf(data, edge.claim)?.text ?? unsaid(data)}</span></>;
         return <li key={lineId(edge)}>{then ? <button type="button" className="dm-row" data-focus={`line:${lineId(edge)}`} onClick={() => onPick({ kind: 'line', id: lineId(edge) })}>{body}</button> : <div className="dm-row">{body}</div>}</li>;
       })}</Rows>; })}
   </>;
 }
 
-function LineDetail({ readSource, onSource, data, map, edge, onPick, onPage, onAgain }: PanelProps & { edge: MapEdge }) {
-  const claim = claimOf(data, edge.claim);
+/** The way to a thing's page, or to what is known of it when it has none. */
+const Go = ({ node, said, onPage, onThing }: { node: MapNode; said?: string } & Pick<PanelProps, 'onPage' | 'onThing'>) => node.pageRef
+  ? <button type="button" className="dm-go" data-focus={`page:${node.pageRef.objectId}`} onClick={() => onPage(node.pageRef!, said)}>打开「{node.name}」这张页</button>
+  : <button type="button" className="dm-go" data-focus={`thing:${node.id}`} onClick={() => onThing(node.id, said)}>看「{node.name}」靠什么</button>;
+function LineDetail({ readSource, onSource, data, map, edge, onPick, onPage, onThing, onAgain }: PanelProps & { edge: MapEdge }) {
+  const claim = claimOf(data, edge.claim), further = <>
+    {loopsWith(map, edge).map(index => <button key={index} type="button" className="dm-loop-go" data-focus={`loop:${index}`} onClick={() => onPick({ kind: 'loop', id: String(index) })}>看它绕的那个圈</button>)}
+    <div className="dm-actions">{[edge.from, edge.to].map(id => map.nodes.find(node => node.id === id)!).filter(node => node.pageRef || node.kind !== 'topic').map(node => <Go key={node.id} {...{ node, onPage, onThing }} said={lineId(edge)} />)}</div>
+  </>;
   return <>
     <h2>{claim?.text ?? relationOf(map, edge)}</h2>
     <LineKind look={edge} band={loopsWith(map, edge).length > 0}>{relationOf(map, edge)}</LineKind>
-    {claim ? <Evidence {...{ readSource, onSource, data, claim }} /> : <JustChanged key={lineId(edge)} onAgain={onAgain} />}
-    {loopsWith(map, edge).map(index => <button key={index} type="button" className="dm-loop-go" data-focus={`loop:${index}`} onClick={() => onPick({ kind: 'loop', id: String(index) })}>看它绕的那个圈</button>)}
-    <div className="dm-actions">{[edge.from, edge.to].map(id => map.nodes.find(node => node.id === id)!).filter(node => node.pageRef).map(node =>
-      <button key={node.id} type="button" className="dm-go" data-focus={`page:${node.pageRef!.objectId}`} onClick={() => onPage(node.pageRef!, lineId(edge))}>打开「{node.name}」这张页</button>)}</div>
+    {claim ? <Evidence {...{ readSource, onSource, data, claim }}>{further}</Evidence> : <JustChanged key={lineId(edge)} lack={data.lacks.claims} what="判断" onAgain={onAgain}>{further}</JustChanged>}
   </>;
 }
-function NodeDetail({ data, map, node, onPick, onPage }: PanelProps & { node: MapNode }) {
+function NodeDetail({ data, map, node, onPick, onPage, onThing }: PanelProps & { node: MapNode }) {
   const into = linesInto(map, node.id), out = linesOut(map, node.id), asks = asksOf(map, node.id);
   return <>
     <h2>{node.name}</h2>
-    {node.pageRef && <div className="dm-actions"><button type="button" className="dm-go" data-focus={`page:${node.pageRef.objectId}`} onClick={() => onPage(node.pageRef!)}>打开「{node.name}」这张页</button></div>}
+    <div className="dm-actions"><Go {...{ node, onPage, onThing }} /></div>
     {into.length > 0 && <Rows title={intoTitle(into)}>{into.map(edge => <ClaimRow key={lineId(edge)} label="from" {...{ data, map, edge, onPick }} />)}</Rows>}
     {asks.length > 0 && <Rows title="它后面没人查过">{asks.map(item => <AskRow key={item.id} {...{ data, onPick }} node={item} />)}</Rows>}
     {out.length > 0 && <Rows title={outTitle(out)}>{out.map(edge => <ClaimRow key={lineId(edge)} label="to" {...{ data, map, edge, onPick }} />)}</Rows>}
@@ -122,7 +128,7 @@ function NodeDetail({ data, map, node, onPick, onPage }: PanelProps & { node: Ma
 function AskDetail({ data, map, node, onPick, onAgain }: PanelProps & { node: MapNode }) {
   const question = questionOf(data, node);
   const beside = <div className="dm-actions"><button type="button" className="dm-go" onClick={() => onPick({ kind: 'node', id: node.near! })}>看它挨着的「{nameIn(map, node.near!)}」</button></div>;
-  return question ? <QuestionDetail question={question}>{beside}</QuestionDetail> : <><h2>{node.name}</h2><JustChanged key={node.id} onAgain={onAgain} />{beside}</>;
+  return question ? <QuestionDetail question={question}>{beside}</QuestionDetail> : <><h2>{node.name}</h2><JustChanged key={node.id} lack={data.lacks.questions} what="题" onAgain={onAgain}>{beside}</JustChanged></>;
 }
 function LoopDetail({ data, map, index, onPick }: PanelProps & { index: number }) {
   return <>

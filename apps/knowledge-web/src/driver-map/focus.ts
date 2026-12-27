@@ -34,7 +34,10 @@ export function follows(was: View, is: View, byKey: boolean, inSheet: boolean): 
   if (is.open.length < was.open.length) return inSheet;
   return byKey && is.open.length === 0 && is.list === was.list && isPicked(was, is);
 }
-/** A key, or a screen reader, whose press arrives as a click that no pointer made. */
+/**
+ * A key, or a screen reader, whose press arrives as a click that no pointer made. Going back or forward is neither, though a key may have
+ * asked the browser for it: nothing was picked on the page, so the focus stays where it is, on the slider for one.
+ */
 export const byKey = (event: { type: string; detail?: number }, before: boolean): boolean => event.type === 'keydown' || (event.type === 'click' && (before || event.detail === 0));
 
 type Page = Pick<Document, 'querySelector' | 'querySelectorAll' | 'activeElement' | 'body'>;
@@ -67,7 +70,8 @@ export function showPicked(within: HTMLElement | null): void {
   within?.querySelector('[aria-pressed="true"], [aria-current]')?.scrollIntoView({ block: 'nearest' });
 }
 
-const MADE_BY = ['keydown', 'pointerdown', 'click'] as const;
+/** What a change of the view came from, the last one before it. */
+export const MADE_BY = ['keydown', 'pointerdown', 'click', 'popstate'] as const;
 export function useFocusBack(view: View): void {
   const before = useRef(view), key = useRef(false);
   useEffect(() => {

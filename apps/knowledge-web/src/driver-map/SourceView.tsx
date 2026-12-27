@@ -2,44 +2,49 @@ import type { Source } from '@commerce/knowledge-contracts/v2';
 import { useEffect, useRef } from 'react';
 import type { OpenPage } from './DetailPanel.tsx';
 import { showPicked } from './focus.ts';
-import { stopsOf } from './past.ts';
-import { Reader } from './Reader.tsx';
+import { daysOf } from './past.ts';
+import { Lack, lackWord, Reader } from './Reader.tsx';
 import { Sheet } from './Sheet.tsx';
 import { LeanCount } from './SourceList.tsx';
-import { refKey, useSourceList, useWholeSource, type Reading } from './sources.ts';
+import { refKey, useRead, useWholeSource } from './sources.ts';
 import { KindGlyph } from './stroke.tsx';
-import type { HomeData, Lean, Reads, ReadSource, Ref, SourceRow } from './types.ts';
+import type { HomeData, Lean, Reads, ReadSource, Ref } from './types.ts';
 import { claimOf, dayWord, momentWord, passageNo, SOURCE_KIND } from './words.ts';
 
-type Props = { data: HomeData; readSource: ReadSource; listSources: Reads['listSources'];
+type Props = { data: HomeData; readSource: ReadSource; readLeans: Reads['readLeans']; listSources: Reads['listSources'];
   /** The day it was opened on; null is now. What leans on it is read as of then. */ at: string | null; /** Sources opened by a tap, so their full reference is known. */ known: ReadonlyMap<string, Ref>; id: string; said: string | null; /** Whether a tap here has raised the sheet on a phone. */ raised: boolean; wide: boolean; back: string; onSay: (said: string) => void; onLower: () => void; onPage: OpenPage; onBack: () => void };
 /** The address holds only which source it is; the full reference comes from the tap that opened it, from a claim that quotes it, or from the list. */
-export function refOf(data: HomeData, rows: SourceRow[], id: string, known: ReadonlyMap<string, Ref> = new Map()): Ref | null {
-  return known.get(id) ?? data.claims.flatMap(claim => [...claim.supports, ...claim.opposes, ...claim.view ? [claim.view.saidIn] : []]).find(cite => refKey(cite.sourceRef) === id)?.sourceRef ?? rows.find(row => refKey(row.ref) === id)?.ref ?? null;
-}
+export const refOf = (data: HomeData, id: string, known: ReadonlyMap<string, Ref>): Ref | null =>
+  known.get(id) ?? data.claims.flatMap(claim => [...claim.supports, ...claim.opposes, ...claim.view ? [claim.view.saidIn] : []]).find(cite => refKey(cite.sourceRef) === id)?.sourceRef ?? null;
 /** A source, passage by passage, with the passages something leans on marked. It opens even when the list of what leans on it does not come. */
 export function SourceView(props: Props) {
-  const { data, listSources, at, known, id, back, onBack } = props, list = useSourceList(listSources, at ?? undefined), rows = list.state === 'read' ? list.result : [], ref = refOf(data, rows, id, known);
-  if (ref) return <Whole {...props} {...{ list }} sourceRef={ref} leans={rows.find(row => refKey(row.ref) === id)?.leans ?? []} />;
-  return <Reader {...{ back, onBack }} reading={list} what="这份原件"><p className="dm-kind">这份原件找不到了</p></Reader>;
+  const ref = refOf(props.data, props.id, props.known);
+  return ref ? <Whole {...props} sourceRef={ref} /> : <Listed {...props} />;
 }
-type WholeProps = Props & { sourceRef: Ref; leans: Lean[]; list: Reading<SourceRow[]> };
+/** No claim quotes it, so only the list of sources can tell which one the address means. */
+function Listed(props: Props) {
+  const { data, listSources, id, back, onBack } = props, list = useRead(() => listSources(data), 'sources', listSources), row = list.state === 'read' ? list.result.find(({ ref }) => refKey(ref) === id) : undefined;
+  if (row) return <Whole {...props} sourceRef={row.ref} />;
+  return <Reader {...{ back, onBack }} reading={list} what="这份原件"><p className="dm-kind">{lackWord('missing', '这份原件')}</p></Reader>;
+}
+type WholeProps = Props & { sourceRef: Ref };
 function Whole(props: WholeProps) {
-  const { data, readSource, sourceRef, leans, list, at, back, onBack } = props, reading = useWholeSource(readSource, sourceRef), source = reading.state === 'read' ? reading.result : null;
+  const { data, readSource, readLeans, sourceRef, at, back, onBack } = props, reading = useWholeSource(readSource, sourceRef);
+  const list = useRead(() => readLeans({ data, asOf: at ?? undefined }), `leans@${at ?? ''}`, readLeans), leans = list.state === 'read' ? list.result.filter(lean => lean.source === sourceRef.objectId) : [], source = reading.state === 'read' ? reading.result : null;
   const who = source?.features.publisher ?? '不知道谁发的';
   return <Reader {...{ reading, back, onBack }} what="这份原件" title={source ? source.title ?? who : undefined} facts={<>
-    {at !== null && <p className="dm-then">{momentWord(at, stopsOf(data.now))}以为的</p>}
-    {source && <p className="dm-page-facts"><span>{[source.title && who, SOURCE_KIND[source.features.kind], dayWord(source.features.publishedAt, data.now.asOf)].filter(Boolean).join('，')}</span>
-      {list.state === 'read' ? <LeanCount leans={leans} /> : <span className="dm-lean" role="status">{list.state === 'reading' ? '正在取谁靠着它' : <>谁靠着它没取到<button type="button" className="dm-again-read" onClick={list.again}>再取一次</button></>}</span>}</p>}
+    {at !== null && <p className="dm-then">{momentWord(at, daysOf(data))}以为的</p>}
+    {source && <p className="dm-page-facts"><span>{[source.title && who, SOURCE_KIND[source.features.kind], dayWord(source.features.publishedAt, data.asOf)].filter(Boolean).join('，')}</span>
+      {list.state === 'read' ? <LeanCount leans={leans} /> : <span className="dm-lean" role="status">{list.state === 'reading' ? '正在读谁靠着它' : <Lack why={list.why} what="谁靠着它" again={list.again} />}</span>}</p>}
   </>}>
-    {source && <Passages {...props} source={source} />}
+    {source && <Passages {...{ ...props, source, leans }} />}
   </Reader>;
 }
 /** The passage the address names; on a wide screen, otherwise the first one something leans on. */
 export const passageOf = (source: Source, leans: Lean[], said: string | null, wide: boolean): string | null =>
   source.passages.find(passage => passage.id === said)?.id ?? (wide ? source.passages.find(passage => leans.some(lean => lean.passage === passage.id))?.id ?? null : null);
 
-function Passages({ data, source, leans, said, raised, wide, onSay, onLower, onPage }: WholeProps & { source: Source }) {
+function Passages({ data, source, leans, said, raised, wide, onSay, onLower, onPage }: WholeProps & { source: Source; leans: Lean[] }) {
   const on = passageOf(source, leans, said, wide), picked = source.passages.find(passage => passage.id === on), body = useRef<HTMLDivElement>(null), here = leans.filter(lean => lean.passage === on);
   // Arriving from a quotation, the passage may be further down.
   useEffect(() => { if (said) showPicked(body.current); }, [source]);

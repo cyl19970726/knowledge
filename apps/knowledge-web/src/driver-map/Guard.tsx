@@ -1,4 +1,6 @@
 import { Component, useEffect, useRef, useState, type ReactNode } from 'react';
+import type { Why } from './library.ts';
+import { Lack, None } from './Reader.tsx';
 
 type Props = { /** What it is called on the page. */ what: string; /** When this changes, it is tried again. */ resets: unknown; children: ReactNode };
 /** If something inside breaks, only this part of the page goes, and it says so. */
@@ -12,10 +14,14 @@ export class Guard extends Component<Props, { broken: boolean }> {
   }
 }
 
-/** Shown when the map names a claim or a question that the lists do not have yet. Both are read again, the first time without being asked. */
-export function JustChanged({ onAgain }: { onAgain: () => Promise<void> }) {
+/**
+ * Shown when the map names a claim or a question that is not here: the lists do not have it yet, or none of them came. Both are read again,
+ * the first time without being asked. What stands under it is drawn once that is over, since what comes may be longer.
+ */
+export function JustChanged({ lack, what, onAgain, children }: { lack: Why | undefined; what: string; onAgain: () => Promise<void>; children?: ReactNode }) {
   const [asking, setAsking] = useState(true), asked = useRef(false);
   const ask = () => { setAsking(true); onAgain().catch(() => {}).finally(() => setAsking(false)); };
-  useEffect(() => { if (!asked.current) { asked.current = true; ask(); } }, []);
-  return <p className="dm-kind" role="status">{asking ? '这条刚变了，正在重取' : <>这条没取到<button type="button" className="dm-again-read" onClick={ask}>再取一次</button></>}</p>;
+  useEffect(() => { if (!asked.current && lack !== 'closed') { asked.current = true; ask(); } }, []);
+  if (lack === 'closed') return <><None what={what} />{children}</>;
+  return <><p className="dm-kind" role="status">{asking ? lack ? `正在读${what}` : '这条刚变了，正在重读' : <Lack why="failed" what={lack ? what : '这条'} again={ask} />}</p>{!asking && children}</>;
 }

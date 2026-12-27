@@ -26,7 +26,14 @@ The production preview listens on `127.0.0.1:4312` and proxies to the same local
 
 `home.html` is a separate entry for the new home page: a map of what is driving the topic, and what is driving that. The existing `index.html` is unchanged. With the dev server running, open `/home.html`.
 
-It shows only the contract's synthetic demo (`createDemo()` from `@commerce/knowledge-contracts/v2/demo`), and says so on the page. It reads no API yet. `src/driver-map/demo.ts` answers from memory in the shape of the `map`, `read_page` and `read_source` ports; replace it when the server has them. The demo writes out three pages, so the others are put together there from the claims that name them. The contract has no port that lists pages or sources, so the row types of the two lists are the page's own (`src/driver-map/types.ts`).
+The page reads through one interface, `Library` in `src/driver-map/library.ts`: every read is asynchronous and in the shapes of contract v2. Two things answer it:
+
+- **The sample** (`demo.ts`), used unless the address asks for a service. It holds the contract's synthetic demo in memory, and the page says that it is made up. The demo writes out three pages; the others are put together there from the claims that name them.
+- **A running service** (`service.ts`), over HTTP by the paths in `V2_PORTS`. Open `/home.html?service`, then choose the connection file that the existing page takes too. `service`, `project`, `space` and `purpose` in the address go before what the file and the `VITE_KNOWLEDGE_*` settings say. Without a value, `service` is the server the page came from, whose `/api` proxy is the usual way: the API sends no CORS headers. The token is read from the file, kept in page memory, and sent only in the header of requests to that server or to the one the file itself names; a link cannot send it elsewhere.
+
+What the pages show is put together from those answers in `reads.ts`, the same for both. Without `topic` in the part of the address after `#`, the home page opens on the first question that has no parent. It is drawn once its questions, map, rounds and claims have each come or failed, and a late answer about a topic that has been left is dropped (`home.ts`). A part that did not come is named and can be read again; a port that the service does not have (501, or 404 without one of the library's codes) counts as not there yet, and the sample never stands in for it. Whatever can be pressed is drawn only once everything above it has come, because it would move.
+
+The lines of the `pages` port carry no first sentence, and those of `sources` say how many claims lean on a source but not which, so both lists also read the pages themselves.
 
 There are three ways in:
 
@@ -36,7 +43,7 @@ There are three ways in:
 
 Nothing asks for typing: things are found by tapping an index or a kind. Past maps are read when the timeline stops on them, together with the day on either side.
 
-A node opens its page: one row per sentence, each backed by a claim or by passages, with those passages beside it. Going back in time offers only the days in the map's `goBackTo`, and a page or a source opened there is read as of that day. The days passed while dragging add nothing to the browser history; the day it is let go on adds one step.
+A node opens its page: one row per sentence, each backed by a claim or by passages, with those passages beside it. A node without a page opens the claims that name it, with their passages, and says that there is no page. Going back in time offers only the days in the map's `goBackTo`, and a page or a source opened there is read as of that day. The days passed while dragging add nothing to the browser history; the day it is let go on adds one step.
 
 The map, the claims and the questions are read apart, so the map can name one the lists do not have yet. It is still drawn; opening it reads the home page again. A part of the page that breaks is replaced by a button to try again, and the rest goes on.
 

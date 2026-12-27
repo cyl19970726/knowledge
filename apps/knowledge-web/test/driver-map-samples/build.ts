@@ -1,8 +1,10 @@
 // SYNTHETIC: turns made-up claims into maps and pages. Used by the tests only; the page itself shows the contract's own demo.
 // Ids are readable words here, which `buildDriverMap` refuses, so the map is put together by the same rules below.
 import type { Claim, ClaimRef, DriverMap, Endpoint, MapEdge, MapNode, Page, PageKind, Question, Round, Sentence, Source, Weight } from '@commerce/knowledge-contracts/v2';
-import { serve, type Served } from '../../src/driver-map/demo.ts';
+import { held } from '../../src/driver-map/demo.ts';
+import type { Library } from '../../src/driver-map/library.ts';
 import type { Ref } from '../../src/driver-map/types.ts';
+import { ready, type Served } from './ready.ts';
 
 type Common = {
   id: string; text: string; learned: string; scope: string | null; supports: string[]; opposes?: string[];
@@ -24,7 +26,7 @@ export type Script = {
   /** Anything not written here gets a page listing the claims that name it. */
   pages?: Record<string, PageScript>;
 };
-export type Sample = Served & { /** The map of every date on the timeline, oldest first. */ maps: DriverMap[] };
+export type Sample = Served & { library: Library; /** The map of every date on the timeline, oldest first. */ maps: DriverMap[] };
 
 const LIMIT = 14;
 const byText = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
@@ -40,7 +42,7 @@ const LANE_OF: Record<Question['from'], Question['lane']> = { person: 'person', 
 const isGap = (question: QuestionScript) => (question.from === 'unknown' || question.from === 'empty_cell') && question.state !== 'answered' && question.state !== 'parked';
 
 const agent = (principalId: string) => ({ principalId, kind: 'agent' as const, model: 'synthetic' }), writer = agent('writer');
-export function buildHome(script: Script): Sample {
+export async function buildHome(script: Script): Promise<Sample> {
   const sources = Object.entries(script.sources).map(([id, [publisher, publishedAt, kind, passages, title = null]]): Source => ({
     title, passages: Object.entries(passages).map(([key, text]) => ({ id: key, text, heardFrom: { name: publisher }, leanedOnBy: [] })), features: { language: 'zh', publisher, publishedAt, kind, fingerprint: id, side: null, mentions: [], by: {} },
     record: { ref: ref('source', id), head: null, sourceSchemaVersion: 'synthetic', sourceKind: 'synthetic', assertionKind: 'source_claim', sourceGroups: [], supersedes: null, receiptId: id, actualCoverage: [], limitations: [],
@@ -52,10 +54,13 @@ export function buildHome(script: Script): Sample {
     ...common, ...question, about: [thing(script, about)], parent: topic.id, pageRef: page ? pageRef(page) : null, lane: LANE_OF[question.from], uncertainty, costEstimate, createdAt: learned,
     lease: question.state === 'taken' ? { takenBy: writer.principalId, expiresAt: script.now } : null }))];
   const { modelCalls, ...round } = script.round, unknown = { state: 'unknown' as const, reason: 'synthetic' };
-  return { maps, ...serve({
-    maps, claims, claimsAt: (asOf = script.now) => claims.filter(claim => claim.times.learned <= asOf && (claim.replacedBy === null || claims.find(next => next.id === claim.replacedBy!.id)!.times.learned > asOf)), questions, sources, limits: { modelCallsPerDay: script.modelCallsPerDay }, pageIds: pageNames(script, claims), pageAt: (name, asOf) => pageOf(script, claims, name, asOf ?? script.now),
+  const library = held({
+    maps, claims, claimsAt: asOf => claims.filter(claim => claim.times.learned <= asOf && (claim.replacedBy === null || claims.find(next => next.id === claim.replacedBy!.id)!.times.learned > asOf))
+      // Nobody knew yet that it would be replaced.
+      .map(claim => claim.replacedBy ? { ...claim, state: 'standing' as const, replacedBy: null, replacedWhy: null } : claim), questions, sources, limits: { modelCallsPerDay: script.modelCallsPerDay }, pageIds: pageNames(script, claims), pageAt: (name, asOf) => pageOf(script, claims, name, asOf ?? script.now),
     rounds: [{ ...round, round: maps.at(-1)!.round, endedAt: null, spent: { modelCalls: { state: 'known', value: modelCalls }, tokens: unknown, money: unknown } }],
-  }) };
+  });
+  return { maps, library, ...await ready(library) };
 }
 /** Everything with a page: written ones first, then each thing a claim names. */
 const pageNames = (script: Script, claims: Claim[]): string[] => [...new Set([...Object.keys(script.pages ?? {}), ...claims.filter(claim => claim.drives && !claim.replacedBy).flatMap(({ drives }) => [drives!.from, drives!.to]).flatMap(end => end.pageRef ? [end.name] : [])])];
@@ -123,7 +128,7 @@ function mapAsOf(script: Script, claims: Claim[], asOf: string): DriverMap {
 }
 
 /** The page as it was on a day: each claim in the wording it had then, and plain sentences once their source existed. */
-function pageOf(script: Script, claims: Claim[], name: string, asOf: string): Page {
+function pageOf(script: Script, claims: Claim[], name: string, asOf: string): Page | null {
   const byId = new Map(claims.map(claim => [claim.id, claim])), isQuestion = script.pages?.[name]?.kind === 'question', names = (claim: Claim) => isQuestion || !claim.drives || claim.drives.from.name === name || claim.drives.to.name === name;
   const inForce = (claim: Claim) => claim.times.learned <= asOf && (claim.replacedBy === null || byId.get(claim.replacedBy.id)!.times.learned > asOf);
   const then = (id: string): Claim | null => { let claim = byId.get(id); while (claim && claim.times.learned > asOf) claim = claim.replaces ? byId.get(claim.replaces.claim.id) : undefined; return claim && names(claim) ? claim : null; };
@@ -144,7 +149,7 @@ function pageOf(script: Script, claims: Claim[], name: string, asOf: string): Pa
     if (script.claims.some(draft => draft.id === claim.id && draft.reviewFrom && draft.reviewFrom <= asOf)) needsReview.push(id);
     return [{ id, text: claim.text, cites: [], claim: claimRef(claim.id) }];
   });
-  if (!sentences.length) throw new Error(`No page for ${name} on ${asOf}`);
+  if (!sentences.length) return null;
   const asked = script.questions.filter(question => question.about === name && question.learned <= asOf && (question.from === 'unknown' || question.from === 'empty_cell') && question.state !== 'answered').map(question => ({ text: question.text, questionId: question.id }));
   const publishedAt = dates.sort().at(-1)!;
   const status = { current: true, currentRef: ref('knowledge', name, publishedAt), published: true, reviewDecision: null, policyVersion: null, validity: { valid: true, issues: [], checkedAt: asOf, reviewDueAt: null }, purpose: { requested: 'exploration_reading', admitted: true, reasons: [] }, contentSupported: true, historicalAt: null };

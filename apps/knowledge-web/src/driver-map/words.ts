@@ -22,13 +22,16 @@ export const STATE: Partial<Record<Claim['state'], string>> = { contested: '两�
 export const claimOf = (data: HomeData, ref: ClaimRef | null): Claim | undefined => ref === null ? undefined : data.claims.find(claim => claim.id === ref.id && claim.version === ref.version);
 export const questionOf = (data: HomeData, node: MapNode): Question | undefined => data.questions.find(question => question.id === node.questionId);
 export const JUST_CHANGED = '这条刚变了';
+/** What stands in for the words of a claim that is not here: it has only just changed, or none of them came. */
+export const unsaid = (data: HomeData): string => data.lacks.claims === undefined ? JUST_CHANGED : data.lacks.claims === 'closed' ? '还没有判断' : '判断没读到';
+export const unasked = (data: HomeData): string => data.lacks.questions === undefined ? JUST_CHANGED : data.lacks.questions === 'closed' ? '还没有题' : '题没读到';
 /** The claims `map.underReview` counts: being looked at again, and leading to this topic if they were drawn. The space may hold other topics too. */
 export function underReview(data: HomeData): Claim[] {
   const drives = data.claims.filter(claim => claim.kind === 'drives' && claim.drives && claim.supports.length > 0 && claim.replacedBy === null && (claim.state === 'standing' || claim.state === 'contested' || claim.state === 'needs_review'));
-  const topic = data.questions.find(question => question.id === data.now.question.id), named = new Map<string, string>();
+  const topic = data.questions.find(question => question.id === data.topic.id), named = new Map<string, string>();
   for (const { name, pageRef } of drives.flatMap(claim => [claim.drives!.from, claim.drives!.to])) if (pageRef) named.set(name, pageRef.objectId);
   const idOf = ({ name, pageRef }: Endpoint) => pageRef?.objectId ?? named.get(name) ?? name;
-  const reached = new Set([data.now.question.text, ...topic?.pageRef ? [topic.pageRef.objectId] : [], ...topic?.about.map(idOf) ?? []]);
+  const reached = new Set([data.topic.text, ...topic?.pageRef ? [topic.pageRef.objectId] : [], ...topic?.about.map(idOf) ?? []]);
   for (let size = 0; size !== reached.size;) {
     size = reached.size;
     for (const { drives: { from, to, direction } } of drives as (Claim & { drives: NonNullable<Claim['drives']> })[]) {
@@ -64,15 +67,15 @@ export function relationOf(map: DriverMap, edge: Pick<MapEdge, 'from' | 'to' | '
 }
 /** The same words from the claim alone, for a line that is not on the map. The topic is known by its page or by what it is about, as on the map. */
 export function relationIn(data: HomeData, { from, to, direction }: NonNullable<Claim['drives']>): string {
-  const { id, text } = data.now.question, topic = data.questions.find(question => question.id === id), its = [topic?.pageRef, ...topic?.about.map(end => end.pageRef) ?? []].flatMap(ref => ref?.objectId ?? []);
+  const { id, text } = data.topic, topic = data.questions.find(question => question.id === id), its = [topic?.pageRef, ...topic?.about.map(end => end.pageRef) ?? []].flatMap(ref => ref?.objectId ?? []);
   const name = (end: Endpoint) => (end.pageRef ? its.includes(end.pageRef.objectId) : end.name === text || topic?.about.some(about => about.name === end.name)) ? `「${text}」` : end.name;
   return relation(name(from), name(to), direction);
 }
 /** One sentence per line, enough for someone who cannot see the map. */
-export function sentenceOf(map: DriverMap, edge: MapEdge, claim: Claim | undefined): string {
+export function sentenceOf(map: DriverMap, edge: MapEdge, claim: Claim | undefined, instead: string = JUST_CHANGED): string {
   const loop = loopsWith(map, edge).length > 0 ? '在自己推自己的圈里。' : '';
   const weight = edge.direction === 'comes_before' ? '' : `${IMPACT[edge.weight]}。`;
-  const said = claim?.text ?? JUST_CHANGED, text = /[。？！]$/.test(said) ? said : `${said}。`;
+  const said = claim?.text ?? instead, text = /[。？！]$/.test(said) ? said : `${said}。`;
   return `${relationOf(map, edge)}。${text}${weight}${edge.solid ? '' : '还没坐实。'}${loop}${edge.changed ? '这一圈新变的。' : ''}`;
 }
 export function nodeSentence(map: DriverMap, node: MapNode): string {

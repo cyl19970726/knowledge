@@ -11,27 +11,30 @@ import { changed, followed, HOME, nextStep, opened, pickedKey, readView, returne
 import { wantedDays } from '../src/driver-map/days.ts';
 import { byKey, find, follows, landing, settle, type Place } from '../src/driver-map/focus.ts';
 import { Guard } from '../src/driver-map/Guard.tsx';
-import { demoHome } from '../src/driver-map/demo.ts';
+import { demoLibrary } from '../src/driver-map/demo.ts';
+import { homeOf } from '../src/driver-map/home.ts';
 import { letterOf } from '../src/driver-map/letters.ts';
-import { linkedPages, markOf, spotOf } from '../src/driver-map/PageView.tsx';
+import { linkedPages, spotOf } from '../src/driver-map/PageView.tsx';
 import { laneOf, LANES, splitFrom } from '../src/driver-map/questions.ts';
 import { leanCount } from '../src/driver-map/SourceList.tsx';
-import { cachedReads } from '../src/driver-map/sources.ts';
+import { readsOf } from '../src/driver-map/reads.ts';
+import { markOf } from '../src/driver-map/Sentence.tsx';
 import { passageOf } from '../src/driver-map/SourceView.tsx';
 import { named, nearestPlace, placesOf } from '../src/driver-map/TimeRail.tsx';
-import type { HomeData, PageRow, SourceRow } from '../src/driver-map/types.ts';
+import type { HomeData, MapData, Reads } from '../src/driver-map/types.ts';
 import { verdict, verdictThen } from '../src/driver-map/DetailPanel.tsx';
 import { step, type Spot } from '../src/driver-map/walk.ts';
 import { backingOf, claimOf, loopsWith, momentWord, oddsWord, questionOf, relationOf, sentenceOf, topicOf, underReview, wayTo } from '../src/driver-map/words.ts';
 import { syntheticHomes } from './driver-map-samples/index.ts';
+import { ready } from './driver-map-samples/ready.ts';
 
 /** The samples hold every claim they draw. */
 const sureClaim = (data: HomeData, ref: ClaimRef): Claim => { const claim = claimOf(data, ref); assert.ok(claim, `${ref.id}/${ref.version}`); return claim; };
-const SIZE = { width: 1030, height: 610 }, samples = Object.values(syntheticHomes), sample = syntheticHomes['rooftop-gardens'], home = sample.data, maps = sample.maps, now = home.now, demo = demoHome();
+const SIZE = { width: 1030, height: 610 }, samples = Object.values(syntheticHomes), sample = syntheticHomes['rooftop-gardens'], home = sample.data, maps = sample.maps, now = home.now, demo = await ready(demoLibrary());
 /** A view with at most one page or source open: `said` is what is picked in it. */
 type Shown = Partial<View> & { page?: string | null; source?: string; said?: string };
 const viewOf = ({ page, source, said, ...view }: Shown): View => ({ ...HOME, ...view, ...(page && { open: [{ kind: 'page', id: page, said: said ?? null }] }), ...(source && { open: [{ kind: 'source', id: `${source}/v1`, said: said ?? null }] }) });
-const draw = (view: Shown = {}, wide = true, { data, readHome, readMap, readPage, readSource, listPages, listSources }: typeof demo = sample) => renderToStaticMarkup(<DriverMapHome {...{ data, readHome, readMap, readPage, readSource, listPages, listSources }} initial={viewOf(view)} wide={wide} mapSize={SIZE} />);
+const draw = (view: Shown = {}, wide = true, { data, readMap, readPage, readSource, readClaims, readLeans, listPages, listSources }: { data: MapData } & Reads = sample) => renderToStaticMarkup(<DriverMapHome home={homeOf(() => data)} {...{ readMap, readPage, readSource, readClaims, readLeans, listPages, listSources }} initial={viewOf(view)} wide={wide} mapSize={SIZE} />);
 const asideOf = (markup: string) => markup.slice(markup.indexOf('<aside'));
 const edgeOf = (id: string) => now.edges.find(edge => edge.claim.id === id)!, mapOn = (day: string) => maps.find(map => map.asOf === day)!;
 const pageOf = (pageId: string, asOf?: string) => sample.readPage({ pageId, asOf }) as Page;
@@ -164,9 +167,9 @@ test('only the day in view and the ones beside it are asked for, and a day still
   assert.deepEqual(wantedDays(stops, stops.length - 1), ['2026-12-27', '2026-12-20']);
   assert.deepEqual(wantedDays(stops, 1), ['2025-06-05', '2025-05-20', '2025-10-08']);
   const readMap = (request: { asOf?: string }) => { asked.push(request.asOf); return new Promise<never>(() => {}); };
-  assert.doesNotMatch(draw({}, true, { ...sample, readMap }), /正在取/);
+  assert.doesNotMatch(draw({}, true, { ...sample, readMap }), /正在读/);
   assert.deepEqual(asked, [], 'the current map is already here');
-  for (const wide of [true, false]) assert.match(draw({ at: '2025-06-05' }, wide, { ...sample, readMap }), /aria-busy="true"[\s\S]*inert=""[\s\S]*正在取这一天的图/);
+  for (const wide of [true, false]) assert.match(draw({ at: '2025-06-05' }, wide, { ...sample, readMap }), /aria-busy="true"[\s\S]*inert=""[\s\S]*正在读这一天的图/);
   assert.deepEqual([...new Set(asked)], ['2025-06-05']);
   assert.match(draw({ at: '2025-06-05' }), /那时以为影响最大的是收成/);
 });
@@ -267,9 +270,9 @@ test('a page on a past date reads as it did then', () => {
 });
 
 test('a page that is still loading, or failed, says so and keeps the way back', async () => {
-  assert.match(draw({ page: '防水层' }, true, { ...sample, readPage: async request => sample.readPage(request) }), /回到图[\s\S]*<h2>防水层<\/h2>[\s\S]*正在取这张页/);
+  assert.match(draw({ page: '防水层' }, true, { ...sample, readPage: async request => sample.readPage(request) }), /回到图[\s\S]*<h2>防水层<\/h2>[\s\S]*正在读这张页/);
   let calls = 0;
-  const { readPage: read } = cachedReads({ ...sample, readPage: async request => { calls += 1; if (calls === 1) throw new Error('offline'); return sample.readPage(request); } });
+  const { readPage: read } = readsOf({ ...sample.library, readPage: async request => { calls += 1; if (calls === 1) throw new Error('offline'); return sample.readPage(request); } });
   await assert.rejects(async () => read({ pageId: '防水层' }));
   assert.equal((await read({ pageId: '防水层' })).title, '防水层');
   assert.ok(!(read({ pageId: '防水层' }) instanceof Promise), 'what has come is there at once');
@@ -318,14 +321,14 @@ test('claims under review are left off the map, counted beside it, and listed on
 
 test('each passage is read once, and a failed read can be tried again', async () => {
   let calls = 0, broken = true;
-  const { readSource: read } = cachedReads({ ...sample, readSource: async request => { calls += 1; if (broken) throw new Error('offline'); return sample.readSource(request); } });
+  const { readSource: read } = readsOf({ ...sample.library, readSource: async request => { calls += 1; if (broken) throw new Error('offline'); return sample.readSource(request); } });
   const cite = sureClaim(home, edgeOf('seal-roof-2').claim).supports[0], request = { sourceRef: cite.sourceRef, passages: [cite.passage] };
   await assert.rejects(async () => read(request));
   broken = false;
   assert.equal((await read(request)).passages[0].text, '今年能排的工，已经排满了。');
   await read(request);
   assert.equal(calls, 2);
-  assert.match(draw({ picked: { kind: 'line', id: 'seal-roof-2/v1' } }, true, { ...sample, readSource: async request => sample.readSource(request) }), /正在取原文/);
+  assert.match(draw({ picked: { kind: 'line', id: 'seal-roof-2/v1' } }, true, { ...sample, readSource: async request => sample.readSource(request) }), /正在读原文/);
 });
 
 test('the phone lists direct drivers only and marks a path that returns', () => {
@@ -336,7 +339,7 @@ test('the phone lists direct drivers only and marks a path that returns', () => 
 });
 
 test('the tag for two accounts follows the state of the claim and nothing else', () => {
-  for (const { data, listPages, readPage } of [sample, demo]) for (const row of listPages() as PageRow[]) {
+  for (const { data, listPages, readPage } of [sample, demo]) for (const row of listPages(data)) {
     const page = readPage({ pageId: row.pageRef.objectId }) as Page, markup = draw({ page: row.pageRef.objectId }, false, { ...(data === home ? sample : demo) }), rows = markup.split('class="dm-sentence"').slice(1);
     for (const sentence of page.sentences) {
       const claim = sentence.claim && sureClaim(data, sentence.claim), drawn = rows.find(text => text.includes(sentence.text))!;
@@ -391,38 +394,38 @@ test('pages are found by the round that changed them or by the first letter, sou
   const narrowed = draw({ list: 'sources', only: 'data' });
   assert.equal(narrowed.match(/class="dm-entry"/g)?.length, 3);
   assert.equal(draw({ list: 'sources', only: 'gone' }).match(/class="dm-entry"/g)?.length, 16, 'a kind that is not there narrows nothing');
-  for (const list of ['pages', 'sources'] as const) assert.match(draw({ list }, true, { ...sample, listPages: async () => [], listSources: async () => [] }), /正在取(页|原件)的单子/);
+  for (const list of ['pages', 'sources'] as const) assert.match(draw({ list }, true, { ...sample, listPages: async () => [], listSources: async () => [] }), list === 'pages' ? /正在读页</ : /正在读原件</);
 });
 
 test('a source reads passage by passage, and marks the ones something leans on', () => {
-  const rows = sample.listSources({}) as SourceRow[], notice = rows.find(row => row.ref.objectId === 'a-notice-1014')!, markup = draw({ source: 'a-notice-1014' });
+  const rows = sample.listSources(home), { ref, leans } = rows.find(row => row.ref.objectId === 'a-notice-1014')!, markup = draw({ source: 'a-notice-1014' });
   const items = markup.slice(markup.indexOf('<ol'), markup.indexOf('</ol>')).split('<li>').slice(1);
   assert.equal(items.length, 9, 'every passage, not only the quoted ones');
-  items.forEach((item, i) => assert.equal(item.includes('data-leaned'), notice.leans.some(lean => lean.passage === `p${i + 1}`), item));
+  items.forEach((item, i) => assert.equal(item.includes('data-leaned'), leans!.some(lean => lean.passage === `p${i + 1}`), item));
   assert.match(asideOf(markup), /谁靠着第 3 段[\s\S]*防水排不上，拦着屋顶开工。[\s\S]*在「防水层」/);
   assert.match(asideOf(draw({ source: 'c-brief-1120', said: 'p2' })), /第 2 段反对谁[\s\S]*它反对这句/);
   assert.match(draw({ source: 'k-blog-0808' }), /没有话靠它/);
   assert.doesNotMatch(draw({ source: 'k-blog-0808' }), /<aside/);
   assert.match(draw({ source: 'gone' }), /这份原件找不到了/);
-  const source = sample.readSource({ sourceRef: notice.ref }) as Source;
-  assert.equal(passageOf(source, notice.leans, null, false), null, 'a phone opens nothing by itself');
-  assert.deepEqual(leanCount(notice.leans.filter(lean => lean.said === 'seal-roof-2/v1')), { supports: 1, opposes: 0 }, 'one sentence on two passages counts once');
-  for (const lean of rows.flatMap(row => row.leans)) if (lean.page) assert.notEqual(spotOf(pageOf(lean.page.ref.objectId), lean.said, false), null, lean.text);
+  const source = sample.readSource({ sourceRef: ref });
+  assert.equal(passageOf(source, leans!, null, false), null, 'a phone opens nothing by itself');
+  assert.deepEqual(leanCount(leans!.filter(lean => lean.said === 'seal-roof-2/v1')), { supports: 1, opposes: 0 }, 'one sentence on two passages counts once');
+  for (const lean of rows.flatMap(row => row.leans!)) if (lean.page) assert.notEqual(spotOf(pageOf(lean.page.ref.objectId), lean.said, false), null, lean.text);
 });
 
 test('every view of the contract demo draws', () => {
-  const ids = demo.data.now.goBackTo.map(stop => stop.asOf), pages = demo.listPages() as PageRow[], sources = demo.listSources({}) as SourceRow[];
+  const ids = demo.data.now.goBackTo.map(stop => stop.asOf), pages = demo.listPages(demo.data), sources = demo.listSources(demo.data);
   for (const wide of [true, false]) {
     const views: Shown[] = [{}, { picked: { kind: 'changes' } }, { picked: { kind: 'review' } }, ...ids.map(at => ({ at })), { list: 'questions' }, { list: 'pages' }, { list: 'pages', by: 'name' }, { list: 'sources' }, { list: 'sources', by: 'who' },
       ...demo.data.now.nodes.map((node): Shown => ({ picked: { kind: 'node', id: node.id } })), ...demo.data.now.edges.map((edge): Shown => ({ picked: { kind: 'line', id: lineId(edge) } })),
       ...pages.map(({ pageRef }) => ({ page: pageRef.objectId })), ...sources.map(({ ref }): Shown => ({ open: [{ kind: 'source', id: `${ref.objectId}/${ref.versionId}`, said: null }] }))];
-    for (const view of views) { const markup = draw(view, wide, demo); assert.match(markup, /示例，内容是编的/); assert.doesNotMatch(markup, /undefined|NaN|\[object|找不到了|没取到/); }
+    for (const view of views) { const markup = draw(view, wide, demo); assert.match(markup, /示例，内容是编的/); assert.doesNotMatch(markup, /undefined|NaN|\[object|找不到了|没读到/); }
   }
   for (const { asOf } of demo.data.now.goBackTo) for (const { name, pageRef } of (demo.readMap({ questionId: demo.data.now.question.id, asOf }) as DriverMap).nodes) if (pageRef) {
     const page = demo.readPage({ pageId: pageRef.objectId, asOf }) as Page;
     assert.equal(page.title, name, asOf);
     assert.ok(page.sentences.every(sentence => !sentence.claim || Date.parse(sureClaim(demo.data, sentence.claim).times.learned) <= Date.parse(asOf)), `${name} on ${asOf} says nothing learned later`);
-    assert.doesNotMatch(draw({ at: asOf, page: pageRef.objectId }, true, demo), /undefined|NaN|没取到/);
+    assert.doesNotMatch(draw({ at: asOf, page: pageRef.objectId }, true, demo), /undefined|NaN|没读到/);
   }
 });
 
@@ -450,7 +453,7 @@ test('a claim or a question the lists do not have yet costs its own row, not the
   for (const wide of [true, false]) for (const view of views) assert.doesNotMatch(draw(view, wide, torn), /没画出来|undefined|NaN/, JSON.stringify(view));
   assert.ok(draw({}, true, torn).includes('data-spot="line:seal-roof-2/v1"'), 'the line is still drawn');
   assert.match(draw({}, true, torn), /防水层拦着能用的屋顶。这条刚变了。影响大/);
-  for (const wide of [true, false]) for (const picked of [{ kind: 'line', id: 'seal-roof-2/v1' }, { kind: 'node', id: 'question:water-who' }] as const) assert.match(draw({ picked }, wide, torn), /这条刚变了，正在重取/);
+  for (const wide of [true, false]) for (const picked of [{ kind: 'line', id: 'seal-roof-2/v1' }, { kind: 'node', id: 'question:water-who' }] as const) assert.match(draw({ picked }, wide, torn), /这条刚变了，正在重读/);
 });
 
 test('after reading again, a picked line is the newer version of the same claim', () => {
@@ -490,7 +493,7 @@ test('every quotation opens a source with that passage marked, on every day', ()
       const at = asOf === data.now.asOf ? null : asOf, map = at === null ? data.now : readMap({ questionId: data.now.question.id, asOf }) as DriverMap, cites: Cite[] = [];
       const take = (ref: ClaimRef | null, deep = 0) => { const claim = claimOf(data, ref); if (!claim || deep > 3) return; cites.push(...claim.supports, ...claim.opposes, ...claim.view ? [claim.view.saidIn] : []); for (const under of claim.because) take(under, deep + 1); };
       for (const edge of map.edges) take(edge.claim);
-      const ids = new Set([...map.nodes.flatMap(node => node.pageRef?.objectId ?? []), ...at === null ? (listPages() as PageRow[]).map(row => row.pageRef.objectId) : []]);
+      const ids = new Set([...map.nodes.flatMap(node => node.pageRef?.objectId ?? []), ...at === null ? (listPages(data)).map(row => row.pageRef.objectId) : []]);
       for (const pageId of ids) for (const sentence of (readPage({ pageId, ...at !== null && { asOf } }) as Page).sentences) { cites.push(...sentence.cites); take(sentence.claim); }
       for (const cite of cites) {
         const key = `${asOf} ${keyOf(cite)}`;
@@ -506,21 +509,21 @@ test('every quotation opens a source with that passage marked, on every day', ()
 });
 
 test('a source opened on a past day shows what leaned on it then', () => {
-  const at = '2025-12-04', rows = (asOf?: string) => sample.listSources({ asOf }) as SourceRow[], count = (list: SourceRow[]) => list.reduce((sum, row) => sum + row.leans.length, 0);
-  assert.ok(count(rows(at)) > 0 && count(rows(at)) < count(rows()));
-  const row = rows(at).find(each => each.leans.length > 0)!, markup = draw({ at, source: row.ref.objectId, said: row.leans[0].passage });
+  const at = '2025-12-04', leans = (asOf?: string) => sample.readLeans({ data: home, asOf });
+  assert.ok(leans(at).length > 0 && leans(at).length < leans().length);
+  const [lean] = leans(at), markup = draw({ at, source: lean.source, said: lean.passage });
   assert.match(markup, /去年 12 月以为的/);
-  assert.ok(asideOf(markup).includes(row.leans[0].text));
-  assert.doesNotMatch(draw({ source: row.ref.objectId }), /以为的/);
+  assert.ok(asideOf(markup).includes(lean.text));
+  assert.doesNotMatch(draw({ source: lean.source }), /以为的/);
 });
 
-test('one source still opens when the list of sources is slow, fails, or never had it', () => {
-  const slow = draw({ source: 'a-notice-1014', said: 'p3' }, true, { ...sample, listSources: () => new Promise<never>(() => {}) });
-  assert.match(slow, /正在取谁靠着它/);
+test('one source still opens when what leans on it is slow, and one that was never there is said to be gone', () => {
+  const slow = draw({ source: 'a-notice-1014', said: 'p3' }, true, { ...sample, readLeans: () => new Promise<never>(() => {}) });
+  assert.match(slow, /正在读谁靠着它/);
   assert.equal(slow.slice(slow.indexOf('<ol'), slow.indexOf('</ol>')).split('<li>').length - 1, 9, 'every passage is there to read');
   assert.match(slow, /aria-current="true"[\s\S]*今年能排的工，已经排满了。/);
   assert.doesNotMatch(slow, /找不到了/);
-  assert.match(draw({ source: 'gone' }, true, { ...sample, listSources: () => new Promise<never>(() => {}) }), /正在取这份原件/);
+  assert.match(draw({ source: 'gone' }, true, { ...sample, listSources: () => new Promise<never>(() => {}) }), /正在读这份原件/);
   assert.match(draw({ source: 'gone' }), /这份原件找不到了/);
 });
 
@@ -639,7 +642,7 @@ test('only the claims this topic counts as under review are listed', () => {
 test('an answer that did not come is not called missing', () => {
   const markup = draw({ list: 'questions' }, true, { ...sample, data: { ...home, claims: home.claims.filter(claim => claim.text !== '新报名的，防水要排到明年春天。') } });
   const row = markup.slice(markup.indexOf('<strong>防水要排到什么时候？'));
-  assert.match(row.slice(0, row.indexOf('</li>')), /答案没取到/);
+  assert.match(row.slice(0, row.indexOf('</li>')), /答案没读到/);
   assert.doesNotMatch(row.slice(0, row.indexOf('</li>')), /还没有答案/);
 });
 
