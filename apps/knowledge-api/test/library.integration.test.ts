@@ -61,13 +61,17 @@ dbTest('an empty library opens on the day it is told, and only whoever started i
     assert.deepEqual([empty.status,empty.body.data.questions,empty.body.observedAt],[200,[],'2026-05-20T08:00:00.000Z']);
     const made=(await send('person','putQuestion',{text:'合成：轻土够吗',parent:null,about:[],from:'person',why:'synthetic',wrongClaim:null})).body;
     assert.deepEqual([made.data.question.createdAt,made.data.question.proposedBy],['2026-05-20T08:00:00.000Z',{principalId:'library-person',kind:'human',model:null}]);
-    assert.equal((await send('writer','takeQuestion',{taker:'synthetic',can:['find_sources'],leaseSeconds:3600})).body.data.assignment.lease.expiresAt,'2026-05-20T09:00:00.000Z');
+    const taken=Date.now(),ends=Date.parse((await send('writer','takeQuestion',{taker:'synthetic',can:['find_sources'],leaseSeconds:3600})).body.data.assignment.lease.expiresAt)-3_600_000;assert.ok(ends>=taken&&ends<=Date.now(),'whoever holds a question goes by the clock on the wall');
     assert.deepEqual(await states(),['taken']);
     const moved=await send('person','questions',all(),{date:'Fri, 01 Jan 2027 00:00:00 GMT','x-now':'2027-01-01'},'?now=2027-01-01');
     assert.equal(moved.body.observedAt,'2026-05-20T08:00:00.000Z','a caller cannot say what day it is');
     day='2026-07-05';
-    assert.deepEqual(await states(),['waiting'],'the lease ran out weeks ago');
+    assert.deepEqual(await states(),['taken'],'weeks later in the library, and still its hour');
     assert.deepEqual([await states({asOf:'2026-05-20T08:30:00.000Z'}),await states({asOf:'2026-05-19T00:00:00.000Z'})],[['taken'],[]],'and the past reads as it was');
-    await assert.rejects(openEmptyLibrary(pool,{projectId:library.projectId}),(error:any)=>error.code==='WRITER_AUTHORITY_CAS');
+    await assert.rejects(openEmptyLibrary(pool,{projectId:library.projectId}),(error:any)=>error.code==='LIBRARY_NOT_EMPTY');
+    // Also when nobody was ever named to write to it.
+    const old=`synthetic-${randomUUID()}`;await pool.query('INSERT INTO ccl_knowledge_projects(project_id) VALUES($1)',[old]);
+    await assert.rejects(openEmptyLibrary(pool,{projectId:old}),(error:any)=>error.code==='LIBRARY_NOT_EMPTY');
+    assert.equal((await pool.query('SELECT 1 FROM ccl_knowledge_writer_authority WHERE project_id=$1',[old])).rowCount,0);
   }finally{stop();await pool.end();await admin.query(`DROP SCHEMA "${schema}" CASCADE`);await admin.end();}
 });

@@ -3,7 +3,8 @@ import test from 'node:test';
 import {randomUUID} from 'node:crypto';
 import {ClaimSchema,DEFAULT_RULES,StateChangeSchema,confidenceOf,countIndependent,type Actor,type Cite,type Claim,type ClaimRef,type CountedSource,type HeardFrom,type Rules,type SourceFeatures} from '@commerce/knowledge-contracts/v2';
 import {SYNTHETIC_NOTICE,createDemo} from '@commerce/knowledge-contracts/v2/demo';
-import {aliasesOf,claimFingerprint,createClaimApplication,hiddenClaims,publishClaims,restateClaims,settleClaim,type ClaimLedger,type ClaimMove,type ClaimPort,type ClaimSubmission,type CountableSource,type SourceWant,type WrittenClaim} from '../src/claims.ts';
+import {aliasesOf,claimFingerprint,createClaimApplication,hiddenClaims,publishClaims,restateClaims,rulesIn,settleClaim,type ClaimLedger,type ClaimMove,type ClaimPort,type ClaimSubmission,type CountableSource,type SourceWant,type WrittenClaim} from '../src/claims.ts';
+import {KnowledgeError} from '@commerce/knowledge-core/types';
 import type {CapabilityContext} from '../src/sources.ts';
 import {seededRandom} from '../../../scripts/runtime/test-random.ts';
 
@@ -53,7 +54,10 @@ function library(sources:CountableSource[],options:{rules?:Rules;aliases?:Readon
   const publishAll=async(...submissions:ClaimSubmission[])=>{
     const {published,moves}=await publishClaims(submissions,options.scope??scope,ledger(),()=>({id:uuid(5,++state.made),version:uuid(6,state.made)}));keep(moves);return published;};
   const publish=async(draft:WrittenClaim,extra:Extra={})=>(await publishAll(submit(draft,extra)))[0]!;
-  return {state,publish,publishAll,
+  /** Whoever says which are refused gets the others in. */
+  const sort=async(...submissions:ClaimSubmission[])=>{const refused:[number,string][]=[],refs=submissions.map(()=>({id:uuid(5,++state.made),version:uuid(6,state.made)}));
+    const {published,moves}=await publishClaims(submissions,options.scope??scope,ledger(),index=>refs[index]!,(index,error)=>void refused.push([index,error.code]));keep(moves);return {published:published.map(claim=>claim.text),refused};};
+  return {state,publish,publishAll,sort,
     replace:(old:ClaimRef,why:NonNullable<Claim['replacedWhy']>,draft:WrittenClaim,extra?:Extra)=>publish({...draft,replaces:{claim:refOf(old),why}},extra),
     settle:(ref:ClaimRef,to:'withdrawn'|'came_true'|'came_false',by=reviewer)=>keep(settleClaim(refOf(ref),to,by,state.claims.map(item=>item.claim),new Date(state.at)))[0]!.claim,
     restate:async()=>keep(await restateClaims(ledger())),
@@ -179,6 +183,9 @@ test('a forecast that came true gets no new version that rests on itself',async(
   book.settle(guess,'came_true');
   const changed=await book.replace(fact,'has_changed',draftOf('合成事实改',{because:[refOf(why)]}));
   await assert.rejects(book.replace(guess,'more_support',guessed(refOf(changed),cite(1),cite(2))),code('CLAIM_LEANS_ON_REPLACED'),'fact, explanation and forecast would hold each other up');
+  // Where the gate says what it refuses, a circle is the writer's mistake like any other, and costs nobody else.
+  const circle=guessed(refOf(changed),cite(1),cite(2));
+  assert.deepEqual(await book.sort(submit(draftOf('合成别的')),submit({...circle,replaces:{claim:refOf(guess),why:'more_support'}}),submit(draftOf('合成又一条'))),{published:['合成别的','合成又一条'],refused:[[1,'CLAIM_LEANS_ON_REPLACED']]});
   assert.equal(book.now(why).state,'standing','a refusal moves nothing');
 });
 
@@ -295,6 +302,10 @@ test('hearsay is fetched hop by hop, by pointer, by name and by page, and each t
   assert.deepEqual([versions.sort(),publishers.sort()],[[1,2,4,5].map(index=>uuid(2,index)),['合成丙社']],'only names that somebody here published under, and not one who speaks in the very text it was read in');
   assert.equal((await library(chain).publish(draftOf('合成事实',{supports:[cite(1),cite(4),cite(5)]}))).independent,3,'without the page a name and a page are two, and neither leads on');
   assert.deepEqual([...aliasesOf([{objectId:'a',names:['一','同名','一']},{objectId:'b',names:['二','同名']}])],[['一','a'],['二','b']],'a name of two pages leads to neither');
+  const pages=[{objectId:'a',names:['一']},{objectId:'b',names:['二']}],leads=(...renamed:[string,string][])=>Object.fromEntries(aliasesOf(pages,renamed.map(([name,was])=>({name,was}))));
+  assert.deepEqual(leads(['一新','一'],['一更新','一新']),{一:'a',二:'b',一新:'a',一更新:'a'},'whatever a page was called later leads to that page');
+  assert.deepEqual(leads(['丙新','丙'],['丁新','丁'],['丙新','丁']),{一:'a',二:'b',丙:'丁',丙新:'丁',丁:'丁',丁新:'丁'},'without a page all of them lead to one of their names');
+  assert.deepEqual(leads(['一','二']),{一:'a',二:'b'},'two pages stay two');
   assert.deepEqual([...aliasesOf([{objectId:'a',names:['Synthetic  Ship','ＳＹＮＴＨＥＴＩＣ ship']}])],[['synthetic ship','a']],'one name, however it is written');
   // A source that passes on several others leads to none of them, but each of them may be who it was.
   const several=library([source(1,'合成甲',[from(2)],'report'),source(2,'合成乙',[own('合成丙'),own('合成丁'),own('合成戊')],'report'),...['合成丙','合成丁','合成戊'].map((name,at)=>source(at+3,name,[own(name)]))]);
@@ -456,6 +467,22 @@ test('two claims that speak against each other go in together, or neither does',
   const [top,mended]=await book.publishAll(submit(draftOf('合成新顶',{kind:'explanation',because:[refOf(no!)]})),submit(draftOf('合成说很少',{supports:[cite(2)],replaces:{claim:refOf(no!),why:'was_wrong'}})));
   assert.deepEqual([top!.state,mended!.state,await book.restate()],['needs_review','standing',[]]);
   await assert.rejects(book.publishAll(...both(cite(1))),code('CLAIM_ALREADY_REPLACED',409));
+});
+
+test('where the gate says what it refuses, only that and whatever leans on it stays out',async()=>{
+  const book=library(two()),ahead=(index:number)=>({id:uuid(5,index),version:uuid(6,index)});
+  const {published,refused}=await book.sort(submit(draftOf('合成一')),submit(draftOf('合成二',{supports:[cite(1,9)]})),submit(draftOf('合成三',{kind:'explanation',because:[ahead(2)]})),
+    submit(draftOf('合成四',{kind:'explanation',because:[ahead(1)]})),submit(draftOf('合成五'),{reviewedDraft:'0'.repeat(64)}));
+  assert.deepEqual([published,refused],[['合成一','合成四'],[[1,'CLAIM_PASSAGE_UNKNOWN'],[2,'CLAIM_BASIS_UNKNOWN'],[4,'CLAIM_REVIEWED_ANOTHER_DRAFT']]]);
+  assert.deepEqual(book.state.claims.map(({claim})=>claim.text),published,'and nothing of the others was written');
+  for(const fault of [new Error('synthetic break'),new KnowledgeError('SYNTHETIC_BREAK','synthetic break',503)])await assert.rejects(publishClaims([submit(draftOf('合成'))],scope,{claims:[],aliases:new Map(),rules:DEFAULT_RULES,now:new Date(T0),signed:[],
+    sources:async()=>{throw fault;}},()=>ahead(1),()=>assert.fail('a fault of ours is no verdict on a claim')),/synthetic break/);
+});
+
+test('one kind of model may check itself only in a space that is named',()=>{
+  const named=['synthetic-open'];
+  assert.deepEqual([rulesIn(DEFAULT_RULES,named,{spaceId:'synthetic-open'}),rulesIn(DEFAULT_RULES,named,{spaceId:'synthetic-open-2'}),rulesIn(DEFAULT_RULES,[],{spaceId:'synthetic-open'})],
+    [{...DEFAULT_RULES,reviewerModel:'may_match'},DEFAULT_RULES,DEFAULT_RULES]);
 });
 
 test('hearsay does not pass through a source that was taken back',async()=>{

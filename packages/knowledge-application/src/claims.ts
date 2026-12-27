@@ -53,6 +53,8 @@ export interface ClaimLookup {
   find(context:ReadContext,ref:ClaimRef):Promise<{text:string}|null>;
   /** By passage of this exact version, the claims it supports, without those replaced or withdrawn. */
   leaningOn(context:ReadContext,sourceRef:KnowledgeRef):Promise<ReadonlyMap<string,readonly ClaimRef[]>>;
+  /** Every claim that is neither replaced, withdrawn nor judged. */
+  inForce(context:ReadContext):Promise<Claim[]>;
 }
 
 const DAY=86_400_000;
@@ -109,11 +111,20 @@ function below(claim:Pick<Claim,'because'>,latest:(ref:ClaimRef)=>Claim|null):Cl
   return [...found.values()];
 }
 
-/** Every name of a page leads to that page, however it is written, and a name that two pages share leads to neither. */
-export function aliasesOf(pages:readonly {objectId:string;names:readonly string[]}[]):Map<string,string>{
-  const owners=new Map<string,Set<string>>();
+/**
+ * Every name of a page leads to that page, however it is written, and a name that two pages share leads to neither. Names that a source says are one
+ * and the same lead to one place, to their page if they have just one. Two voices taken for one only ever count for less.
+ */
+export function aliasesOf(pages:readonly {objectId:string;names:readonly string[]}[],renamed:readonly {name:string;was:string}[]=[]):Map<string,string>{
+  const owners=new Map<string,Set<string>>(),same=new Map<string,Set<string>>();
   for(const {objectId,names} of pages)for(const name of names.map(nameKey))owners.set(name,(owners.get(name)??new Set()).add(objectId));
-  return new Map([...owners].flatMap(([name,ids])=>ids.size===1?[[name,[...ids][0]!] as const]:[]));
+  for(const {name,was} of renamed){const all=new Set([name,was].map(nameKey).flatMap(item=>[item,...same.get(item)??[]]));for(const item of all)same.set(item,all);}
+  const leads=new Map([...owners].flatMap(([name,ids])=>ids.size===1?[[name,[...ids][0]!] as const]:[]));
+  for(const names of new Set(same.values())){
+    const ids=new Set([...names].flatMap(name=>[...owners.get(name)??[]]));
+    if(ids.size<2)for(const name of names)leads.set(name,[...ids][0]??[...names].sort()[0]!);
+  }
+  return leads;
 }
 /**
  * All that `countIndependent` may look at for `cites`: the cited sources, every copy of them, and hop by hop wherever a passage may lead, which is a
@@ -261,13 +272,16 @@ export async function publishClaim({draft:handedIn,searchedAgainst,reviewedBy,re
 }
 /**
  * Several at once: one after the other, each seeing those before it, and all of them or none. Two claims that speak against each other go in like
- * this, each with the passage against it.
+ * this, each with the passage against it. With `turnedAway` the gate keeps out only what it refuses, and so whatever leans on that, and tells which.
  */
-export async function publishClaims(submissions:readonly ClaimSubmission[],scope:Scope,ledger:ClaimLedger,make:()=>ClaimRef):Promise<{published:Claim[];moves:ClaimMove[]}>{
+export async function publishClaims(submissions:readonly ClaimSubmission[],scope:Scope,ledger:ClaimLedger,make:(index:number)=>ClaimRef,
+  turnedAway?:(index:number,error:KnowledgeError)=>void):Promise<{published:Claim[];moves:ClaimMove[]}>{
   const held=new Map(ledger.claims.map(item=>[keyOf(item.claim),item])),moves:ClaimMove[]=[],made:ClaimRef[]=[];
   for(const [index,submission] of submissions.entries()){
-    const next=await publishClaim(submission,scope,{...ledger,claims:[...held.values()]},make()).catch((error:unknown)=>{
+    const next=await publishClaim(submission,scope,{...ledger,claims:[...held.values()]},make(index)).catch((error:unknown)=>{
+      if(turnedAway&&error instanceof KnowledgeError&&error.status<500){turnedAway(index,error);return null;}
       throw error instanceof KnowledgeError&&submissions.length>1?new KnowledgeError(error.code,`Claim ${index+1} of ${submissions.length}: ${error.message}`,error.status):error;});
+    if(!next)continue;
     for(const {claim} of next)held.set(keyOf(claim),{claim,publishedAt:held.get(keyOf(claim))?.publishedAt??ledger.now.toISOString()});
     moves.push(...next);made.push(next[0]!.claim);
   }
@@ -309,12 +323,14 @@ export function hiddenClaims(claims:readonly (ClaimRef&{sources:readonly string[
   return hidden;
 }
 
+/** The rules as they hold in one space: its owner may let a model check what its own kind wrote. Two principals it takes there as well. */
+export const rulesIn=(rules:Rules,sameModelSpaces:readonly string[],{spaceId}:Pick<Scope,'spaceId'>):Rules=>sameModelSpaces.includes(spaceId)?{...rules,reviewerModel:'may_match'}:rules;
 /** One ledger per space: every version of every claim, frozen, with what a program works out about it beside it. */
 export function createClaimApplication(options:{port:ClaimPort;rules?:Rules;
-  /** Spaces whose owner lets a model check what its own kind wrote. Two principals it takes there as well. */
+  /** Spaces whose owner lets a model check what its own kind wrote. */
   sameModelSpaces?:readonly string[]}){
   const {port,rules=DEFAULT_RULES,sameModelSpaces=[]}=options;
-  const rulesOf=({scope}:ReadContext):Rules=>sameModelSpaces.includes(scope.spaceId)?{...rules,reviewerModel:'may_match'}:rules;
+  const rulesOf=({scope}:ReadContext):Rules=>rulesIn(rules,sameModelSpaces,scope);
   function mayRead(context:CapabilityContext,purpose:string){authorizeCapability(context,'claims:read');
     if(purpose!==context.purpose)throw new KnowledgeError('PURPOSE_MISMATCH','Requested purpose differs from authenticated context',403);}
   return {

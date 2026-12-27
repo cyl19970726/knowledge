@@ -205,7 +205,7 @@ dbTest('the same key answers the same and stores once; another version, another 
   assert.deepEqual((await send('finder','putBack',body,{key})).body.data,first.body.data,'and the first key still answers the same');
 }));
 
-dbTest('a source handed in for a question needs that question here, and a lease that still holds it',{timeout:90_000},async()=>withLibrary(async({pool,clock,send})=>{
+dbTest('a source handed in for a question needs that question here, and a lease that still holds it',{timeout:90_000},async()=>withLibrary(async({pool,clock,send,config,contextOf})=>{
   const ask=async(text:string,space?:string)=>(await send('finder','putQuestion',{text,parent:null,about:[],from:'unknown',why:'synthetic',wrongClaim:null},{space})).body.data.question as Question;
   const elsewhere=await ask('合成：别处的题',OTHER),first=await ask('合成：第一道'),second=await ask('合成：第二道');
   const take=async()=>(await send('finder','takeQuestion',{taker:'synthetic-finder',can:['find_sources'],leaseSeconds:60})).body.data.assignment as {question:Question;lease:{id:string}};
@@ -219,9 +219,11 @@ dbTest('a source handed in for a question needs that question here, and a lease 
   await stored(send,'finder',handIn({questionId:one.question.id}));
   const key=randomUUID(),body=handIn({questionId:one.question.id,leaseId:one.lease.id}),ref=await stored(send,'finder',body,{key});
   assert.deepEqual(await rows(pool,'questions'),ledger,'the question is not moved on');
-  clock.at+=MINUTE;
-  assert.deepEqual(await refused(one.question.id,one.lease.id),[409,'QUESTION_LEASE_INVALID'],'the minute is over');
-  assert.deepEqual(await stored(send,'finder',body,{key}),ref,'a repeat is not judged by a lease that has ended since');
+  clock.at+=1000*MINUTE;assert.deepEqual(await stored(send,'finder',body,{key}),ref);
+  await stored(send,'finder',handIn({questionId:one.question.id,leaseId:one.lease.id}));
+  const port=(later:number)=>createPgLibrarySources(pool,{writerGrant:config.writerGrant!,realNow:()=>Date.now()+later}),given=()=>({title:'合成的标题',source:sourceOf(),features:{},questionId:one.question.id,leaseId:one.lease.id}),mine=given(),finder=contextOf('finder'),again=randomUUID(),quiet=()=>undefined;
+  const there=await port(0).put(finder,mine,again,quiet);await assert.rejects(port(MINUTE).put(finder,given(),randomUUID(),quiet),(error:{code?:string})=>error.code==='QUESTION_LEASE_INVALID','the minute is over, by the clock on the wall');
+  assert.deepEqual(await port(MINUTE).put(finder,mine,again,quiet),there,'a repeat is not judged by a lease that has ended since');
 }));
 
 dbTest('without the right, the space, the purpose or a place among the readers there is nothing to write or read',{timeout:90_000},async()=>withLibrary(async({pool,config,send,start,contextOf})=>{
@@ -298,7 +300,7 @@ dbTest('what a stored source sets off sees it, may write, and catches up under t
     await questions.put(who,{text:'合成：由原件引出的题',parent:null,about:[],from:'unknown',why:'synthetic'},null);
     if(broken)throw new Error('synthetic break');return job;};
   const {question}=await questions.put(context,{text:'合成：原件要答的题',parent:null,about:[],from:'unknown',why:'synthetic'},null);
-  const putBack=createPutBack({port:createPgLibrarySources(pool,{writerGrant,now}),onStored}),request={...handIn({questionId:question.id}),what:'source'} as Parameters<typeof putBack>[1],key=randomUUID();
+  const putBack=createPutBack({port:createPgLibrarySources(pool,{writerGrant}),onStored}),request={...handIn({questionId:question.id}),what:'source'} as Parameters<typeof putBack>[1],key=randomUUID();
   await assert.rejects(putBack(context,request,key),(error:any)=>error.code==='PUT_BACK_UNFINISHED'&&error.commitStatus==='committed');
   broken=false;const answer=await putBack(context,request,key);assert.ok(answer.what==='source');assert.deepEqual(answer.job,job);
   const item={sourceRef:answer.sourceRef,questionId:question.id,leaseId:null};assert.deepEqual(seen,[[item,1],[item,1]]);

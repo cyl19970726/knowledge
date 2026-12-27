@@ -15,18 +15,18 @@ import {currentPageReader} from '../src/v2-questions.ts';
 const url=readTestDatabase(),dbTest=url?test:test.skip;
 const T0=Date.parse('2026-11-20T00:00:00.000Z'),MINUTE=60_000;
 const code=(value:string)=>(error:unknown)=>!!error&&typeof error==='object'&&'code' in error&&error.code===value;
-const seedOf=(text:string,extra:Partial<QuestionSeed>={}):QuestionSeed=>({text,parent:null,about:[],from:'unknown',why:'synthetic',...extra});
+const seedOf=(text:string,extra:Partial<QuestionSeed>={}):QuestionSeed=>({text,parent:null,about:[],from:'unknown',why:'synthetic',...extra.impact?{impactWhy:'合成'}:{},...extra});
 const want=(extra:Partial<{taker:string;leaseSeconds:number}>={})=>({taker:'synthetic-taker',can:['find_sources' as const],leaseSeconds:60,...extra});
 type Seed=Awaited<ReturnType<typeof seedKnowledgeSyntheticFixture>>;
-async function withLibrary(run:(library:{pool:pg.Pool;seed:Seed;clock:{at:number};context:CapabilityContext;questions:ReturnType<typeof createQuestionApplication>})=>Promise<void>){
+async function withLibrary(run:(library:{pool:pg.Pool;seed:Seed;clock:{at:number;ahead:number};context:CapabilityContext;questions:ReturnType<typeof createQuestionApplication>})=>Promise<void>){
   const admin=new pg.Pool({connectionString:url!,max:2}),schema=`v2_questions_${randomUUID().replaceAll('-','')}`;
   await admin.query(`CREATE SCHEMA "${schema}"`);const pool=new pg.Pool({connectionString:url!,max:10,options:`-c search_path=${schema}`});
   try{
-    const seed=await seedKnowledgeSyntheticFixture(pool,`synthetic-${randomUUID()}`),clock={at:T0};
+    const seed=await seedKnowledgeSyntheticFixture(pool,`synthetic-${randomUUID()}`),clock={at:T0,ahead:0};
     await migrateKnowledgeReadReceipts(pool);await migrateQuestions(pool);
     const store=createKnowledgeStore(pool,{writerGrant:seed.writerGrant});
     const reader=createKnowledgeApplication({store,receipts:createPgKnowledgeReceiptPort(pool),sources:createPgSourceRegistry(pool,{writerGrant:seed.writerGrant})});
-    const questions=createQuestionApplication({port:createPgQuestions(pool,{writerGrant:seed.writerGrant,now:()=>new Date(clock.at)}),readPage:currentPageReader(store,reader),readClaim:createPgClaimLookup(pool).find});
+    const questions=createQuestionApplication({port:createPgQuestions(pool,{writerGrant:seed.writerGrant,now:()=>new Date(clock.at),realNow:()=>clock.at-clock.ahead}),readPage:currentPageReader(store,reader),readClaim:createPgClaimLookup(pool).find});
     const context:CapabilityContext={scope:{projectId:seed.projectId,spaceId:seed.spaceId},principal:{...seed.principal,actor:{kind:'service',model:null}},purpose:'exploration_reading',
       authorization:{actions:['questions:read','questions:write','questions:take'],adapterIds:[],rightsPolicyIds:[]}};
     await run({pool,seed,clock,context,questions});
@@ -223,6 +223,31 @@ dbTest('a question that is being digested when its worker dies comes back by its
   });
 });
 
+dbTest('the day of the library moves nobody’s lease, and digesting that never ends well is put aside',{timeout:90_000},async()=>{
+  await withLibrary(async({pool,clock,context,questions})=>{
+    const {internal}=questions,DAY=24*60*MINUTE,{question}=await internal.put(context,seedOf('合成：换日子')),list=async(asOf?:number)=>(await questions.questions(context,{purpose:context.purpose,limit:1,...asOf?{asOf:new Date(asOf).toISOString()}:{}})).questions[0]!.state;
+    const take=async()=>(await internal.take(context,want())).assignment!,first=await take();
+    clock.at+=DAY;clock.ahead+=DAY;assert.equal(await list(),'taken','a day later in the library, and not a second for whoever holds it');
+    assert.equal((await internal.renew(context,question.id,first.lease.id,60)).lease!.expiresAt,new Date(T0+MINUTE).toISOString(),'by the clock on the wall');
+    clock.at+=2*MINUTE;assert.equal(await list(),'waiting');assert.deepEqual([await list(T0+DAY+MINUTE-1),await list(T0+DAY+MINUTE)],['taken','waiting'],'written down in the time of the library');
+    const {modelCallsPerRound,secondsPerCall}=DEFAULT_RULES.limits,die=async()=>{const {lease}=await take();await internal.handBack(context,question.id,lease.id);clock.at+=modelCallsPerRound*secondsPerCall*1000;return list();};
+    assert.deepEqual([await die(),await die()],['waiting','waiting']);
+    const {lease}=await take();await internal.handBack(context,question.id,lease.id);await internal.lookAgain(context,question.id,lease.id,true);
+    assert.deepEqual([await die(),await die(),await die()],['waiting','waiting','parked'],'three in a row, and one that came to an end starts the count over');
+    assert.equal((await internal.put(context,seedOf('合成：换日子',{from:'person'}))).question.state,'waiting');assert.equal(await die(),'waiting','asked for again it gets as many tries');
+    assert.deepEqual((await pool.query('SELECT lost_digests FROM ccl_knowledge_questions')).rows,[{lost_digests:1}]);
+  });
+});
+dbTest('a question further down counts for less, and a model moves that by one step if it says why',{timeout:90_000},async()=>{
+  await withLibrary(async({pool,context,questions:{internal}})=>{
+    let parent:string|null=null;const impacts:number[]=[];
+    for(let step=0;step<4;step++){const {question}=await internal.put(context,seedOf(`合成：第 ${step} 层`,{parent}));parent=question.id;impacts.push(question.impact);}
+    assert.deepEqual(impacts,[2,2,1,1]);
+    const said=async(text:string,extra:Partial<QuestionSeed>)=>(await internal.put(context,seedOf(text,{parent,...extra}))).question;
+    const high=await said('合成：说很要紧',{impact:3});assert.equal(high.impact,2,'one step at most');assert.equal((await said('合成：没说为什么',{impact:3,impactWhy:undefined})).impact,1);
+    assert.deepEqual((await pool.query('SELECT impact_why FROM ccl_knowledge_questions WHERE id=$1',[high.id])).rows,[{impact_why:'合成'}]);
+  });
+});
 dbTest('merging needs the same words about the same thing, keeps every reason, and lets a mistake reopen an answer',{timeout:90_000},async()=>{
   await withLibrary(async({pool,clock,context,questions:{internal}})=>{
     const about=(name:string)=>({about:[{name,pageRef:null}]}),text='合成：哪天开工';
