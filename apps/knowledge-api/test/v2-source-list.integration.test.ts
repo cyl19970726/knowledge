@@ -168,6 +168,15 @@ dbTest('a cursor opens one list for one reader, and carries nothing from which t
   assert.deepEqual(await refused('library-person',{cursor:'synthetic'}),invalid);
 }));
 
+dbTest('a cursor made by hand does not tell a source this reader may not see from one that does not exist',options,async()=>withLibrary(async({source,list})=>{
+  const closed=['library-writer','library-reviewer','library-person'],made=[(await source()).objectId];
+  const shut=await source({readers:closed}),there=await source({space:OTHER_SPACE,readers:closed});made.push((await source()).objectId,(await source()).objectId);
+  const held=JSON.parse(Buffer.from((await list('synthetic-outsider',{limit:1})).nextCursor!,'base64url').toString());
+  const after=async(id:string)=>ids((await list('synthetic-outsider',{cursor:Buffer.from(JSON.stringify({...held,after:id})).toString('base64url')})).sources);
+  assert.deepEqual(await after(made[1]!),[made[2]]);
+  for(const id of [shut.objectId,there.objectId])assert.deepEqual(await after(id),await after(randomUUID()));
+}));
+
 dbTest('a source taken back between two pages, also the one the cursor stands on, costs no other its place',options,async()=>withLibrary(async({source,walk,withdraw})=>{
   const made:KnowledgeRef[]=[];for(let n=0;n<6;n++)made.push(await source());
   // The first page ends on the second source and the second on the fourth: one is taken back under the cursor, one that has been listed and one still to come.

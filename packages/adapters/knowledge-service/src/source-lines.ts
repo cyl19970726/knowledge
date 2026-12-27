@@ -14,7 +14,7 @@ interface LineRow {object_id:string;version_id:string;digest:string;cut:number;f
  * One row for each source this reader may read, behind the same gate as `readSource`, in the order in which the sources first came in. A writer holds
  * the project lock while it numbers its event, so whatever comes in while someone is paging lands after every page already read.
  * `after` is the last one already listed, or empty. Its place is looked up here, so that the cursor carries no number from which to tell what lies between,
- * and it is found also when that source may no longer be read.
+ * and it is found also when that source was taken back. One that was never this reader's, put into a cursor by hand, answers as one that does not exist.
  * With `asOf` it is the version that was newest then; who may read it is asked of today, as everywhere.
  */
 async function lineRows(db:Queryable,{scope,principal}:ReadContext,asOf:string|null,after:string,limit:number):Promise<LineRow[]>{
@@ -25,7 +25,7 @@ async function lineRows(db:Queryable,{scope,principal}:ReadContext,asOf:string|n
       FROM ccl_knowledge_events WHERE project_id=$1 AND kind='SourceRegistered' GROUP BY 1),
     heads AS MATERIALIZED (SELECT object_id,head_version FROM ccl_knowledge_source_heads WHERE project_id=$1 AND space_id=$2 AND NOT revoked AND readers ? $3),
     listed AS MATERIALIZED (SELECT h.object_id,COALESCE(e.first,0) AS came,CASE WHEN $4::timestamptz IS NULL THEN h.head_version ELSE e.then_version END AS wanted
-      FROM heads h LEFT JOIN came e ON e.object_id=h.object_id WHERE (COALESCE(e.first,0),h.object_id)>(COALESCE((SELECT first FROM came WHERE object_id=$5),0),$5::text))
+      FROM heads h LEFT JOIN came e ON e.object_id=h.object_id WHERE (COALESCE(e.first,0),h.object_id)>(COALESCE((SELECT c.first FROM came c JOIN ccl_knowledge_source_heads o ON o.project_id=$1 AND o.space_id=$2 AND o.object_id=c.object_id AND o.readers ? $3 WHERE c.object_id=$5),0),$5::text))
     SELECT v.object_id,v.version_id,h.came,v.payload->>'contentDigest' AS digest,COALESCE(v.passage_cut,1) AS cut,f.features,f.title,p.text AS opening,
       CASE WHEN f.features IS NULL THEN v.payload END AS payload,CASE WHEN f.features IS NULL OR f.title IS NULL AND p.text IS NULL THEN v.payload #>> '{custody,text}' END AS text
     FROM listed h JOIN LATERAL ${its('ccl_knowledge_source_versions')} v ON ${cuttable}
