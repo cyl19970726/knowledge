@@ -10,10 +10,11 @@ const time = (date: string) => Date.parse(date);
 /**
  * The topic when none is named: the first question that a person asked and that hangs under no other. The library asks some by itself that hang under none either, and one of those may be older;
  * it stands in only where no person asked. It goes by who asked, not by the lane: once something about it is found wrong, a topic is in another lane. That a claim is wrong is no topic.
+ * One that the library came up with and a person asked again keeps its old place in the list, so it does not go before what a person asked first.
  */
 export const firstTopic = (questions: Question[]): Question | undefined => {
-  const top = questions.filter(question => question.parent === null);
-  return top.find(({ from, wrongClaim }) => (from === 'person' || from === 'chat') && wrongClaim === null) ?? top[0];
+  const top = questions.filter(question => question.parent === null), asked = top.filter(({ from, wrongClaim }) => (from === 'person' || from === 'chat') && wrongClaim === null);
+  return asked.find(question => question.cameFrom === null) ?? asked[0] ?? top[0];
 };
 
 /**

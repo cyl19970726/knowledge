@@ -12,6 +12,7 @@ import { wantedDays } from '../src/driver-map/days.ts';
 import { byKey, find, follows, landing, settle, type Place } from '../src/driver-map/focus.ts';
 import { Guard } from '../src/driver-map/Guard.tsx';
 import { demoLibrary } from '../src/driver-map/demo.ts';
+import { QuestionDetail } from '../src/driver-map/Evidence.tsx';
 import { homeOf } from '../src/driver-map/home.ts';
 import { letterOf } from '../src/driver-map/letters.ts';
 import { linkedPages, spotOf } from '../src/driver-map/PageView.tsx';
@@ -385,6 +386,9 @@ test('a question that the library came up with while it read a source does not s
   assert.equal(askedWhere({ from: 'unknown', cameFrom: null }), '页上写着还不知道');
   assert.equal(askedWhere({ from: 'unknown', cameFrom: made }), '原件里没说清的');
   for (const [from, words] of [['person', '你出的'], ['chat', '聊出来的'], ['forecast_due', '预测到期']] as const) assert.equal(askedWhere({ from, cameFrom: made }), words, 'where else it came from says more');
+  const drawn = (cameFrom: typeof made | null) => renderToStaticMarkup(<QuestionDetail question={{ ...home.questions[0], from: 'unknown', cameFrom }} />);
+  assert.match(drawn(made), /从哪来<\/dt><dd>原件里没说清的</);
+  assert.match(drawn(null), /从哪来<\/dt><dd>页上写着还不知道</);
 });
 
 test('pages are found by the round that changed them or by the first letter, sources by day or by publisher', () => {

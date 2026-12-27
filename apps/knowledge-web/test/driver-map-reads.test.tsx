@@ -118,8 +118,8 @@ test('a library with nothing in it says that there is nothing yet, without a but
 });
 
 test('without a topic named, the page is about what a person asked, also where the library had asked something by itself before', async () => {
-  const [topic] = first.questions, own = { ...topic, id: '00000009-0000-4000-8000-000000000001', from: 'unknown' as const, lane: 'self' as const }, wrong = { ...topic, id: 'wrong', lane: 'fix' as const, wrongClaim: { id: 'c', version: 'c1' } }, reopened = { ...topic, id: 'reopened', lane: 'fix' as const }, later = { ...topic, id: 'later' }, under = { ...topic, id: 'under', parent: topic.id };
-  for (const [listed, id] of [[[own, wrong, under, topic, later], topic.id], [[own, reopened, later], 'reopened'], [[own, wrong], own.id], [[under], undefined], [[], undefined]] as const) assert.equal(firstTopic([...listed])?.id, id);
+  const [topic] = first.questions, own = { ...topic, id: '00000009-0000-4000-8000-000000000001', from: 'unknown' as const, lane: 'self' as const }, wrong = { ...topic, id: 'wrong', lane: 'fix' as const, wrongClaim: { id: 'c', version: 'c1' } }, reopened = { ...topic, id: 'reopened', lane: 'fix' as const }, later = { ...topic, id: 'later' }, again = { ...topic, id: 'again', cameFrom: { claim: { id: 'c', version: 'c1' }, sourceRef: topic.pageRef! } }, under = { ...topic, id: 'under', parent: topic.id };
+  for (const [listed, id] of [[[own, wrong, under, topic, later], topic.id], [[own, reopened, later], 'reopened'], [[again, topic], topic.id], [[own, again], 'again'], [[own, wrong], own.id], [[under], undefined], [[], undefined]] as const) assert.equal(firstTopic([...listed])?.id, id);
   const { library } = over({}, { ...demo, questions: async () => [own, ...first.questions] });
   assert.deepEqual((await readHome(library, null)).topic, first.topic);
   assert.equal((await readHome(library, own.id)).topic.id, own.id, 'one that is named is read all the same');
