@@ -73,4 +73,6 @@ export interface SourceFeaturePort {
   propose(context:CapabilityContext,sourceRef:KnowledgeRef,proposal:FeatureProposal,key:string):Promise<FeatureProposalResult>;
   /** Null unless the caller may read the managed copy itself. `passages` leaves the others out of the answer. */
   readSource(context:ReadContext,sourceRef:KnowledgeRef,passages?:readonly string[]):Promise<Source|null>;
+  /** Those among these that `readSource` would not give the caller: closed to them, taken back, or not there. */
+  unreadable(context:ReadContext,refs:readonly KnowledgeRef[]):Promise<KnowledgeRef[]>;
 }

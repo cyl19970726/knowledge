@@ -13,8 +13,9 @@ const cuttable=`v.payload #>> '{custody,mode}'='managed_copy' AND v.payload->>'s
 /** A null `passage_cut` marks a source stored before cuts were recorded: it belongs to cut 1 whatever the current version is. */
 const cutOf='COALESCE(v.passage_cut,1)';
 /** The one gate in front of a source's own words. $1..$4 name the exact version, $5 the reader. */
-const readableVersion=`FROM ccl_knowledge_source_versions v JOIN ccl_knowledge_source_heads h USING(project_id,space_id,object_id)
-      WHERE v.project_id=$1 AND v.space_id=$2 AND v.object_id=$3 AND v.version_id=$4 AND NOT h.revoked AND h.readers ? $5 AND ${cuttable}`;
+const readable=(which:string)=>`FROM ccl_knowledge_source_versions v JOIN ccl_knowledge_source_heads h USING(project_id,space_id,object_id)
+      WHERE v.project_id=$1 AND v.space_id=$2 AND ${which} AND NOT h.revoked AND h.readers ? $5 AND ${cuttable}`;
+const readableVersion=readable('v.object_id=$3 AND v.version_id=$4');
 
 /** Derived rows: they can be deleted and cut again. What makes that repeatable, `passage_cut`, lives with the source version. */
 export async function migrateSourcePassages(pool:Pool):Promise<void>{await pool.query(`
@@ -65,6 +66,13 @@ export async function readableSource(db:Pick<PoolClient,'query'>,context:ReadCon
   assertDigest(ref,row.payload.contentDigest);return row;
 }
 
+/** The same gate for many at once, without their words. */
+export async function unreadableSources(db:Pick<PoolClient,'query'>,{scope,principal}:ReadContext,refs:readonly KnowledgeRef[]):Promise<KnowledgeRef[]>{
+  const open=new Set((await db.query<{version:string}>(`SELECT v.object_id||'/'||v.version_id AS version ${readable('(v.object_id::text,v.version_id::text) IN (SELECT * FROM unnest($3::text[],$4::text[]))')}`,
+    [scope.projectId,scope.spaceId,refs.map(ref=>ref.objectId),refs.map(ref=>ref.versionId),principal.id])).rows.map(row=>row.version));
+  return refs.filter(ref=>ref.projectId!==scope.projectId||ref.spaceId!==scope.spaceId||!open.has(`${ref.objectId}/${ref.versionId}`));
+}
+
 export interface SkippedSource {spaceId:string;objectId:string;versionId:string;reason:string}
 export interface PgSourcePassages extends SourcePassagePort {
   /**
@@ -110,7 +118,7 @@ export function createPgSourcePassages(pool:Pool,options:{writerGrant?:Knowledge
         WHERE ${cuttable}`,reader)).rows;
       if(!terms.length)return {hits:[],uncut:waiting,termsDropped};
       // Grams only narrow the candidates down; the score decides what matches.
-      const rows=(await pool.query<{object_id:string;version_id:string;passage:number;text:string;score:number;digest:string;opening:string}>(`WITH hits AS (
+      const rows=(await pool.query<{object_id:string;version_id:string;passage:number;text:string;score:number;digest:string;given:string|null;opening:string}>(`WITH hits AS (
         SELECT p.object_id,p.version_id,p.passage,p.text,lex.score
         FROM ccl_knowledge_source_heads h JOIN ccl_knowledge_source_passages p
           ON p.project_id=h.project_id AND p.space_id=h.space_id AND p.object_id=h.object_id AND p.version_id=h.head_version
@@ -119,13 +127,14 @@ export function createPgSourcePassages(pool:Pool,options:{writerGrant?:Knowledge
         WHERE h.project_id=$1 AND h.space_id=$2 AND NOT h.revoked AND h.readers ? $3 AND lex.score>0
           AND ccl_source_passage_grams(p.text) && ARRAY(SELECT unnest(ccl_source_passage_grams(t.term)) FROM unnest($4::text[]) AS t(term))
         ORDER BY lex.score DESC,p.object_id,p.passage LIMIT $5)
-        SELECT hits.*,v.payload->>'contentDigest' AS digest,(SELECT left(p.text,600) FROM ccl_knowledge_source_passages p WHERE p.project_id=$1 AND p.space_id=$2
+        SELECT hits.*,v.payload->>'contentDigest' AS digest,f.title AS given,(SELECT left(p.text,600) FROM ccl_knowledge_source_passages p WHERE p.project_id=$1 AND p.space_id=$2
           AND p.object_id=hits.object_id AND p.version_id=hits.version_id AND p.passage=1) AS opening
         FROM hits JOIN ccl_knowledge_source_versions v ON v.project_id=$1 AND v.space_id=$2 AND v.object_id=hits.object_id AND v.version_id=hits.version_id
+          LEFT JOIN ccl_knowledge_source_features f ON f.project_id=$1 AND f.space_id=$2 AND f.object_id=hits.object_id AND f.version_id=hits.version_id
         ORDER BY hits.score DESC,hits.object_id,hits.passage`,
         [...reader,terms,limit])).rows;
       return {uncut:waiting,termsDropped,hits:rows.map(row=>({sourceRef:{...context.scope,domain:'source',objectId:row.object_id,versionId:row.version_id,contentDigest:row.digest},
-        title:sourceTitle(row.opening),passage:`p${row.passage}`,text:row.text,score:row.score}))};
+        title:row.given??sourceTitle(row.opening),passage:`p${row.passage}`,text:row.text,score:row.score}))};
     },
     async passage(context,ref,id){
       if(!/^p[1-9]\d{0,4}$/.test(id))throw new KnowledgeError('PASSAGE_ID_INVALID','Expected a passage id such as p3',422);
