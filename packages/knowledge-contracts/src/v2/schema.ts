@@ -372,6 +372,8 @@ export const DEFAULT_RULES: Rules = Object.freeze(RulesSchema.parse({
 
 /** What `where` holds when an arrow speaks of all of the thing the topic asks about. */
 export const PLACE_WHOLE = '全部';
+/** Words for one spot in a place: 临海省一处, 一座码头. */
+export const ONE_SPOT = /一[处座个家片]/u;
 export const PLACEMENT_MAX = Object.freeze({ where: 40, called: 40, what: 60, cause: 40 });
 /**
  * Where one arrow lands in one topic. A claim keeps the names of its source, each longer than the next, so arrows about the same thing never meet by name. This says it once more, short,
@@ -413,7 +415,7 @@ export const MapNodeSchema = z.strictObject({
   questionId: IdSchema.nullable(), near: NodeIdSchema.nullable(),
   /** Only for `place`: the node it is a part of. There is no edge here either: the library put it there, and no passage says so. */
   partOf: NodeIdSchema.nullable().default(null),
-  /** Only for a `place` that is one spot in what `name` says, such as one wharf in a province: what the claim calls it, where it has a name. Two such nodes may read the same and are not known to be one. */
+  /** Only for a `place` that is one spot, such as one wharf in a province, which `name` always says: what the claim calls it, where it has a name. Two such nodes may read the same and are not known to be one. */
   spot: z.strictObject({ called: Text(PLACEMENT_MAX.called).nullable() }).nullable().default(null),
   /** A short name for a cause, from its placement. `name` stays as the source has it. */
   short: Text(PLACEMENT_MAX.cause).nullable().default(null),

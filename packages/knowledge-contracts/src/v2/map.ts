@@ -1,4 +1,4 @@
-import { DriverMapSchema, MAP_MAX_LOOPS, MAP_MAX_MOMENTS, MAP_MAX_NODES, PLACE_WHOLE, type Claim, type DriverMap, type Endpoint, type MapEdge, type MapNode, type Placement, type Question, type Rules } from './schema.js';
+import { DriverMapSchema, MAP_MAX_LOOPS, MAP_MAX_MOMENTS, MAP_MAX_NODES, ONE_SPOT, PLACE_WHOLE, type Claim, type DriverMap, type Endpoint, type MapEdge, type MapNode, type Placement, type Question, type Rules } from './schema.js';
 
 export interface DriverMapInput {
   /** The topic. Every endpoint that names its page, or something it is `about`, is the topic node. */
@@ -213,7 +213,7 @@ export function buildDriverMap(input: DriverMapInput): DriverMap {
     if (item.question) return { id, name: item.question.text, pageRef: null, layer: item.layer, kind: 'unknown', questionId: item.question.id, near: item.anchors[0]!, partOf: null, spot: null, short: null, changed };
     if (causes.has(id)) {
       const { where, spot, called } = spelled.get(id)!;
-      return { id, name: where!, pageRef: null, layer: item.layer, kind: 'place', questionId: null, near: null, partOf: topicId, spot: spot ? { called } : null, short: null, changed };
+      return { id, name: spot && !ONE_SPOT.test(where!) ? `${where}一处` : where!, pageRef: null, layer: item.layer, kind: 'place', questionId: null, near: null, partOf: topicId, spot: spot ? { called } : null, short: null, changed };
     }
     const { endpoint } = labels.get(id)!;
     return { id, name: endpoint.name, pageRef: endpoint.pageRef, layer: item.layer, kind: 'thing', questionId: null, near: null, partOf: null, spot: null, short: short.get(id)?.name ?? null, changed };

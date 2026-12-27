@@ -1,6 +1,6 @@
 import {z} from 'zod';
 import type {KnowledgeRef} from '@commerce/knowledge-contracts';
-import {PLACEMENT_MAX,PLACE_WHOLE,nameKey,placeKey,placementFinder,placementHolds,sameWordsFinder,type Actor,type Claim,type ClaimRef,type Placement,type Question,type Source} from '@commerce/knowledge-contracts/v2';
+import {ONE_SPOT,PLACEMENT_MAX,PLACE_WHOLE,nameKey,placeKey,placementFinder,placementHolds,sameWordsFinder,type Actor,type Claim,type ClaimRef,type Placement,type Question,type Source} from '@commerce/knowledge-contracts/v2';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {sift,type Misfit} from './claim-writing.ts';
 import {groundsOf} from './claims.ts';
@@ -70,7 +70,7 @@ export function placesToFill({topic,claims,elsewhere,placements,faulted,readersO
 
 /** One call asks about this many arrows at most, and names this many places. Whatever is left over is asked about the next time. */
 export const ARROWS_AT_ONCE=20,PLACES_NAMED=40;
-const ADDRESS=/:\/\/|\bwww\.|\b[a-z0-9-]+\.(?:com|net|org|io|gov|edu|cn|ai|dev|app|co)\b/iu,ONE=/一[处座个家片]/u;
+const ADDRESS=/:\/\/|\bwww\.|\b[a-z0-9-]+\.(?:com|net|org|io|gov|edu|cn|ai|dev|app|co)\b/iu;
 /** One line, and nothing in it that a ledger cannot hold. */
 const among=(some:readonly string[],all:readonly string[])=>some.every(id=>all.includes(id));
 /** As long as the ledger takes. A sign that would be cut in half goes as a whole. */
@@ -82,7 +82,7 @@ export function fitPlace(line:PlaceLine,claim:Claim):{line:PlaceLine}|{why:strin
   if(!cause)return {why:'原因没有短名'};
   if(line.lands?!where||!what:where||what)return {why:line.lands?'说落在题上，没说哪一处、怎么样了':'说不落在题上，又写了哪一处、怎么样了'};
   // 一座码头 is no name, and neither is the place that the spot lies in: two spots that nobody can tell apart would have it in common.
-  const {from,to}=claim.drives!,said=[claim.text,claim.scope,from.name,to.name].flatMap(text=>text??[]),spot=line.lands&&(line.spot||ONE.test(where!)),called=own&&!ONE.test(own)&&!nameKey(where!).includes(nameKey(own))?own:null,cells=[where,called,what,cause].flatMap(text=>text??[]);
+  const {from,to}=claim.drives!,said=[claim.text,claim.scope,from.name,to.name].flatMap(text=>text??[]),spot=line.lands&&(line.spot||ONE_SPOT.test(where!)),called=own&&!ONE_SPOT.test(own)&&!nameKey(where!).includes(nameKey(own))?own:null,cells=[where,called,what,cause].flatMap(text=>text??[]);
   if(spot&&where===PLACE_WHOLE)return {why:'说的是全部，又说只是其中一处'};
   if(called&&!spot)return {why:'没说只是其中一处，又写了它自己的名字'};
   if((where??'').length>PLACEMENT_MAX.where||(called??'').length>PLACEMENT_MAX.called||(what??'').length>PLACEMENT_MAX.what||cause.length>PLACEMENT_MAX.cause)return {why:'写得太长'};
