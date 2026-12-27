@@ -4,7 +4,7 @@ import type {Cost,KnowledgeRef,Scope} from '@commerce/knowledge-contracts';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import type {ReadContext} from './index.ts';
 import type {OnStored,PutBackJob} from './library-sources.ts';
-import {LANE_ORDER} from './questions.ts';
+import {LANE_ORDER,type AskedFor} from './questions.ts';
 import {CALLS_PER_PART,partsOf,type ClaimModels,type DigestNote,type DigestResult,type NamedSubmission,type createSourceDigest} from './source-digest.ts';
 import type {SourceFeaturePort} from './source-features.ts';
 import {authorizeCapability,type CapabilityContext} from './sources.ts';
@@ -60,10 +60,10 @@ export interface LibraryModels {writer:string;reviewer:string;forRound(round:str
 /** One part of one source, handed out inside an open round. */
 export interface DigestTask {round:number;job:string;sourceRef:KnowledgeRef;purpose:string;lane:Lane;part:number;
   /** Tells one attempt from the next, also after a restart. */
-  attempt:number;questions:string[]}
+  attempt:number;questions:AskedFor[]}
 /** Why a part goes back: `later` once the models can be asked again, `again` because this attempt came to nothing, `never` because no other one would do better. */
 export type GiveBack='later'|'again'|'never';
-/** One round at a time in each space. Every write is one transaction, so whoever stops halfway loses at most one part. */
+/** One round at a time in each space. Every write is one transaction, so whoever stops halfway loses at most one part. With the end of a round, some of what its writers left open becomes questions. */
 export interface RoundPort {
   /** The same source always leads to the same job. A round is open when this answers. */
   enqueue(context:CapabilityContext,stored:Parameters<OnStored>[1]):Promise<NonNullable<PutBackJob>>;
@@ -87,7 +87,7 @@ export interface RoundPort {
    * `reason` begins with a code, and only that is ever told outside. With `endRound` the round ends as well, and leaves the rest in line. Changes nothing
    * once this attempt no longer has the part, so it can be said late.
    */
-  giveBack(scope:Scope,task:DigestTask,why:GiveBack,reason:string,options?:{endRound:boolean}):Promise<void>;
+  giveBack(context:ReadContext,task:DigestTask,why:GiveBack,reason:string,options?:{endRound:boolean}):Promise<void>;
   rounds(context:ReadContext,request:Request):Promise<Omit<Result,'limits'>>;
 }
 
@@ -148,14 +148,14 @@ export function createRoundRunner(options:{port:RoundPort;digest:ReturnType<type
     if(stopping.signal.aborted)return;
     const key=keyOf(scope),context={scope,principal:writer.principal,purpose:writer.principal.purposes[0]!},resting=(pauses.get(key)?.until??0)>realNow();
     // Said before anybody looks for what was left lying, or it would be taken for the part that killed its process.
-    const late=owed.get(key);if(late){await port.giveBack(scope,late,'later',LOST);owed.delete(key);}
+    const late=owed.get(key);if(late){await port.giveBack(context,late,'later',LOST);owed.delete(key);}
     await port.alone(scope,async(lost,look)=>{
       const halt=AbortSignal.any([stopping.signal,lost]);
-      const giveBack=async(task:DigestTask,why:GiveBack,reason:string,options?:{endRound:boolean})=>port.giveBack(scope,task,why,reason,options).catch((error:unknown)=>{owed.set(key,task);throw error;});
+      const giveBack=async(task:DigestTask,why:GiveBack,reason:string,options?:{endRound:boolean})=>port.giveBack(context,task,why,reason,options).catch((error:unknown)=>{owed.set(key,task);throw error;});
       for(let task=await port.next(context);task;task=lost.aborted?null:await port.next(context)){
         try{const {last,submissions,notes,unknowns,unfinished}=await work(scope,task,halt);
           lost.throwIfAborted();
-          await port.finish({...context,purpose:task.purpose},task,{last,submissions,unfinished,notes:[...notes,...unknowns.map(text=>({kind:'unknown' as const,text,detail:null}))]});
+          await port.finish({...context,purpose:task.purpose},task,{last,submissions,unfinished,notes:[...notes,...unknowns.map(({text,claim})=>({kind:'unknown' as const,text,detail:{claim}}))]});
           pauses.delete(key);
         }catch(error){
           const why=howToGiveBack(error);

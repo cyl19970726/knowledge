@@ -10,6 +10,6 @@ export function createPgMap(pool:Pool):MapPort{
       WHERE project_id=$1 AND space_id=$2 AND ($3::timestamptz IS NULL OR started_at<=$3::timestamptz) ORDER BY round`,[...args,asOf])).rows
       .map(row=>({round:row.round,startedAt:row.started_at.toISOString(),endedAt:row.ended_at?.toISOString()??null})),
     claims:await arrowHistory(client,args,{asOf,hidden}),
-    questions:await questionHistory(client,args,{questionId,asOf}),
+    questions:await questionHistory(client,args,{questionId,asOf,reader:context.principal.id}),
   }))};
 }

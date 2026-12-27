@@ -306,8 +306,11 @@ test('a person can say which claim is wrong, and that goes into the fix lane', (
   assert.equal(ok(QuestionDraftSchema, { ...said, wrongClaim: { id } }), false, 'one exact version');
   assert.deepEqual(['fix', 'person'].map(lane => ok(QuestionSchema, { ...asked, wrongClaim, lane })), [true, false]);
   assert.equal(ok(QuestionSchema, { ...grown, wrongClaim, lane: 'self' }), false);
-  const { wrongClaim: _later, ...early } = asked!;
-  assert.equal(QuestionSchema.parse(early).wrongClaim, null, 'a question stored before this cell existed is still read');
+  const { wrongClaim: _later, cameFrom: _latest, ...early } = asked!, read = QuestionSchema.parse(early);
+  assert.deepEqual([read.wrongClaim, read.cameFrom], [null, null], 'a question stored before these cells existed is still read');
+  const cameFrom = { claim: wrongClaim, sourceRef: demo.claims[0]!.supports[0]!.sourceRef };
+  assert.deepEqual([{ ...grown, cameFrom }, { ...grown, cameFrom: { claim: wrongClaim } }].map(question => ok(QuestionSchema, question)), [true, false]);
+  assert.equal(ok(QuestionDraftSchema, { ...said, wrongClaim: null, cameFrom }), false, 'only the library says where a question of its own came from');
 });
 
 test('a source says what leans on it, and pages and sources can be listed', () => {

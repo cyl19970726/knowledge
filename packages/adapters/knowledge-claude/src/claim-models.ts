@@ -1,6 +1,6 @@
 import {zodOutputFormat} from '@anthropic-ai/sdk/helpers/zod';
 import {z} from 'zod';
-import {ComparisonSchema,ProposalSchema,ReadingSchema,ReviewSchema,groundsOf,siftAnswer,type Answer,type BeginCall,type ClaimForReview,type ClaimModels,type Desk,type DeskSource,type LibraryModels,type Misfit,type WrittenClaim} from '@commerce/knowledge-application';
+import {ComparisonSchema,ProposalSchema,ReadingSchema,ReviewSchema,groundsOf,siftAnswer,type Answer,type AskedFor,type BeginCall,type ClaimForReview,type ClaimModels,type Desk,type DeskSource,type LibraryModels,type Misfit,type WrittenClaim} from '@commerce/knowledge-application';
 import {knowledgeCost,type ClaudeModelPort} from './model-port.ts';
 import type {LocalRole} from './config.ts';
 import {escapeUntrusted,invalidOutput,parseOutput,unescapeUntrusted} from './providers.ts';
@@ -24,6 +24,9 @@ const fenced=(source:DeskSource,passages:readonly {at:string;text:string}[])=>`<
 function lay(desk:Desk,wanted:(at:string)=>boolean):string{
   return desk.sources().flatMap(source=>{const passages=desk.passages().filter(({at})=>at.startsWith(`${source.label} `)&&wanted(at));return passages.length?[fenced(source,passages)]:[];}).join('\n\n')||'（没有）';
 }
+/** What the library wondered about is in the words of some source, so it stands where the words of sources stand. */
+const listed=(questions:readonly AskedFor[],wondered:boolean)=>{const lines=questions.filter(item=>item.wondered===wondered).map(({text})=>`- ${escape(text)}\n`).join('');
+  return lines&&(wondered?`要查的题，是库从别的原件里自己提的：\n<资料>\n${lines}</资料>\n`:`要查的题：\n${lines}`);};
 const LIST=(labels:readonly string[])=>labels.join('、')||'没有';
 const span=(days:{from:string|null;to:string|null}|null|undefined)=>days?`${days.from??'不知道'} 到 ${days.to??'还没完'}`:'没写';
 function cells(draft:WrittenClaim):string[]{
@@ -64,7 +67,7 @@ export function createClaudeClaimModels(options:{portFor:(role:ClaimRole)=>Claud
   return {
     read:({source,passages})=>ask('read',READ_PROMPT,ReadingSchema,siftAnswer.reading,fenced(source,passages.map(({id,text})=>({at:id,text}))),'把上面这份的每一段填好。'),
     propose:({desk,main,questions})=>ask('propose',PROPOSE_PROMPT,ProposalSchema,siftAnswer.proposal,proposal(desk,main),
-      questions.length?`要查的题：\n${questions.map(text=>`- ${escape(text)}`).join('\n')}\n从新原件里提和它们有关的判断。`:'没有指定题。提这份新原件自己最要紧的几条。'),
+      questions.length?`${listed(questions,false)}${listed(questions,true)}从新原件里提和它们有关的判断。`:'没有指定题。提这份新原件自己最要紧的几条。'),
     mend:({desk,main,claims})=>ask('mend',MEND_PROMPT,ProposalSchema,siftAnswer.proposal,proposal(desk,main),
       `退回来的：\n${claims.map(({claim,problems})=>`${escape(JSON.stringify(claim))}\n${problems.map(({what,changeTo,at,quote})=>`- ${escape(what)}${at?`（${at}：“${escape(quote??'')}”）`:''}${changeTo?`。改成：${escape(changeTo)}`:''}`).join('\n')}`).join('\n\n')}`),
     compare:({desk,a,b})=>{const at=[a,b].map(draft=>draft.supports.flatMap(cite=>desk.at(cite)??[])),from=new Set(at.flat().map(label=>label.split(' ')[0]));
