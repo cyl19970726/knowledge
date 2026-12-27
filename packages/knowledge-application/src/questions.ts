@@ -19,7 +19,7 @@ export const DEFAULT_COST_ESTIMATE=5;
 export const DRY_ROUNDS=2;
 /** A question whose digesting ended without a word this many times in a row is put aside, for a person to look at. */
 export const LOST_DIGESTS=3;
-/** So many different takers have to say that they cannot do a question before it is put aside, for a person to look at. */
+/** So many different identities have to say that they cannot do a question before it is put aside, for a person to look at. */
 export const ENOUGH_CANNOT=3;
 /** Lanes in the order they are served. */
 export const LANE_ORDER:readonly Lane[]=['fix','person','self'];
@@ -99,13 +99,15 @@ export function afterRound(question:Question,{dryRounds,impactWas}:DryCount,foun
 /** Who handed a question back without a source since it was last worth asking, and why. By identity and name, for one identity may have many helpers. */
 export type PassedBy=Readonly<Record<string,NothingFound['why']>>;
 export const takerKey=(principalId:string,taker:string):string=>JSON.stringify([principalId,taker]);
+/** How many identities have said that they cannot do it. One that has many helpers is one, whatever names it gives them, or it could put aside by itself what a person asked. */
+const whoCannot=(passedBy:PassedBy):number=>new Set(Object.keys(stillCannot(passedBy)).map(key=>(JSON.parse(key) as [string,string])[0])).size;
 /** Something new came up: it is worth another look, also to those who found nothing. What somebody cannot do they still cannot. */
 export const stillCannot=(passedBy:PassedBy):PassedBy=>Object.fromEntries(Object.entries(passedBy).filter(([,why])=>why==='cannot_do'));
 /** Looked and found nothing: that was a round without anything new. Not something this taker can do: that says nothing about the question, until enough of them have said it. */
 export function backWithNothing(question:Question,{passedBy,...dry}:DryCount&{passedBy:PassedBy},why:NothingFound['why'],who:string):{question:Question;passedBy:PassedBy}&DryCount{
   const passed={...passedBy,[who]:why};
   if(why==='not_found')return {...afterRound(moveQuestion(question,'waiting'),dry,false),passedBy:passed};
-  return {...dry,question:moveQuestion(question,Object.keys(stillCannot(passed)).length<ENOUGH_CANNOT?'waiting':'parked'),passedBy:passed};
+  return {...dry,question:moveQuestion(question,whoCannot(passed)<ENOUGH_CANNOT?'waiting':'parked'),passedBy:passed};
 }
 /** Whether whoever asks again is a person, or found something wrong. The library only wondering again raises nothing. */
 export const asksInEarnest=(from:Origin):boolean=>LANE_OF_ORIGIN[from]!=='self';
