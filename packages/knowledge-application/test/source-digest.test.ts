@@ -5,6 +5,7 @@ import {claimFingerprint,publishClaims,type CountableSource,type WrittenClaim} f
 import {CALLS_PER_PART,createSourceDigest,partsOf,type Answer,type ClaimForReview,type ClaimModels,type NamedSubmission} from '../src/source-digest.ts';
 import {checkedAs,sentenceOf,type Comparison,type Misfit,type ProposedClaim,type Proposal,type Reading,type Verdict} from '../src/claim-writing.ts';
 import type {FeatureProposal} from '../src/source-features.ts';
+import type {AskedFor} from '../src/questions.ts';
 import {MAX_QUERY_CHARS} from '../src/source-reading.ts';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import type {CapabilityContext} from '../src/sources.ts';
@@ -56,15 +57,15 @@ function library(script:{proposal:Partial<Proposal>;mended?:Partial<Proposal>;re
     passages:{async search(_context,query,limit=10){if(query.length>MAX_QUERY_CHARS)throw new KnowledgeError('PASSAGE_SEARCH_INPUT','synthetic',422);queries.push(query);const pairs=[...query].map((_,at)=>query.slice(at,at+2)).filter(pair=>pair.length===2);
       const hits=all.flatMap(item=>item.passages.map(({id:passage,text})=>({sourceRef:item.record.ref,title:item.title,passage,text,score:pairs.filter(pair=>text.includes(pair)).length}))).filter(hit=>hit.score>0).sort((a,b)=>b.score-a.score);
       return {hits:hits.slice(0,limit),uncut:held.uncut??0,termsDropped:false};}}});
-  const run=(over:{first?:boolean;questions?:string[];source?:Source;part?:Source['passages']}={})=>digest({writer,reviewer,models,source:main,part:main.passages,first:true,questions:[],now,operation:'synthetic',...over});
+  const run=(over:{first?:boolean;questions?:AskedFor[];source?:Source;part?:Source['passages']}={})=>digest({writer,reviewer,models,source:main,part:main.passages,first:true,questions:[],now,operation:'synthetic',...over});
   return {run,calls,asked,said,features,renamed,queries};
 }
 const kinds=(notes:{kind:string}[])=>notes.map(note=>note.kind);
 const stored=(draft:Omit<WrittenClaim,'times'>&{times:Claim['times']},index:number,over:Partial<Claim>={})=>({...draft,id:id(index),version:id(index+100),independent:1,searchedAgainst:null,confidence:'low',state:'standing',replacedBy:null,replacedWhy:null,reviewedBy:null,judgedBy:null,...over}) as Claim;
 
 test('a source is read, written about and checked in three calls, and only what stands comes out',async()=>{
-  const {run,calls,asked,features,renamed}=library({proposal:{claims:[explained(),fact()],unknowns:['吊机哪天到？'],commandPassages:['S1 p3']}}),{submissions,notes,unknowns}=await run({questions:['扩建卡在哪？']});
-  assert.deepEqual(calls,['read','propose','review']);assert.deepEqual([asked.propose.main,asked.propose.questions,unknowns],['S1',['扩建卡在哪？'],['吊机哪天到？']]);
+  const {run,calls,asked,features,renamed}=library({proposal:{claims:[explained(),fact()],unknowns:[{text:'吊机哪天到？',claim:'n1'}],commandPassages:['S1 p3']}}),{submissions,notes,unknowns}=await run({questions:[{text:'扩建卡在哪？',wondered:false}]});
+  assert.deepEqual(calls,['read','propose','review']);assert.deepEqual([asked.propose.main,asked.propose.questions,unknowns],['S1',[{text:'扩建卡在哪？',wondered:false}],[{text:'吊机哪天到？',claim:null}]],'with commands in the source nobody is sent out by what it made the writer ask');
   assert.deepEqual(submissions.map(item=>[item.id,item.draft.text,item.reviewedBy]),[['n1','新吊机要等两年',reviewer],['n2','扩建要等吊机',reviewer]],'what is leaned on comes first');
   assert.deepEqual(submissions[1]!.draft.because,[submissions[0]!.made]);assert.deepEqual(submissions[0]!.draft.proposedBy,by);
   assert.deepEqual(submissions[0]!.searchedAgainst,{queries:['新吊机要等两年'],passages:[{sourceRef:PORT.record.ref,passage:'p1'}],on:'2026-07-05'},'its own passage is not a find');
@@ -294,6 +295,12 @@ test('the same claim from one more source is a new version of it; without anythi
   assert.equal(both.submissions[0]!.draft.replaces!.why,'more_opposition','with something against it as well');
   const known=library({proposal:{claims:[same]}},{sources:[other],claims:[{...old,supports:[...old.supports,{sourceRef:PORT.record.ref,passage:'p2'}]}]}),nothing=await known.run();
   assert.deepEqual([nothing.submissions,known.calls],[[],['read','propose']]);
+});
+test('what the writer left open names the claim it came up with as the library has it, or none',async()=>{
+  const cite={sourceRef:PORT.record.ref,passage:'p2'},old=stored({text:'新吊机要等两年。',kind:'fact',times:{happened:null,published:null,learned:'2026-06-01T08:00:00.000Z',due:null},supports:[cite],opposes:[],because:[],angles:[],scope:null,replaces:null,proposedBy:by},30);
+  const ask=(claim:string|null)=>({text:`${claim}？`,claim}),bad=fact({id:'n4',text:'别的一句',supports:['S1 p1']}),{run}=library({proposal:{claims:[fact(),explained(),bad],unknowns:['n1','n2','n4','n9','C1','C9',null].map(ask)},reviews:[ids=>ids.map(name=>name==='n4'?flawed(name):says(name))]},{claims:[old]});
+  const {submissions,unknowns}=await run(),there={id:old.id,version:old.version};assert.deepEqual(submissions.map(item=>item.id),['n2']);
+  assert.deepEqual(unknowns.map(({text,claim})=>[text,claim]),[['n1？',there],['n2？',submissions[0]!.made],['n4？',null],['n9？',null],['C1？',there],['C9？',null],['null？',null]]);
 });
 test('a sentence that the library has already, on the same passages, does not go in again, and what leans on it leans on that one',async()=>{
   const cite=(passage:string,from=PORT)=>({sourceRef:from.record.ref,passage}),times={happened:null,published:null,learned:'2026-06-01T08:00:00.000Z',due:null};

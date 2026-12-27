@@ -1,5 +1,5 @@
 import {z} from 'zod';
-import {ComparisonSchema,ProposalSchema,ReadingSchema,ReviewSchema,groundsOf,siftAnswer,type Answer,type BeginCall,type ClaimForReview,type ClaimModels,type Desk,type LibraryModels,type Misfit} from '@commerce/knowledge-application';
+import {ComparisonSchema,ProposalSchema,ReadingSchema,ReviewSchema,groundsOf,siftAnswer,type Answer,type AskedFor,type BeginCall,type ClaimForReview,type ClaimModels,type Desk,type LibraryModels,type Misfit} from '@commerce/knowledge-application';
 import {knowledgeCost,type ClaudeModelPort} from './model-port.ts';
 import type {LocalRole} from './config.ts';
 import {LIST,asWritten,cells,escape,fenced,lay,outputFormat} from './model-text.ts';
@@ -12,6 +12,9 @@ export type ClaimRole=typeof ROLES[keyof typeof ROLES];
 /** A library needs every one of them. */
 export const CLAIM_ROLES:readonly ClaimRole[]=[...new Set(Object.values(ROLES))];
 
+/** What the library wondered about is in the words of some source, so it stands where the words of sources stand. */
+const listed=(questions:readonly AskedFor[],wondered:boolean)=>{const lines=questions.filter(item=>item.wondered===wondered).map(({text})=>`- ${escape(text)}\n`).join('');
+  return lines&&(wondered?`要查的题，是库从别的原件里自己提的：\n<资料>\n${lines}</资料>\n`:`要查的题：\n${lines}`);};
 const HOW={same:'说的是同一件事，多一家撑它',against:'说反了',has_changed:'那条当时对，现在变了',was_wrong:'那条本来就错'} as const;
 const forReviewer=(claim:ClaimForReview)=>[`<判断 id="${claim.id}">`,escape(claim.draft.text),...cells(claim.draft),...claim.statedIn.length?[`${claim.draft.view?'这句是在哪一段说的':'箭头写在哪一段'}：${LIST(claim.statedIn)}`]:[],`撑它的：${LIST(claim.supports)}`,`说反话的：${LIST(claim.opposes)}`,
   ...claim.because.length?[`靠着：${LIST(claim.because)}`]:[],...claim.old?[`和 ${claim.old.label}“${escape(claim.old.text)}”：${HOW[claim.old.how]}`]:[],`搜来的：${LIST(claim.found)}`,...claim.unsaid.said.length?[`没找到的数和日子：${claim.unsaid.said.map(said=>`“${escape(said)}”`).join('、')}；只从这几段里抄：${LIST(claim.unsaid.from)}`]:[],'</判断>'].join('\n');
@@ -42,7 +45,7 @@ export function createClaudeClaimModels(options:{portFor:(role:ClaimRole)=>Claud
   return {
     read:({source,passages})=>ask('read',READ_PROMPT,ReadingSchema,siftAnswer.reading,fenced(source,passages.map(({id,text})=>({at:id,text}))),'把上面这份的每一段填好。'),
     propose:({desk,main,questions})=>ask('propose',PROPOSE_PROMPT,ProposalSchema,siftAnswer.proposal,proposal(desk,main),
-      questions.length?`要查的题：\n${questions.map(text=>`- ${escape(text)}`).join('\n')}\n从新原件里提和它们有关的判断。`:'没有指定题。提这份新原件自己最要紧的几条。'),
+      questions.length?`${listed(questions,false)}${listed(questions,true)}从新原件里提和它们有关的判断。`:'没有指定题。提这份新原件自己最要紧的几条。'),
     mend:({desk,main,claims})=>ask('mend',MEND_PROMPT,ProposalSchema,siftAnswer.proposal,proposal(desk,main),
       `退回来的：\n${claims.map(({claim,problems})=>`${escape(JSON.stringify(claim))}\n${problems.map(({what,changeTo,at,quote})=>`- ${escape(what)}${at?`（${at}：“${escape(quote??'')}”）`:''}${changeTo?`。改成：${escape(changeTo)}`:''}`).join('\n')}`).join('\n\n')}`),
     compare:({desk,a,b})=>{const at=[a,b].map(draft=>draft.supports.flatMap(cite=>desk.at(cite)??[])),from=new Set(at.flat().map(label=>label.split(' ')[0]));

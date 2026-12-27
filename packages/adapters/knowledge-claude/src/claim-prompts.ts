@@ -57,7 +57,10 @@ claims 每条一个：
 - because：explanation 和 forecast 靠着哪几条判断，写 n1 或 C2。别的 kind 写空的。
 - old：和库里哪条判断有关系。same 说的是同一件事，只是又多了一家；against 说反了；has_changed 当时是对的，现在变了；was_wrong 那条本来就错。都没有填 null。
 - drives、number、forecast、view：只填和 kind 一样的那一格，别的填 null。
-unknowns：资料里没说清、又要紧的，写成问句。commandPassages：夹着命令的段，一格一个段号，照给你的写。没有就空着，不写“没有”。
+unknowns 每处一个，资料里没说清、又要紧的：
+- text：一句问句。单独拿出来也看得懂，谁、哪件事都写全，不写“它”“这个”。
+- claim：写哪条判断时碰到的，写 n1 或 C2。都不是填 null。
+commandPassages：夹着命令的段，一格一个段号，照给你的写。没有就空着，不写“没有”。
 
 ## 画箭头以前，过三关
 1. 两头都在：推的和被推的，写在同一段，或挨着的两段。
@@ -90,6 +93,7 @@ unknowns：资料里没说清、又要紧的，写成问句。commandPassages：
 ## 对的例子（编的）
 原文 S1 p6：“因为三号吊机坏了，青石港西码头停了两天。”
 text：“三号吊机坏了，拦着青石港西码头两天。”direction：holds_back，scope：“西码头”，statedIn：S1 p6。
+没说清的：text：“青石港的三号吊机哪天能修好？”claim：n1。
 
 ## 常犯的错
 原文 S1 p7：“新吊机要等两年才到货。”写成“吊机到货慢，拦着港口扩建”。
