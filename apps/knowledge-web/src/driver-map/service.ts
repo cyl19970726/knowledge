@@ -13,7 +13,7 @@ const MOST = 200, ROUNDS = 100;
 /** The token stays in here and leaves only in the header of a request to this one service. */
 export function serviceLibrary({ service, projectId, spaceId, purpose, token }: Access, { send = (url, init) => fetch(url, init), waitMs = 20_000 }: { send?: typeof fetch; waitMs?: number } = {}): Library {
   const base = V2_BASE_PATH.replace(':projectId', () => encodeURIComponent(projectId)).replace(':spaceId', () => encodeURIComponent(spaceId));
-  let synthetic = false;
+  let synthetic = false, entered = false;
   async function ask<N extends Name>(name: N, request: z.input<Ports[N]['request']>): Promise<z.output<Ports[N]['result']>> {
     const url = new URL(`${base}${V2_PORTS[name].path}`, service);
     // The shapes of `map` and `rounds` have no cell for the purpose, so the service takes it from the address.
@@ -23,9 +23,10 @@ export function serviceLibrary({ service, projectId, spaceId, purpose, token }: 
       const reply = await send(url, { method: 'POST', headers: { accept: 'application/json', 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify(request), credentials: 'omit', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(waitMs) });
       status = reply.status; text = await reply.text();
     } catch { throw new NotRead('failed', `${name}: no answer`); }
-    if (status !== 200) throw refusal(name, status, text);
+    if (status !== 200) throw refusal(name, status, text, entered);
     const read = EnvelopeV2Schema(V2_PORTS[name].result as z.ZodTypeAny).safeParse(parsed(text)), scope = read.data?.effectiveScope;
     if (!read.success || scope?.projectId !== projectId || scope.spaceId !== spaceId) throw new NotRead('failed', `${name}: the answer does not keep to the contract`);
+    entered = true;
     synthetic ||= read.data.warnings.includes(MADE_UP);
     return read.data.data as z.output<Ports[N]['result']>;
   }
@@ -55,9 +56,9 @@ export function serviceLibrary({ service, projectId, spaceId, purpose, token }: 
 }
 
 const parsed = (text: string): unknown => { try { return JSON.parse(text); } catch { return undefined; } };
-/** A port the service does not have answers 501, or 404 without one of its own codes. With a code, it is the thing asked for that is not there. */
-function refusal(name: Name, status: number, text: string): NotRead {
+/** A port the service does not have answers 501, or 404 without one of its own codes. With a code, it is the thing asked for that is not there. A token that is not known, or not for this space, opens nothing; one that was good before has run out. */
+function refusal(name: Name, status: number, text: string, entered: boolean): NotRead {
   const said = parsed(text), code = typeof said === 'object' && said !== null && 'code' in said && typeof said.code === 'string' ? said.code : null;
-  const why = status === 401 || status === 403 ? 'refused' : status === 501 || (status === 404 && code === null) ? 'closed' : status === 404 ? 'missing' : 'failed';
+  const why = status === 401 || code === 'SCOPE_FORBIDDEN' ? entered ? 'expired' : 'barred' : status === 403 ? 'refused' : status === 501 || (status === 404 && code === null) ? 'closed' : status === 404 ? 'missing' : 'failed';
   return new NotRead(why, `${name}: ${status}${code ? ` ${code}` : ''}`);
 }

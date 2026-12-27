@@ -18,7 +18,7 @@ export type HomeData = {
 export type MapData = HomeData & { now: DriverMap };
 
 /** The contract's line for a page, with what its body and its claims add. */
-export type PageRow = { pageRef: Ref; kind: Page['kind']; title: string; /** The first sentence of its current view. */ now: string | null; needsReview: number; /** Its body did not come, though it should have. */ lost: boolean; /** The rounds that changed it, latest first. */ changedIn: number[] };
+export type PageRow = { pageRef: Ref; kind: Page['kind']; title: string; /** The first sentence of its current view. */ now: string | null; needsReview: number; /** Why its body did not come, though it should have. */ lost: Why | null; /** The rounds that changed it, latest first. */ changedIn: number[] };
 /** The contract's line for a source, with what leans on it. `leans` is null when that did not come. */
 export type SourceRow = { ref: Ref; title: string | null; features: Pick<Source['features'], 'publisher' | 'kind' | 'publishedAt'>; leaningClaims: number; leans: Lean[] | null };
 /** One sentence that leans on one passage. `said` finds it on its page: a sentence id or a claim key. */

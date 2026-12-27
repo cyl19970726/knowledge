@@ -21,11 +21,13 @@ export function SourceList({ data, listSources, by, only, onView, onSource }: Pr
   return <Catalogue label="原件" rows={reading.result} {...{ ways, by, only, onView }} kinds={SOURCE_KIND} kindOf={row => row.features.kind} keyOf={row => refKey(row.ref)}>{row =>
     <button type="button" className="dm-entry" data-focus={`source:${refKey(row.ref)}`} onClick={() => onSource(row.ref)}>
       <span className="dm-ask-text"><strong>{row.title ?? who(row)}</strong><span>{[row.title && who(row), SOURCE_KIND[row.features.kind], dayWord(row.features.publishedAt, now)].filter(Boolean).join('，')}</span></span>
-      {row.leans ? <LeanCount leans={row.leans} /> : <span className="dm-lean">{row.leaningClaims} 条判断靠它</span>}
+      {row.leans ? <LeanCount leans={row.leans} /> : <span className="dm-lean">{leaningWord(row.leaningClaims)}</span>}
     </button>}
   </Catalogue>;
 }
 
+/** The service counts the claims that lean on a source whether or not it lets them be read. */
+export const leaningWord = (claims: number): string => claims ? `${claims} 条判断靠它` : '没有判断靠它';
 const DOTS = 10;
 /** Sentences, not passages: one that leans on two passages of a source counts once. */
 export function leanCount(leans: Lean[]): { supports: number; opposes: number } {

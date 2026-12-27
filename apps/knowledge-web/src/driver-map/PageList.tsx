@@ -1,10 +1,10 @@
 import { Catalogue, grouped, type Way } from './Catalogue.tsx';
 import type { OpenPage } from './DetailPanel.tsx';
 import { byName, letterOf } from './letters.ts';
-import { lackWord, None, Waiting } from './Reader.tsx';
+import { None, Waiting } from './Reader.tsx';
 import { useRead } from './sources.ts';
 import type { HomeData, PageRow, Reads } from './types.ts';
-import { dayWord, PAGE_KIND } from './words.ts';
+import { dayWord, lackWord, PAGE_KIND } from './words.ts';
 
 type Props = { data: HomeData; listPages: Reads['listPages']; by: string | null; only: string | null; onView: (change: { by?: string | null; only?: string | null }) => void; onPage: OpenPage };
 const PILLS = 3;
@@ -20,7 +20,7 @@ export function PageList({ data, listPages, by, only, onView, onPage }: Props) {
   ];
   return <Catalogue label="页" rows={reading.result} {...{ ways, by, only, onView }} kinds={PAGE_KIND} kindOf={row => row.kind} keyOf={row => row.pageRef.objectId}>{row =>
     <button type="button" className="dm-entry" data-focus={`page:${row.pageRef.objectId}`} onClick={() => onPage(row.pageRef)}>
-      <span className="dm-ask-text"><strong>{row.title}{row.needsReview > 0 && <> <b className="dm-mark dm-stale">{row.needsReview} 句待重看</b></>}</strong>{row.lost ? <span>{lackWord('failed', '这张页')}</span> : row.now && <span>{row.now}</span>}</span>
+      <span className="dm-ask-text"><strong>{row.title}{row.needsReview > 0 && <> <b className="dm-mark dm-stale">{row.needsReview} 句待重看</b></>}</strong>{row.lost ? <span>{lackWord(row.lost, '这张页')}</span> : row.now && <span>{row.now}</span>}</span>
       <Rounds rounds={row.changedIn} now={now} />
     </button>}
   </Catalogue>;

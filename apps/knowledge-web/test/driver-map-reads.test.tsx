@@ -1,18 +1,20 @@
 // How the home page reads its library: over HTTP from a played service, with ports that are slow, broken, empty or not there.
-import type { DriverMap, Question } from '@commerce/knowledge-contracts/v2';
+import type { DriverMap, Question, Round } from '@commerce/knowledge-contracts/v2';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { accessFrom, wantedIn } from '../src/driver-map/access.ts';
 import { demoLibrary } from '../src/driver-map/demo.ts';
+import { ChangesDetail } from '../src/driver-map/DetailPanel.tsx';
 import { DriverMapHome } from '../src/driver-map/DriverMapHome.tsx';
-import { Entry } from '../src/driver-map/Entry.tsx';
-import { byKey, follows, landing, MADE_BY, settle } from '../src/driver-map/focus.ts';
+import { Choose, Entry } from '../src/driver-map/Entry.tsx';
+import { byKey, follows, landing, MADE_BY, settle, stay } from '../src/driver-map/focus.ts';
 import { homeOf } from '../src/driver-map/home.ts';
 import { lineId } from '../src/driver-map/layout.ts';
 import { NotRead, whyOf, type Library } from '../src/driver-map/library.ts';
 import { HOME, readView, writeView, type View } from '../src/driver-map/picked.ts';
+import { Again, Rejoin } from '../src/driver-map/Reader.tsx';
 import { readHome, readsOf } from '../src/driver-map/reads.ts';
 import { serviceLibrary } from '../src/driver-map/service.ts';
 import { claimsOn } from '../src/driver-map/things.ts';
@@ -36,7 +38,7 @@ async function settled(library: Library, view: Partial<View> = {}, wide = true) 
     if (got instanceof Promise) coming.push(got.then(result => had.set(key, { result }), error => had.set(key, { error })));
     return got;
   }])) as Omit<Reads, 'readHome'>;
-  const draw = () => renderToStaticMarkup(<DriverMapHome {...{ home, wide }} {...reads} initial={{ ...HOME, ...view }} mapSize={SIZE} />);
+  const draw = () => renderToStaticMarkup(<Rejoin.Provider value={<button type="button">选连接文件</button>}><DriverMapHome {...{ home, wide }} {...reads} initial={{ ...HOME, ...view }} mapSize={SIZE} /></Rejoin.Provider>);
   for (;;) {
     coming = home.get().state === 'reading' ? [new Promise<void>(done => { const stop = home.watch(() => { stop(); done(); }); })] : [];
     const markup = draw();
@@ -132,6 +134,109 @@ test('a port that is not open yet is told apart, and nothing of the sample stand
   await assert.rejects(over({ 'read-page': () => refuse(404, 'NOT_FOUND') }).library.readPage({ pageId: now.nodes.find(node => node.pageRef)!.pageRef!.objectId }), (error: unknown) => whyOf(error) === 'missing');
 });
 
+test('a topic in the address of a library that opens nothing yet is not there yet, and is not a failure', async () => {
+  const topic = now.question.id, shut = { questions: closed, map: closed, rounds: closed, claims: closed, pages: closed, 'read-page': closed, sources: closed, 'read-source': closed };
+  assert.match(main((await settled(over(shut).library, { topic })).markup), /role="status">还没有题<\/p>/);
+  assert.match(main((await settled(over(shut).library)).markup), /role="status">还没有题<\/p>/);
+  // One of the two that could name it may still come; or it was asked for by name and is not there.
+  assert.match(main((await settled(over({ ...shut, map: () => refuse(500, 'INTERNAL_ERROR') }).library, { topic })).markup), /题没读到<button[^>]*>再读一次/);
+  assert.match(main((await settled(over({ ...shut, map: () => refuse(404, 'NOT_FOUND') }).library, { topic })).markup), /role="status">题找不到了<\/p>/);
+});
+
+test('without a map, what this round changed still opens what is known of it, and what leads nowhere is no button', async () => {
+  const changes = first.rounds.at(-1)!.changes, unpaged: Library = { ...demo, rounds: async request => { const { rounds, limits } = await demo.rounds(request); return { rounds: rounds.map((round): Round => ({ ...round, changes: round.changes.map(change => ({ ...change, pageRef: null })) })), limits }; } };
+  assert.ok(changes.some(change => change.claim) && changes.some(change => !change.claim));
+  for (const map of [closed, () => refuse(500, 'INTERNAL_ERROR')]) for (const library of [demo, unpaged]) for (const wide of [true, false]) {
+    const { markup } = await settled(over({ map }, library).library, { picked: { kind: 'changes' } }, wide), panel = markup.slice(markup.indexOf(wide ? '<aside' : '<dialog'));
+    assert.match(markup, /<button[^>]*class="dm-changes"[^>]*aria-pressed="true"/);
+    assert.match(panel, new RegExp(`<h2>这一圈变了 ${changes.length} 处</h2>`));
+    const rows = [...panel.matchAll(/<li>(<button[^>]*data-focus="(page|thing):([^"]+)"[^>]*>|<div)[\s\S]*?<\/li>/g)];
+    assert.equal(rows.length, changes.length);
+    for (const [index, change] of changes.entries()) {
+      const [text, , kind, id] = rows[index]!;
+      assert.ok(text.includes(change.text));
+      if (!change.claim) { assert.equal(kind, undefined, 'a question has nowhere to go'); continue; }
+      assert.equal(kind, library === demo ? 'page' : 'thing');
+      const opened = (await settled(over({ map, 'read-page': closed }, library).library, { open: [{ kind: kind as 'page' | 'thing', id: id!, said: lineId({ claim: change.claim }) }] }, wide)).markup, claim = first.claims.find(item => lineId({ claim: item }) === lineId({ claim: change.claim! }))!;
+      assert.match(opened, new RegExp(`aria-pressed="true"[^>]*>(?:(?!</button>)[\\s\\S])*${claim.text}`), 'it opens at the claim that changed');
+    }
+  }
+});
+
+test('pressing a change goes to the claim that changed, and one that no longer stands leads nowhere', () => {
+  const round = first.rounds.at(-1)!, went: unknown[][] = [], go = (kind: string) => (...to: any[]) => { went.push([kind, ...to]); };
+  const press = (each: typeof round, claims = first.claims) => {
+    went.length = 0;
+    const walk = (node: any): void => { if (Array.isArray(node)) node.forEach(walk); else if (node?.props) { node.props.onClick?.(); walk(node.props.children); } };
+    walk(ChangesDetail({ data: { ...first, claims }, map: null, round: each, onPick: go('pick'), onPage: go('page'), onThing: go('thing') }));
+    return went;
+  };
+  const changes = round.changes.filter(change => change.claim), unpaged = { ...round, changes: round.changes.map(change => ({ ...change, pageRef: null })) };
+  assert.deepEqual(press(round), changes.map(change => ['page', change.pageRef, lineId({ claim: change.claim! })]));
+  assert.deepEqual(press(unpaged).map(([kind, , said]) => [kind, said]), changes.map(change => ['thing', lineId({ claim: change.claim! })]));
+  assert.deepEqual(press(unpaged, first.claims.map(claim => ({ ...claim, state: 'withdrawn' as const }))), []);
+  assert.deepEqual(press(unpaged, []), []);
+});
+
+test('a reader who may not see a part is told that everywhere, and is not asked to try again', async () => {
+  const forbid = () => refuse(403, 'CAPABILITY_FORBIDDEN'), { library } = over({ claims: forbid }), page = now.nodes.find(node => node.pageRef)!.pageRef!.objectId, line = lineId(now.edges[0]!);
+  for (const wide of [true, false]) for (const view of [{}, { picked: { kind: 'line', id: line } }, { list: 'questions' }, { open: [{ kind: 'page', id: page, said: line }], raised: true }, { open: [{ kind: 'thing', id: `page:${page}`, said: null }] }] satisfies Partial<View>[]) {
+    const { markup } = await settled(library, view, wide);
+    assert.match(markup, /判断不给看/);
+    assert.doesNotMatch(markup, /没读到|再读一次|这条刚变了|正在重读|正在读判断/, `${wide} ${JSON.stringify(view)}`);
+  }
+  assert.ok((await settled(library)).markup.split('判断不给看').length > now.edges.length, 'on every line, not only at the top');
+  // A past day, the body of a page, and reading again.
+  const day = now.goBackTo[0]!.asOf, then = (map: Instead) => settled(over({ map: asked => asked.body.asOf ? map(asked) : null }).library, { at: day });
+  assert.match((await then(forbid)).markup, /role="status">这一天的图不给看<\/p>/);
+  assert.match((await then(() => refuse(500, 'INTERNAL_ERROR'))).markup, /这一天的图没读到<button[^>]*>再读一次/);
+  assert.match((await then(() => refuse(404, 'QUESTION_UNKNOWN'))).markup, /role="status">那时还没有这道题<\/p>/);
+  // The map takes the right to the claims and to the questions. Without the first there is still the rest of the home page; without the second there is no topic to show.
+  const mapless = main((await settled(over({ map: forbid, claims: forbid }).library)).markup);
+  assert.match(mapless, /判断不给看[\s\S]*role="status">图不给看<\/p>/);
+  assert.match(mapless, /class="dm-changes"/);
+  for (const topic of [null, now.question.id]) assert.match(main((await settled(over({ map: forbid, questions: forbid }).library, { topic })).markup), /role="status">题不给看<button type="button">选连接文件<\/button><\/p>/);
+  const list = (await settled(over({ 'read-page': forbid }).library, { list: 'pages' })).markup;
+  assert.match(list, /这张页不给看/);
+  assert.doesNotMatch(list, /没读到/);
+  let shut = false;
+  const { home } = await settled(over({ claims: () => shut ? forbid() : null }).library);
+  shut = true;
+  await assert.rejects(home.refresh(), (error: unknown) => whyOf(error) === 'refused');
+});
+
+test('while the claims are not open, a source says how many lean on it, as the list does, and that it is not known which', async () => {
+  const { library } = over({ claims: closed }), lines = await demo.sources(), list = (await settled(library, { list: 'sources' })).markup;
+  assert.ok(lines.some(line => line.leaningClaims > 1));
+  for (const { sourceRef, leaningClaims } of lines) {
+    const id = `${sourceRef.objectId}/${sourceRef.versionId}`, row = list.slice(list.indexOf(`data-focus="source:${id}"`)), said = row.match(/<span class="dm-lean">([^<]*)<\/span>/)![1]!;
+    assert.equal(said, leaningClaims ? `${leaningClaims} 条判断靠它` : '没有判断靠它');
+    const { markup } = await settled(library, { open: [{ kind: 'source', id, said: null }] });
+    assert.match(markup, new RegExp(`class="dm-lean" role="status">${said}${leaningClaims ? `，不知道是哪${leaningClaims > 1 ? '几' : ''}条` : ''}</span>`));
+    assert.doesNotMatch(markup, /还没有谁|没有话靠它|再读一次/);
+  }
+});
+
+test('a token that runs out halfway: the way to hand over a new file stands where the reading stopped, and the rest stays', async () => {
+  const out = () => refuse(401, 'UNAUTHORIZED'), page = now.nodes.find(node => node.pageRef)!.pageRef!.objectId, ask = '<button type="button">选连接文件</button>';
+  const opened = await settled(over({ 'read-page': out }).library, { open: [{ kind: 'page', id: page, said: null }] });
+  assert.ok(opened.markup.includes(`连接过期了，这张页没读到${ask}`));
+  assert.equal(opened.home.get().state, 'read');
+  const passages = (await settled(over({ 'read-source': out }).library, { picked: { kind: 'line', id: lineId(now.edges[0]!) } })).markup;
+  assert.ok(passages.includes(`连接过期了，原文没读到${ask}`) && passages.includes('class="dm-stage"'));
+  const list = (await settled(over({ 'read-page': out }).library, { list: 'questions' })).markup;
+  assert.match(list, /连接过期了，有 \d+ 张页没读到<button/);
+  // The home page itself, read again after that.
+  let over401 = false;
+  const { library } = over({ questions: () => over401 ? out() : null, map: () => over401 ? out() : null }), { home } = await settled(library), { readHome: _, ...reads } = readsOf(library);
+  over401 = true; home.open(null);
+  await new Promise(done => setTimeout(done, 20));
+  const again = renderToStaticMarkup(<Rejoin.Provider value="选连接文件"><DriverMapHome {...{ home }} {...reads} refused="不是这一句" wide /></Rejoin.Provider>);
+  assert.match(again, /连接过期了，题没读到选连接文件/);
+  for (const markup of [opened.markup, passages, list, again]) assert.doesNotMatch(markup, /再读一次|不给看|不是这一句/);
+  assert.match(renderToStaticMarkup(<Choose wanted={{}} saved={{}} here={ACCESS.service} said={null} onLibrary={() => {}} />), /^<button[^>]*>选连接文件<\/button>\s*<input type="file"[^>]*hidden=""/);
+});
+
 test('turning to another topic halfway: what the first one still answers never covers the second', async () => {
   const [one, two] = first.questions as [Question, Question], held = new Map<string, () => void>();
   // Both maps wait until they are let go, so they can come in the wrong order.
@@ -203,6 +308,54 @@ test('going back with a key leaves the focus on the slider instead of pulling it
   assert.equal(page.activeElement, title, 'picking with a key still moves the focus into the panel');
 });
 
+test('reading again takes the pressed button away, and the focus stays in that part of the page', () => {
+  type Fake = { name: string; isConnected: boolean; tabIndex?: number; inside: Record<string, Fake>; matches: (css: string) => boolean; querySelector: (css: string) => Fake | null; focus: () => void };
+  const page: any = { body: { name: 'body' }, activeElement: null }, put = (name: string, is = '', inside: Record<string, Fake> = {}): Fake => { const it: Fake = { name, isConnected: true, inside, matches: css => css.split(', ').includes(is), querySelector: css => it.inside[css] ?? null, focus: () => { page.activeElement = it; } }; return it; };
+  const waiting: (() => void)[] = [], tick = () => waiting.splice(0).forEach(run => run()), gone = (item: Fake) => { item.isConnected = false; if (page.activeElement === item) page.activeElement = page.body; };
+  const press = () => { const button = put('again', 'button'), line = put('line'), part = put('part', '', {}), root = put('root'); page.activeElement = button; waiting.length = 0; stay(page, [button, line, part, root] as unknown as HTMLElement[], run => waiting.push(run)); return { button, line, part, root }; };
+  // It is read, and comes: the words that say so, then the title of what came.
+  const one = press(), title = put('title');
+  tick();
+  assert.equal(page.activeElement, one.button, 'nothing has moved yet');
+  gone(one.button); one.line.matches = css => css === '[data-reading]'; tick();
+  assert.equal(page.activeElement, one.line);
+  assert.equal(one.line.tabIndex, -1);
+  gone(one.line); one.part.inside = { h2: title }; tick();
+  assert.equal(page.activeElement, title);
+  assert.equal(waiting.length, 0, 'and that is the end of it');
+  // It does not come again: the new button.
+  const two = press(), anew = put('anew', 'button');
+  gone(two.button); two.line.inside = { '.dm-again-read': anew }; tick();
+  assert.equal(page.activeElement, anew);
+  assert.equal(anew.tabIndex, undefined);
+  // The whole page is drawn anew.
+  const three = press(), map = put('map', '[tabindex]');
+  for (const item of [three.button, three.line, three.part]) gone(item);
+  three.root.inside = { '[data-spot][tabindex="0"], .dm-focus': map, button: put('nav', 'button') }; tick();
+  assert.equal(page.activeElement, map);
+  // The reader went elsewhere meanwhile.
+  const four = press(), elsewhere = put('elsewhere');
+  gone(four.button); elsewhere.focus(); four.part.inside = { h2: title }; tick();
+  assert.equal(page.activeElement, elsewhere);
+  assert.equal(waiting.length, 0);
+  // Every such button looks after the focus, and there is no other kind.
+  const had = globalThis.document, pressed: string[] = [];
+  globalThis.document = { get body() { pressed.push('kept'); return null; }, activeElement: null } as unknown as Document;
+  try { Again({ onAgain: () => pressed.push('read') }).props.onClick({ currentTarget: { parentElement: null } }); } finally { globalThis.document = had; }
+  assert.deepEqual(pressed, ['kept', 'read']);
+  const folder = new URL('../src/driver-map/', import.meta.url);
+  assert.deepEqual(readdirSync(folder).filter(name => name.endsWith('.tsx') && readFileSync(new URL(name, folder), 'utf8').includes('className="dm-again-read"')), ['Entry.tsx', 'Reader.tsx']);
+});
+
+test('the way out of a sheet stands at its foot, which stays where it is while the sheet grows', () => {
+  const css = readFileSync(new URL('../src/driver-map/driver-map.css', import.meta.url), 'utf8'), rule = css.match(/\.dm-sheet \.dm-close \{([^}]*)\}/)![1]!, inner = css.match(/\.dm-sheet \.dm-detail \{([^}]*)\}/)![1]!;
+  assert.match(css, /\.dm-sheet \{[^}]*margin: auto 0 0;/, 'the foot of the sheet is the foot of the screen');
+  assert.match(rule, /position: fixed; top: auto;/);
+  const size = (text: string, name: string) => Number(text.match(new RegExp(`(?<![-\\w])${name}: (\\d+)px`))![1]);
+  assert.ok(size(inner, 'padding-bottom') >= size(rule, 'bottom') + size(rule, 'height'), 'the last words are not under it');
+  assert.ok(size(rule, 'width') >= 44 && size(rule, 'height') >= 44);
+});
+
 test('a list is followed to its end, and an answer about something else is not taken', async () => {
   const { library, asked } = over();
   assert.equal((await library.claims({})).length, first.claims.length);
@@ -212,7 +365,8 @@ test('a list is followed to its end, and an answer about something else is not t
   await assert.rejects(over({ map: () => reply(now, { projectId: 'another', spaceId: 'one' }) }).library.map({ questionId: now.question.id }), failed, 'another space');
   await assert.rejects(over({ map: () => reply({ ...now, nodes: 'none' }) }).library.map({ questionId: now.question.id }), failed, 'out of shape');
   await assert.rejects(serviceLibrary(ACCESS, { send: (_, init) => new Promise((_, no) => init!.signal!.addEventListener('abort', () => no(init!.signal!.reason))), waitMs: 5 }).map({ questionId: now.question.id }), failed, 'no answer in time');
-  await assert.rejects(over({ map: () => refuse(403, 'SCOPE_FORBIDDEN') }).library.map({ questionId: now.question.id }), (error: unknown) => error instanceof NotRead && error.why === 'refused' && !error.message.includes(ACCESS.token));
+  for (const [status, code, why] of [[401, 'UNAUTHORIZED', 'barred'], [403, 'SCOPE_FORBIDDEN', 'barred'], [403, 'CAPABILITY_FORBIDDEN', 'refused'], [404, 'QUESTION_UNKNOWN', 'missing']] as const)
+    await assert.rejects(over({ map: () => refuse(status, code) }).library.map({ questionId: now.question.id }), (error: unknown) => error instanceof NotRead && error.why === why && !error.message.includes(ACCESS.token), code);
 });
 
 test('which library: the sample unless the address asks for a service, and then only with the connection file', async () => {
@@ -224,9 +378,11 @@ test('which library: the sample unless the address asks for a service, and then 
   for (const [text, search] of [['nonsense', '?service'], [file({ token: '' }), '?service'], [file({ spaceId: 3 }), '?service'], [file(), '?service=https://elsewhere.example'], [file(), '?service=javascript:0']] as const) assert.equal(typeof accessFrom(text, wantedIn(search)!, {}, here), 'string', search);
   assert.match(renderToStaticMarkup(<Entry search="?service" here={here} saved={{}} />), /还没连上知库<button[^>]*>选连接文件<\/button>/);
   // One that is not let in is asked for the file again.
-  const home = homeOf(readsOf(over({ questions: () => refuse(401, 'UNAUTHORIZED') }).library).readHome);
-  await new Promise(done => setTimeout(done, 20));
-  assert.equal(renderToStaticMarkup(<DriverMapHome home={home} {...readsOf(demo)} refused="另选一份" wide />), '另选一份');
+  for (const [status, code] of [[401, 'UNAUTHORIZED'], [403, 'SCOPE_FORBIDDEN']] as const) {
+    const no = () => refuse(status, code), home = homeOf(readsOf(over({ questions: no, map: no, rounds: no, claims: no }).library).readHome);
+    await new Promise(done => setTimeout(done, 20));
+    assert.equal(renderToStaticMarkup(<DriverMapHome home={home} {...readsOf(demo)} refused="另选一份" wide />), '另选一份', code);
+  }
 });
 
 test('the page keeps no secret and names no library: only the entry chooses one', () => {

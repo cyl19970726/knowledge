@@ -15,6 +15,11 @@ export function claimsOn(data: HomeData, claims: Claim[], id: string): Claim[] {
   return claims.filter(claim => claim.state !== 'withdrawn' && (endsOf(claim).some(isIt) || claim.angles.some(({ objectId }) => ids.has(`page:${objectId}`))))
     .sort((a, b) => rank(b) - rank(a) || (a.id < b.id ? -1 : 1));
 }
+/** The id of a thing under which a claim is found, or nothing if it no longer stands. */
+export function thingOf(claim: Claim): string | undefined {
+  const end = claim.drives?.from ?? (claim.angles[0] && { name: '', pageRef: claim.angles[0] });
+  return end && claim.state !== 'withdrawn' && claim.state !== 'replaced' ? idOf(end) : undefined;
+}
 /** What it is called: on the map, in a claim, or in the question it is the page of. */
 export const nameOf = (data: HomeData, map: DriverMap | null, claims: Claim[], id: string): string | undefined =>
   map?.nodes.find(node => node.id === id || (node.pageRef !== null && `page:${node.pageRef.objectId}` === id))?.name ?? claims.flatMap(endsOf).find(end => idOf(end) === id)?.name

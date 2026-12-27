@@ -19,9 +19,11 @@ export async function readHome(library: Library, topic: string | null): Promise<
   // Without a question there is nothing to ask about.
   if (id === undefined) throw new NotRead(lacks.questions ?? 'closed', 'No question to begin with');
   const [listed, now, told, claims] = await Promise.all([asked, part('map', library.map({ questionId: id })), part('rounds', library.rounds({ questionId: id })), part('claims', library.claims({}))]);
-  if (lacks.questions === 'refused' || lacks.map === 'refused') throw new NotRead('refused', 'The library does not let this reader in');
+  const lacking = [lacks.map, lacks.questions], shut = (['barred', 'expired'] as const).find(why => lacking.includes(why));
+  if (shut) throw new NotRead(shut, 'The library does not let this reader in');
   const question = now?.question ?? listed?.find(item => item.id === id);
-  if (!question) throw new NotRead(listed ? 'missing' : 'failed', 'The question did not come');
+  // Either of them could have named it. It is worth trying again only if one of them may still come.
+  if (!question) throw new NotRead(listed ? 'missing' : (['failed', 'missing', 'refused', 'closed'] as const).find(why => lacking.includes(why))!, 'The question did not come');
   return { synthetic: library.synthetic, topic: { id, text: question.text }, asOf: now?.asOf ?? new Date().toISOString(), now, claims: claims ?? [], questions: listed ?? [], rounds: told?.rounds ?? [], limits: told?.limits ?? null, lacks };
 }
 
@@ -60,7 +62,7 @@ export function readsOf(library: Library): Reads {
     readPage, readClaims, readLeans,
     readSource: kept(new Map(), library.readSource, ({ sourceRef, passages }) => `${refKey(sourceRef)}#${passages?.join() ?? ''}`),
     listPages: async data => Promise.all((await library.pages()).map(async line => {
-      try { return pageRow(line, await readPage({ pageId: line.pageRef.objectId }), data); } catch (error) { return { ...pageRow(line, null, data), lost: whyOf(error) !== 'closed' }; }
+      try { return pageRow(line, await readPage({ pageId: line.pageRef.objectId }), data); } catch (error) { const why = whyOf(error); return { ...pageRow(line, null, data), lost: why === 'closed' ? null : why }; }
     })),
     listSources: async data => { const [lines, leans] = await Promise.all([library.sources(), readLeans({ data }).catch(() => null)]); return lines.map(line => sourceRow(line, leans)); },
   };
@@ -69,7 +71,7 @@ export function readsOf(library: Library): Reads {
 /** A page whose body did not come still stands in the list, by its line alone. */
 function pageRow({ pageRef, kind, title, changedInRound }: PageLine, page: Page | null, data: HomeData): PageRow {
   const rounds = new Set([...changedInRound === null ? [] : [changedInRound], ...page ? changedIn(page, data) : []]);
-  return { pageRef, kind, title, now: page?.sentences.find(sentence => sentence.id === page.now[0])?.text ?? null, needsReview: page?.needsReview.length ?? 0, lost: false, changedIn: [...rounds].sort((a, b) => b - a) };
+  return { pageRef, kind, title, now: page?.sentences.find(sentence => sentence.id === page.now[0])?.text ?? null, needsReview: page?.needsReview.length ?? 0, lost: null, changedIn: [...rounds].sort((a, b) => b - a) };
 }
 const sourceRow = ({ sourceRef, title, publisher, kind, publishedAt, leaningClaims }: SourceLine, leans: Lean[] | null): SourceRow =>
   ({ ref: sourceRef, title, features: { publisher, kind, publishedAt }, leaningClaims, leans: leans && leans.filter(lean => lean.source === sourceRef.objectId) });

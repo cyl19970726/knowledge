@@ -1,6 +1,7 @@
 // Turns the map into sentences for the panel, the phone view and screen readers.
 import type { Claim, ClaimRef, DriverMap, Endpoint, MapEdge, MapNode, PageKind, Question, Round, Source, Weight } from '@commerce/knowledge-contracts/v2';
 import { lineId } from './layout.ts';
+import type { Why } from './library.ts';
 import type { Stop } from './past.ts';
 import type { HomeData } from './types.ts';
 
@@ -21,10 +22,11 @@ export const STATE: Partial<Record<Claim['state'], string>> = { contested: '两�
 /** The map, the claims and the questions are read apart, so the map can name one that the others do not have yet. */
 export const claimOf = (data: HomeData, ref: ClaimRef | null): Claim | undefined => ref === null ? undefined : data.claims.find(claim => claim.id === ref.id && claim.version === ref.version);
 export const questionOf = (data: HomeData, node: MapNode): Question | undefined => data.questions.find(question => question.id === node.questionId);
+export const lackWord = (why: Why, what: string): string => ({ closed: `还没有${what}`, missing: `${what}找不到了`, refused: `${what}不给看`, barred: `连接文件进不去，${what}没读到`, expired: `连接过期了，${what}没读到`, failed: `${what}没读到` })[why];
 export const JUST_CHANGED = '这条刚变了';
 /** What stands in for the words of a claim that is not here: it has only just changed, or none of them came. */
-export const unsaid = (data: HomeData): string => data.lacks.claims === undefined ? JUST_CHANGED : data.lacks.claims === 'closed' ? '还没有判断' : '判断没读到';
-export const unasked = (data: HomeData): string => data.lacks.questions === undefined ? JUST_CHANGED : data.lacks.questions === 'closed' ? '还没有题' : '题没读到';
+export const unsaid = (data: HomeData): string => data.lacks.claims === undefined ? JUST_CHANGED : lackWord(data.lacks.claims, '判断');
+export const unasked = (data: HomeData): string => data.lacks.questions === undefined ? JUST_CHANGED : lackWord(data.lacks.questions, '题');
 /** The claims `map.underReview` counts: being looked at again, and leading to this topic if they were drawn. The space may hold other topics too. */
 export function underReview(data: HomeData): Claim[] {
   const drives = data.claims.filter(claim => claim.kind === 'drives' && claim.drives && claim.supports.length > 0 && claim.replacedBy === null && (claim.state === 'standing' || claim.state === 'contested' || claim.state === 'needs_review'));

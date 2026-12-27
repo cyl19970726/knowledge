@@ -11,7 +11,7 @@ export type Reading<Result> = { state: 'reading' } | { state: 'read'; result: Re
 /** What came of one read. */
 export type Came<Result> = { result: Result } | { why: Why };
 /** Asks at once. An answer that is here already comes without a promise; a promise never fails, it says why. */
-function ask<Result>(read: () => Result | Promise<Result>): Came<Result> | Promise<Came<Result>> {
+export function ask<Result>(read: () => Result | Promise<Result>): Came<Result> | Promise<Came<Result>> {
   const lost = (error: unknown) => ({ why: whyOf(error) });
   try { const got = read(); return got instanceof Promise ? got.then(result => ({ result }), lost) : { result: got }; } catch (error) { return lost(error); }
 }

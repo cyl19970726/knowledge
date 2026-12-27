@@ -6,7 +6,8 @@ import type { Picked } from './picked.ts';
 import { Backing, Evidence, LineKind, QuestionDetail, type OpenSource } from './Evidence.tsx';
 import { JustChanged } from './Guard.tsx';
 import { AskGlyph, KindGlyph, LineGlyph } from './stroke.tsx';
-import type { MapData, ReadSource, Ref } from './types.ts';
+import { thingOf } from './things.ts';
+import type { HomeData, MapData, ReadSource, Ref } from './types.ts';
 import { asksOf, claimOf, heaviest, holding, LAYER, linesInto, linesOut, listed, loopEdges, loopsWith, nameIn, questionOf, relationOf, topicOf, unasked, underReview, unsaid } from './words.ts';
 
 /** Opens a page, at a sentence if one is given: a sentence id, or the key of the claim it states. */
@@ -157,15 +158,17 @@ function ReviewDetail({ data }: PanelProps) {
     <ul className="dm-rows">{claims.map(claim => <li key={`${claim.id}/${claim.version}`}><div className="dm-row"><LineGlyph look={{ ...claim.drives!, solid: false }} /><span><strong>{claim.text}</strong><Backing claim={claim} /></span></div></li>)}</ul>
   </>;
 }
-/** What changed this round and why, as the round reports it. A change that is not on the map opens the page it is on. */
-function ChangesDetail({ data, map, round, onPick, onPage }: PanelProps & { round: Round }) {
+/** What changed this round and why, as the round reports it. A change that is not on the map, or has no map to be on, opens the page it is on, or else what is known of the thing it is about. */
+export function ChangesDetail({ data, map, round, onPick, onPage, onThing }: Pick<PanelProps, 'onPick' | 'onPage' | 'onThing'> & { data: HomeData; map: DriverMap | null; round: Round }) {
   return <>
     <h2>这一圈变了 {round.changes.length} 处</h2>
     <ul className="dm-rows">{round.changes.map((change, index) => {
-      const edge = change.claim && map.edges.find(item => lineId(item) === lineId({ claim: change.claim! })), node = map.nodes.find(item => item.questionId !== null && item.questionId === change.questionId);
-      const claim = claimOf(data, change.claim), go = edge ? () => onPick({ kind: 'line', id: lineId(edge) }) : node ? () => onPick({ kind: 'node', id: node.id }) : change.pageRef ? () => onPage(change.pageRef!, change.claim ? lineId({ claim: change.claim }) : undefined) : undefined;
+      const edge = change.claim && map?.edges.find(item => lineId(item) === lineId({ claim: change.claim! })), node = map?.nodes.find(item => item.questionId !== null && item.questionId === change.questionId);
+      const claim = claimOf(data, change.claim), said = change.claim ? lineId({ claim: change.claim }) : undefined, page = change.pageRef, thing = claim && thingOf(claim);
+      const [to, go] = edge ? [`line:${lineId(edge)}`, () => onPick({ kind: 'line', id: lineId(edge) })] : node ? [`node:${node.id}`, () => onPick({ kind: 'node', id: node.id })]
+        : page ? [`page:${page.objectId}`, () => onPage(page, said)] : thing ? [`thing:${thing}`, () => onThing(thing, said)] : [];
       const body = <>{edge ? <LineGlyph look={edge} /> : node ? <AskGlyph /> : claim ? <KindGlyph claim={claim} /> : <span className="dm-glyph" />}<span><strong>{change.text}</strong>{change.why}</span></>;
-      return <li key={index}>{go ? <button type="button" className="dm-row" data-focus={edge ? `line:${lineId(edge)}` : node ? `node:${node.id}` : `page:${change.pageRef!.objectId}`} onClick={go}>{body}</button> : <div className="dm-row">{body}</div>}</li>;
+      return <li key={index}>{go ? <button type="button" className="dm-row" data-focus={to} onClick={go}>{body}</button> : <div className="dm-row">{body}</div>}</li>;
     })}</ul>
   </>;
 }

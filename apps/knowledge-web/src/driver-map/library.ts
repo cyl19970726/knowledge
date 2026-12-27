@@ -18,8 +18,8 @@ export interface Library {
   readSource(request: { sourceRef: Page['pageRef']; passages?: string[] }): Promise<Source>;
 }
 
-/** closed: the library does not offer this yet. missing: it has no such thing. refused: this reader is not let in. failed: anything else, worth trying again. */
-export type Why = 'closed' | 'missing' | 'refused' | 'failed';
+/** closed: the library does not offer this yet. missing: it has no such thing. refused: this reader may not see it. barred: the connection file does not open this library at all. expired: it did, and no longer does. failed: anything else, worth trying again. */
+export type Why = 'closed' | 'missing' | 'refused' | 'barred' | 'expired' | 'failed';
 export class NotRead extends Error {
   readonly why: Why;
   constructor(why: Why, message: string) { super(message); this.why = why; }

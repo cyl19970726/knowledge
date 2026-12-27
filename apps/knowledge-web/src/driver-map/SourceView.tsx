@@ -3,13 +3,13 @@ import { useEffect, useRef } from 'react';
 import type { OpenPage } from './DetailPanel.tsx';
 import { showPicked } from './focus.ts';
 import { daysOf } from './past.ts';
-import { Lack, lackWord, Reader } from './Reader.tsx';
+import { Lack, Reader } from './Reader.tsx';
 import { Sheet } from './Sheet.tsx';
-import { LeanCount } from './SourceList.tsx';
+import { LeanCount, leaningWord } from './SourceList.tsx';
 import { refKey, useRead, useWholeSource } from './sources.ts';
 import { KindGlyph } from './stroke.tsx';
 import type { HomeData, Lean, Reads, ReadSource, Ref } from './types.ts';
-import { claimOf, dayWord, momentWord, passageNo, SOURCE_KIND } from './words.ts';
+import { claimOf, dayWord, lackWord, momentWord, passageNo, SOURCE_KIND } from './words.ts';
 
 type Props = { data: HomeData; readSource: ReadSource; readLeans: Reads['readLeans']; listSources: Reads['listSources'];
   /** The day it was opened on; null is now. What leans on it is read as of then. */ at: string | null; /** Sources opened by a tap, so their full reference is known. */ known: ReadonlyMap<string, Ref>; id: string; said: string | null; /** Whether a tap here has raised the sheet on a phone. */ raised: boolean; wide: boolean; back: string; onSay: (said: string) => void; onLower: () => void; onPage: OpenPage; onBack: () => void };
@@ -35,10 +35,15 @@ function Whole(props: WholeProps) {
   return <Reader {...{ reading, back, onBack }} what="这份原件" title={source ? source.title ?? who : undefined} facts={<>
     {at !== null && <p className="dm-then">{momentWord(at, daysOf(data))}以为的</p>}
     {source && <p className="dm-page-facts"><span>{[source.title && who, SOURCE_KIND[source.features.kind], dayWord(source.features.publishedAt, data.asOf)].filter(Boolean).join('，')}</span>
-      {list.state === 'read' ? <LeanCount leans={leans} /> : <span className="dm-lean" role="status">{list.state === 'reading' ? '正在读谁靠着它' : <Lack why={list.why} what="谁靠着它" again={list.again} />}</span>}</p>}
+      {list.state === 'read' ? <LeanCount leans={leans} /> : <span className="dm-lean" data-reading={list.state === 'reading' || undefined} role="status">{list.state === 'reading' ? '正在读谁靠着它' : list.why === 'closed' ? unnamed(source, at) : <Lack why={list.why} what="谁靠着它" again={list.again} />}</span>}</p>}
   </>}>
     {source && <Passages {...{ ...props, source, leans }} />}
   </Reader>;
+}
+/** The claims cannot be read yet. How many lean on it now stands on its passages, and is the count in the list of sources. */
+function unnamed({ passages }: Source, at: string | null): string {
+  const claims = new Set(passages.flatMap(passage => passage.leanedOnBy.map(claim => claim.id))).size;
+  return at !== null ? '不知道那时谁靠着它' : claims ? `${leaningWord(claims)}，不知道是哪${claims > 1 ? '几' : ''}条` : leaningWord(0);
 }
 /** The passage the address names; on a wide screen, otherwise the first one something leans on. */
 export const passageOf = (source: Source, leans: Lean[], said: string | null, wide: boolean): string | null =>

@@ -1,7 +1,7 @@
 // The home page that is being shown, outside React, so that which answer counts does not hang on when something was drawn.
-import { whyOf } from './library.ts';
+import { NotRead, whyOf } from './library.ts';
 import type { Reading } from './sources.ts';
-import type { HomeData, Reads } from './types.ts';
+import type { HomeData, Part, Reads } from './types.ts';
 
 export type Shown = Reading<HomeData> & { topic: string | null };
 export type Home = {
@@ -25,7 +25,8 @@ export function homeOf(readHome: Reads['readHome'], first: string | null = null)
     const mine = ++turn, { topic } = shown, before = shown.state === 'read' ? shown.result : null, result = await readHome({ topic });
     if (mine !== turn) return;
     // What is on the page is not given up for an answer that has less.
-    if (before && Object.keys(result.lacks).some(part => !(part in before.lacks))) throw new Error('Less came than before');
+    const less = before && (Object.keys(result.lacks) as Part[]).find(part => !(part in before.lacks));
+    if (less) throw new NotRead(result.lacks[less]!, 'Less came than before');
     show({ topic, state: 'read', result });
   };
   open(first);

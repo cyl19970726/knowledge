@@ -35,7 +35,7 @@ const STANCE: Record<Stance, string> = { for: '支持', against: '反对', cited
 function Quote({ passages, onSource, cites, stance, now, outright = false }: { passages: Passages; onSource: OpenSource; cites: Cite[]; stance: Stance; now: string; outright?: boolean }) {
   const came = passages.state === 'read' ? passages.result.get(passagesKey(passagesOf(cites)))! : null, against = stance === 'against' || undefined, label = <b>{STANCE[stance]}</b>;
   if (came === null || 'why' in came) return <figure className="dm-quote" data-against={against} aria-busy={came === null}>
-    <figcaption>{label}{came === null ? '正在读原文' : <Lack why={came.why} what="原文" again={passages.again} />}</figcaption>
+    <figcaption data-reading={came === null || undefined}>{label}{came === null ? '正在读原文' : <Lack why={came.why} what="原文" again={passages.again} />}</figcaption>
   </figure>;
   const { publisher, publishedAt, kind } = came.result.features, textOf = (cite: Cite) => came.result.passages.find(passage => passage.id === cite.passage)?.text;
   return <figure className="dm-quote" data-against={against}>

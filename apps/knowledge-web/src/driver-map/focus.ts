@@ -64,6 +64,42 @@ export function settle(page: Page, places: Place[], follow: boolean, later: (run
   seek(0);
 }
 
+/** What to look for in a part of the page that has been read again, the best place first. */
+const CAME = ['.dm-again-read', '.dm-page-head h2', '[data-spot][tabindex="0"], .dm-focus', 'h2', 'button'];
+/**
+ * A button that reads something again is gone once it is pressed. The focus stays in that part of the page: on the words that say it is being
+ * read, then on what came, or on the button again if it did not. `from` is the button and then everything it stood in, the innermost first.
+ * The reader's own move always wins.
+ */
+export function stay(page: Pick<Page, 'activeElement' | 'body'>, from: HTMLElement[], later: (run: () => void) => void): void {
+  let put = from[0]!;
+  const seek = (tries: number) => {
+    const at = page.activeElement;
+    if (at && at !== page.body && at !== put) return;
+    const again = () => { if (tries < 500) later(() => seek(tries + 1)); };
+    if (from[0]!.isConnected) return again();
+    for (const part of from) {
+      if (!part.isConnected) continue;
+      const reading = part.matches('[data-reading]') ? part : part.querySelector<HTMLElement>('[data-reading]');
+      const found = reading ?? CAME.map(css => part.querySelector<HTMLElement>(css)).find(item => item !== null);
+      if (!found) continue;
+      if (found !== at) {
+        if (!found.matches('button, [tabindex]')) found.tabIndex = -1;
+        found.focus({ preventScroll: true });
+        put = found;
+      }
+      return reading ? again() : undefined;
+    }
+    again();
+  };
+  later(() => seek(0));
+}
+export function keepFocus(button: HTMLElement): void {
+  const from: HTMLElement[] = [];
+  for (let part: HTMLElement | null = button; part && part !== document.body; part = part.parentElement) from.push(part);
+  stay(document, from, run => { setTimeout(run, 50); });
+}
+
 /** Arriving at one sentence: from the top of the page, down only as far as it takes to see it. */
 export function showPicked(within: HTMLElement | null): void {
   scrollTo(0, 0);
