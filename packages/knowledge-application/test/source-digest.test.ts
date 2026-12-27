@@ -86,6 +86,17 @@ test('the reviewer sees the passages with their neighbours, and nothing of who w
   const [{claims,show}]=asked.review;assert.deepEqual([show,claims[0].supports,claims[0].id],[['S1 p1','S1 p2','S1 p3'],['S1 p2'],'n1']);
   assert.deepEqual(Object.keys(claims[0]).sort(),['because','draft','found','id','old','opposes','statedIn','supports','unsaid']);
 });
+test('a forecast that leans on nothing comes back as what somebody thinks, and what is written beside it is not taken',async()=>{
+  const forecast:ProposedClaim['forecast']={lookAt:'吊机',where:'公告',countsAsTrue:'两年内到',countsAsFalse:'两年内没到',saidBy:'港务局',saidOdds:null},guess=fact({text:'港务局估计新吊机要等两年',kind:'forecast',due:'2028-05-02',forecast});
+  const view=fact({text:guess.text,kind:'view',supports:[],view:{saidBy:'港务局',saidIn:'S1 p2'}}),of=async(mended:ProposedClaim[])=>{const made=library({proposal:{claims:[guess]},mended:{claims:mended}}),{submissions,notes}=await made.run();return {told:made.asked.mend.claims[0].problems.map((item:any)=>item.changeTo),in:submissions.map(item=>[item.id,item.draft.kind]),last:kinds(notes).at(-1)};};
+  const seen=await of([view]);assert.deepEqual([seen.told,seen.in],[['填进 because，只填真写了的号；说不出靠哪条，就改成 view'],[['n1','view']]]);
+  const added=await of([fact({id:'n7'}),{...guess,because:['n7']}]);assert.deepEqual([added.in,added.last],[[],'dropped']);
+  // One that says an older forecast has changed goes in beside that, and both stand contested.
+  const customs=source(2,['海关说新吊机一年就到。'],'海关'),before=stored({text:'海关估计新吊机一年就到',kind:'forecast',forecast:{...forecast!,ourOdds:null},times:{happened:null,published:'2026-05-02',due:'2027-05-02',learned:'2026-05-20T08:00:00.000Z'},supports:[{sourceRef:customs.record.ref,passage:'p1'}],opposes:[],because:[{id:id(8),version:id(9)}],angles:[],scope:null,replaces:null,proposedBy:by},21),changed=(how:'has_changed'|'against')=>({claim:'C1',how});
+  const made=library({proposal:{claims:[{...guess,old:changed('has_changed')}]},mended:{claims:[{...view,old:changed('against')}]}},{sources:[customs],claims:[before]}),{submissions}=await made.run();
+  assert.deepEqual([made.asked.mend.claims[0].problems.map((item:any)=>item.changeTo),submissions.map(({draft})=>[draft.kind,draft.text,draft.replaces?.why??null,draft.opposes.map(({passage})=>passage)])],
+    [['填进 because，只填真写了的号；说不出靠哪条，就改成 view，old 的 how 写 against'],[['view',guess.text,null,['p1']],['forecast',before.text,'more_opposition',['p2']]]]);
+});
 test('a verdict whose quotes are not there is asked for once more, and then it is for a person',async()=>{
   const once=library({proposal:{claims:[fact()]},reviews:[ids=>ids.map(name=>flawed(name,'要等三年'))]}),passed=await once.run();
   assert.deepEqual(once.calls,['read','propose','review','review']);assert.equal(passed.submissions.length,1);

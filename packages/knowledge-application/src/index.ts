@@ -422,6 +422,7 @@ export * from './claims.ts';
 export * from './library-sources.ts';
 export * from './library-search.ts';
 export * from './claim-writing.ts';
+export {partsIn,readText} from './quantities.ts';
 export * from './source-digest.ts';
 export {SplitSchema,WrittenSchema,AnswerReviewSchema,askerOf,MAX_POINTS,type Point,type Sentence} from './answer-writing.ts';
 export * from './library-ask.ts';

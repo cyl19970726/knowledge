@@ -103,6 +103,13 @@ function countedBy(before:string,after:string):{of:Quantity['of'];lead:string;by
 const MARKS=new RegExp(['(?<=(?:^|[\\n。;；])\\s{0,4})(?:\\(\\d{1,2}\\)|\\d{1,2}(?:[.、)]))(?!\\s{0,2}\\d)','[\\[【]\\d{1,3}(?:\\s?[-,–]\\s?\\d{1,3}){0,9}[\\]】]',
   `(?:图|(?<![代发外填报列手仪])表|附件|(?<![关投])注)\\s?\\d{1,3}(?:[-.]\\d{1,3})?(?![\\d.]|\\s*(?:%|${COUNTED}|[${NUMERAL}]))`,'\\b(?:fig(?:ure|s)?\\.?|tables?|charts?|exhibits?|notes?|appendix|section|chapter|items?|pages?)\\s?\\d{1,3}(?:[-.]\\d{1,3})?\\b(?!\\s*(?:%|percent|[a-z]+illion))',
   '(?<![\\d:])(?:[01]?\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d)?(?![\\d:])',`(?:\\d{1,2}|[${NUMERAL}]{1,3})\\s?[点點](?:[钟鐘半]|\\s?(?:\\d{1,2}|[${NUMERAL}]{1,3})\\s?分)`,'\\b\\d{1,2}\\s?[ap]\\.?m\\b','(?<![\\d.])(?:[2-6]G|[23]D)(?![a-z])'].join('|'),'giu');
+/** "A 28-point gap" is said of shares, of a game and of an index, but "28 points to lead" and "28-point plans lead" of no gap at all. */
+const POINTS=/^[\s-]points?\b/iu,GAP_AFTER=(()=>{const gap='(?:gap|margin|advantage|deficit)\\b',word='(?!(?:to|or|and|but|that|which|who|in|on|at|of|for|from|by|with|as|will|would|can|could|may|it|is|was|are|were|the|an?)\\b)[a-z]+';
+  return new RegExp(`^[\\s-](?:point(?:\\s+${word}){0,2}\\s+(?:${gap}|(?<!s\\s+)lead\\b)|points\\s+${gap})`,'iu');})(),GAP_BEFORE=/\b(?:gap|lead|margin|advantage|deficit)\s+of\s+(?:(?:about|around|roughly|nearly|almost|some|just)\s+)?$/iu;
+const END='[。！？!?；;\\n]|(?<!\\b[A-Z])\\.\\s+(?=[A-Z"“(])',SENTENCE=new RegExp(END,'u'),SENTENCES=new RegExp(END,'gu'),SENTENCE_WITHIN=400;
+/** The signs around a number that are of its own sentence, or as many of them as anybody has to read. */
+const sentenceAround=(plain:string,{at,end}:Place):Place=>{const from=Math.max(0,at-SENTENCE_WITHIN),last=[...plain.slice(from,at).matchAll(SENTENCES)].at(-1),after=plain.slice(end,end+SENTENCE_WITHIN).search(SENTENCE);
+  return {at:last?from+last.index+last[0].length:from,end:end+(after<0?SENTENCE_WITHIN:after)};};
 /** What says roughly how many, or says it in a way that is not read here: 十几, 两三百, 三十多, 两年半, 一半, 伍万, twice. No value is guessed at. Every run has an end, or a source that is one long row of numerals would hold up everything. */
 const ROUGH=(()=>{
   const digit='[一二两兩三四五六七八九]',size='[十百千万萬亿億]',many=`(?:\\d{1,12}(?:\\.\\d{1,6})?|[${NUMERAL}]{1,9})`,formal='壹贰貳叁叄肆伍陆陸柒捌玖';
@@ -113,8 +120,9 @@ const ROUGH=(()=>{
 const TO=/^\s*(?:到|至|[-–—~～]|to)\s*(?:[$€£¥])?$/iu;
 type Found=Quantity&Place;
 type Rough=Place&{said:string;mark:boolean};
-/** `perTokens`: for how many tokens a price is said, and `inThem` the numbers read there: the 百万 of 每百万 token says how much the price is, and is no number of its own. */
-function scan(plain:string,{free,take}=pages(plain.length)):{numbers:Found[];rough:Rough[];perTokens:ReturnType<typeof forTokens>;inThem:Found[]}{
+/** `perTokens`: for how many tokens a price is said, and `inThem` the numbers read there: the 百万 of 每百万 token says how much the price is, and is no number of its own.
+ * `gaps`: numbers that may be so many percentage points as well as what they are among `numbers`, because two shares in the same sentence are just that far apart. */
+function scan(plain:string,{free,take}=pages(plain.length)):{numbers:Found[];rough:Rough[];perTokens:ReturnType<typeof forTokens>;inThem:Found[];gaps:Found[]}{
   const found:(Found&{lead:string;tail:string;size:number;over:number})[]=[],rough:Rough[]=[];
   for(const way of [MARKS,ROUGH])for(const {index:at,0:said} of plain.matchAll(way))if(free(at,at+said.length)){take(at,at+said.length);rough.push({said,at,end:at+said.length,mark:way===MARKS});}
   for(const [as,read,part] of WAYS)for(const match of plain.matchAll(as)){
@@ -139,7 +147,13 @@ function scan(plain:string,{free,take}=pages(plain.length)):{numbers:Found[];rou
     Object.assign(first,{value:near(first.value*last.size),unit:last.unit,of:last.of,said:`${first.said}${last.tail}`.trim(),tail:last.tail});}
   const perTokens=forTokens(plain),numbers:Found[]=[],inThem:Found[]=[];
   for(const {lead:_lead,tail:_tail,size:_size,over:_over,...number} of found)(perTokens.some(({at,end})=>number.at>=at&&number.end<=end)?inThem:numbers).push(number);
-  return {numbers,rough,perTokens,inThem};
+  const shares=numbers.filter(({unit,said})=>unit===PART&&!/[点點]|point|bp/iu.test(said)),gaps:Found[]=[];let first=0;
+  for(const number of numbers){
+    const {unit,value,at,end}=number;if(unit||value<=0||!POINTS.test(plain.slice(end,end+8))||!GAP_AFTER.test(plain.slice(end,end+60))&&!GAP_BEFORE.test(plain.slice(Math.max(0,at-40),at)))continue;
+    const around=sentenceAround(plain,number),apart=new Set<number>();while(first<shares.length&&shares[first]!.at<around.at)first++;
+    for(let index=first;index<shares.length&&shares[index]!.end<=around.end;index++)apart.add(near(shares[index]!.value*(shares[index]!.way<0?-100:100)));
+    if([...apart].some(share=>apart.has(near(share+value))))gaps.push({...number,value:near(value/100),unit:PART,of:null});}
+  return {numbers,rough,perTokens,inThem,gaps};
 }
 /** Everything a text says in numbers, in the order it stands there, those of its days as well. */
 export const numbersIn=(text:string):Quantity[]=>scan(legible(text)).numbers.map(({at:_at,end:_end,...number})=>number);
@@ -167,6 +181,8 @@ const YEAR='(?<!\\d)(?:1[89]|20|21)\\d\\d(?!\\d)',MONTH='(Jan(?:uary)?|Feb(?:rua
 const MONTHS=['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'],ORDER=['first','second','third','fourth'];
 const YEARS_AWAY:Readonly<Record<string,number>>={今年:0,本年:0,去年:-1,上年:-1,前年:-2,明年:1,后年:2,'this year':0,'last year':-1,'next year':1};
 const NOW='(?:this|last|next)\\s+year',FISCAL='(?:FY|fiscal(?:[\\s-]+year)?)',MARK=`[${NUMERAL}]`;
+/** From one day to the other in English, and the end of such a span, which says the year for both. */
+const NTH='(?:st|nd|rd|th)?',TO_THE='\\s{1,3}(?:to|through|thru|until|till)\\s{1,3}',UNTIL=`(?:${TO_THE}|\\s?[-–]\\s?|—)`,LAST=`(?:\\d{1,2}${NTH}\\s+(?:of\\s+)?)?${MONTH}(?:\\s+\\d{1,2}${NTH})?,?\\s+(?:of\\s+)?${YEAR}`;
 const small=(sign:string|undefined)=>sign===undefined?undefined:sign==='元'?1:/^\d/.test(sign)?Number(sign):chineseNumber(sign)??NaN;
 /** How days are written, the longest way first. `published` is the year of the source, for those that count from there. */
 const DAY_WAYS:readonly [RegExp,(match:RegExpMatchArray,published:number|null)=>Read][]=(()=>{
@@ -207,6 +223,9 @@ const DAY_WAYS:readonly [RegExp,(match:RegExpMatchArray,published:number|null)=>
     [new RegExp(tail,'gu'),match=>within(match.slice(1))],
     [new RegExp(`\\b${MONTH}\\s+(\\d{1,2})(?:st|nd|rd|th)?(?!\\d)(?:,?\\s+(${YEAR}))?`,'gu'),match=>({year:number(match[3]),month:english(match[1]),day:Number(match[2])})],
     [new RegExp(`(?<![\\d.])(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?${MONTH}(?:,?\\s+(${YEAR}))?`,'gu'),match=>({year:number(match[3]),month:english(match[2]),day:Number(match[1])})],
+    // Of a span each end may say only what the other one does not: March 5 to 8, 2025, January to August 2025. Of 5 to 8 March 2025 the 5 may be a number: cranes rose from 5 to 8.
+    [new RegExp(`(?<=\\b${MONTH}\\s{1,3}(\\d{1,2})${NTH}${UNTIL})(\\d{1,2})${NTH},\\s*(${YEAR})`,'gu'),match=>({year:Number(match[2])<Number(match[3])?Number(match[4]):NaN,month:english(match[1]),day:Number(match[3])})],
+    [new RegExp(`(?<!\\d${NTH}\\s{1,3}(?:of\\s{1,3})?|\\b(?:last|next)[\\s-]{1,3})\\b${MONTH}(?=${UNTIL}${LAST})|(?<=\\b[Bb]etween\\s{1,3})${MONTH}(?=\\s+and\\s+${LAST})`,'gu'),match=>({month:english(match[1]??match[3])})],
     [new RegExp(`\\b${MONTH},?\\s+(?:of\\s+)?(${YEAR})`,'gu'),match=>({year:Number(match[2]),month:english(match[1])})],
     [new RegExp(`\\b(in|of|since|by|until|from|to|through|during|early|late|mid|last|next|this)[\\s-]+${MONTH}`,'gu'),match=>({month:english(match[2]),elsewhere:/last|next/.test(match[1]!)})],
     [new RegExp(`\\b(?:Q([1-4])|(first|second|third|fourth)[ -]quarter)(?:\\s+(?:of\\s+)?(?:(${YEAR})|(${NOW})))?`,'giu'),(match,published)=>({quarter:match[1]?Number(match[1]):ORDER.indexOf(match[2]!.toLowerCase())+1,...said(match[3],match[4],published)})],
@@ -218,6 +237,23 @@ const DAY_WAYS:readonly [RegExp,(match:RegExpMatchArray,published:number|null)=>
 })();
 /** From one to the other: whatever the second leaves out is what the first one said. */
 const JOINED=/^\s*(?:到|至|[-–—~～、,，和与及]|to|and|through|until)\s*$/iu,DAY_MS=86_400_000,SURE_WITHIN=150;
+/** From the one to the other, and no list of days. An em dash with spaces around it begins another clause. */
+const RUNS=/^(?:\s*(?:到|至|[-–~～])\s*|——?|\s+(?:to|through|thru|until|till)(?:\s+the)?\s+)$/iu;
+const runsTo=(plain:string,one:Day&Place,next:Day&Place)=>{const words=plain.slice(one.end,next.at);
+  return RUNS.test(words)&&(one.unit===next.unit||/\p{L}/u.test(words))||/^\s+and(?:\s+the)?\s+$/iu.test(words)&&/\bbetween(?:\s+the)?\s+$/iu.test(plain.slice(Math.max(0,one.at-20),one.at));};
+/**
+ * The year of the first day of a span that says it only once, at its end. Null where it could be either of two, and then somebody has to look.
+ * English says it there for both, March 1 to October 31, 2025, unless the day is just as plain without it because the source came out near to it. Chinese does not, 5 月至 2025 年 9 月.
+ * In neither does a span run backwards: 11 月至 2026 年 1 月 began in the year before or, where that was still far off when the source came out, in one before that. A start that lies in the last block,
+ * 7 月到 2026 年底, says nothing of its year. `spoken`: the last day before it that says its year.
+ */
+function yearBehind(plain:string,one:Day&Place,next:Day&Place,publishedAt:string|null,spoken:Day&Place|undefined):number|null{
+  if(next.year===null||one.fiscal||next.fiscal||!runsTo(plain,one,next))return null;
+  const {year}=next,begins=(year:number)=>spanOf({...one,year})![0],[from,to]=spanOf(next)!;
+  if(begins(year)>to)return publishedAt===null||begins(year-1)-Date.parse(publishedAt)>SURE_WITHIN*DAY_MS||spoken&&spoken.year!<year-1&&!SENTENCE.test(plain.slice(spoken.end,one.at))?null:year-1;
+  const atTheEnd=/[a-z].*(?:\d\d|\byear)$/iu.test(plain.slice(one.at,next.end))&&!/^\d{4}/u.test(next.said),near=publishedAt===null?null:nearestYear(one,publishedAt);
+  return begins(year)<from&&atTheEnd&&(near===null||near>=year)?year:null;
+}
 /** A month without a year is that of the year nearest to the day the source came out, unless the passage speaks of another year or it could as well be the next one. */
 function nearestYear({month,quarter,half,first:months,day}:Day,published:string):number|null{
   const out=Date.parse(published),year=Number(published.slice(0,4)),middle=month?month-1:quarter?quarter*3-2:months?months-1:half===1?3:9;
@@ -237,16 +273,23 @@ function readAll(text:string,publishedAt:string|null,guess:boolean){
     taken.take(at,end);found.push({...cells,said:match[0].trim(),unit:day!==null?'day':month!==null?'month':quarter!==null?'quarter':half!==null?'half':first!==null?'first':'year',elsewhere,fiscal,count,ends,turned,months,at,end});}
   found.sort((a,b)=>a.at-b.at);
   const years=new Set(found.flatMap(({year,fiscal})=>fiscal?[]:year??[])),doubtful=found.some(item=>item.elsewhere),books=/财年|财季|(?:财政|会计|財政|會計)年度|fiscal|\bFY/iu.test(plain)||found.some(({months,month})=>months===12&&month!==12);
+  let spoken:typeof found[number]|undefined;
   for(const [index,item] of found.entries()){
     const before=found[index-1],joined=before!==undefined&&JOINED.test(plain.slice(before.end,item.at));
     if(joined&&item.unit==='day'&&item.month===null&&before.day!==null&&before.day<item.day!)Object.assign(item,{month:before.month,quarter:before.quarter,half:before.half});
+    if(item.year!==null&&!item.fiscal)spoken=item;
     if(item.year!==null||item.elsewhere||item.half===null&&item.first===null)continue;
-    if(joined&&before.year!==null&&before.unit===item.unit&&item.first===null&&(before.half!<item.half!||before.half===item.half&&(before.quarter??0)<=(item.quarter??0)&&(before.month??0)<=(item.month??0)))item.year=before.year;
+    const next=found[index+1],behind=next&&(item.month!==null||!books)?yearBehind(plain,item,next,publishedAt,spoken):null;
+    if(behind!==null)item.year=behind;
+    else if(joined&&before.year!==null&&before.unit===item.unit&&item.first===null&&(before.half!<item.half!||before.half===item.half&&(before.quarter??0)<=(item.quarter??0)&&(before.month??0)<=(item.month??0)))item.year=before.year;
     // Whose third quarter that is, nobody can tell where years of somebody's books are spoken of.
     else if(guess&&publishedAt!==null&&!doubtful&&(item.month!==null||!books)){const year=nearestYear(item,publishedAt);if([...years].every(other=>other===year))item.year=year;}
   }
   const monthsOf=(item:typeof found[number],...names:number[])=>names.map(month=>({...item,first:null,unit:item.day===null?'month' as const:'day' as const,month,quarter:Math.ceil(month/3),half:month>6?2:1}));
   const also=found.flatMap(item=>item.ends?monthsOf(item,1,item.first??(item.quarter?3:6)):item.turned?monthsOf({...item,day:item.month},item.day!):item.months?blocksEnding(item,item.months):[]);
+  // From the first of January to the 31st of August is 1 至 8 月.
+  for(const [index,item] of found.entries()){const next=found[index+1];if(!next||item.fiscal||next.fiscal||!runsTo(plain,item,next))continue;
+    const [from]=spanOf(item)??[],[,to]=spanOf(next)??[],block=from!==undefined&&to!==undefined&&from<to?blockOf({from:isoOf(from),to:isoOf(to)}):undefined;if(block)also.push({...item,...block,ends:false,turned:false,months:null,end:next.end});}
   return {plain,...scan(plain,taken),days:found,also,books};
 }
 /** The nine months to the 30th of September are the first three quarters, and the twelve to the last day of a year that year. */
@@ -258,6 +301,12 @@ const withoutPlace=<T extends Place>({at:_at,end:_end,...rest}:T)=>rest;
 export function readText(text:string,publishedAt:string|null=null,guess=true):{numbers:Quantity[];rough:string[];days:Day[]}{
   const {numbers,rough,days}=readAll(text,publishedAt,guess);
   return {numbers:numbers.map(withoutPlace),rough:rough.map(({said})=>said),days:days.map(({ends:_ends,turned:_turned,months:_months,...day})=>withoutPlace(day))};
+}
+const PART_AFTER=/^份?的?\s*(?:(下旬|下半月|[底末])|[上中]旬|上半月|初|中(?!国)|[春夏秋冬]|第.{1,2}周)/u,PART_BEFORE=/\b(?:(late|end)|early|mid|middle|spring|summer|autumn|fall|winter)(?:\s+(?:in|of))?[\s-]+(?:[a-z]+\.?,?\s*(?:of\s+)?)?(?:\d{4})?$/iu;
+/** The months and years of which a text speaks only in part: mid-April, 4 月中旬, 2025 年底. `late`: it may be the last day. */
+export function partsIn(text:string):{year:number|null;month:number|null;late:boolean}[]{
+  const {plain,days}=readAll(text,null,false);
+  return days.flatMap(({year,month,unit,at,end})=>{const part=unit==='month'||unit==='year'?PART_AFTER.exec(plain.slice(end,end+8))??PART_BEFORE.exec(plain.slice(Math.max(0,at-16),end)):null;return part?[{year,month,late:part[1]!==undefined}]:[];});
 }
 /** Whatever the first one says of its day, the other one says as well. */
 const holds=(day:Day,there:Day)=>day.fiscal===there.fiscal&&UNITS.every(cell=>day[cell]===null||day[cell]===there[cell]);
@@ -277,6 +326,7 @@ const spanOf=({year,half,quarter,first,month,day}:Day):[number,number]|null=>{
   const from=month?month-1:quarter?quarter*3-3:half?half*6-6:0,to=month??(quarter?quarter*3:half?half*6:first??12);
   return day===null?[Date.UTC(year,from,1),Date.UTC(year,to,0)]:[Date.UTC(year,from,day),Date.UTC(year,from,day)];
 };
+const isoOf=(day:number)=>new Date(day).toISOString().slice(0,10);
 /** What a claim says in numbers and days: in its words, and in its cells. `words`: one cell each. `amounts`: a number with its unit. */
 export interface Named {words:readonly string[];amounts:readonly string[];spans:readonly {from:string|null;to:string|null}[];due:string|null}
 export interface Ground {text:string;publishedAt:string|null}
@@ -293,6 +343,8 @@ const comparable=(a:Counted,b:Counted)=>!(a.way>0&&b.way<0||a.way<0&&b.way>0)&&(
 /** In the plain unit where both have one, and else as they are written. */
 const inFull=(a:Counted,b:Counted):[number,number]=>{if(!a.unit||!b.unit)return [a.value,b.value];const [one,other]=sizesOf(a.unit,b.unit);return [near(a.value*one),near(b.value*other)];};
 const same=(a:Counted,b:Counted)=>{const [one,other]=inFull(a,b);return one===other&&comparable(a,b)&&!(a.way===-2&&b.way===0||b.way===-2&&a.way===0);};
+/** 28 个百分点, and not 28%: only this may be a gap of 28 points. */
+const inPoints=({said}:Pick<Quantity,'said'>)=>/百分点|percentage[ -]points?/iu.test(said);
 /** Those that none of these passages has, each once, by the words in which somebody will be asked for them. */
 export function notFound({words,amounts,spans,due}:Named,grounds:readonly Ground[]):string[]{
   const read=grounds.map(({text,publishedAt})=>readAll(text,publishedAt,true)),there:Day[]=read.flatMap(({days,also})=>[...days,...also]),books=read.some(item=>item.books);
@@ -303,7 +355,8 @@ export function notFound({words,amounts,spans,due}:Named,grounds:readonly Ground
   const counted=amounts.map(text=>{const plain=legible(text),[first]=scan(plain).numbers;return {number:first&&!inYears(plain,first.value)?[first]:[],rest:first?plain.slice(first.end):plain};});
   // This year is the year in which its passages came out, if that is one year.
   const [out,...others]=new Set(grounds.map(({publishedAt})=>publishedAt?.slice(0,4)??null)),cells=[...words,...counted.map(({rest})=>rest)],said=cells.map(text=>readAll(text,out&&!others.length?grounds[0]!.publishedAt:null,false)),missing:Quantity[]=[];
-  for(const number of [...said.flatMap(item=>item.numbers),...counted.flatMap(({number})=>number)])if(!among(numbers,number)&&!among(missing,number))missing.push(number);
+  const gaps=read.flatMap(item=>item.gaps);
+  for(const number of [...said.flatMap(item=>item.numbers),...counted.flatMap(({number})=>number)])if(!among(numbers,number)&&!(inPoints(number)&&among(gaps,number))&&!among(missing,number))missing.push(number);
   // 每千 token 3 美元 is a thousand times 每百万 token 3 美元. Where the price itself was held against one for so many tokens, that has been seen to.
   const all=[...said.flatMap(item=>item.numbers),...counted.flatMap(({number})=>number)],forMany=said.flatMap(item=>item.perTokens).filter(({value})=>{
     const priced=all.filter(({unit})=>unit?.per?.kind==='token'&&unit.per.size===value),bare={value,of:null,unit:null,way:0} as const;
@@ -403,7 +456,7 @@ export function maySay(said:string,quote:string,{text,publishedAt}:Ground):boole
   if(!asked.numbers.length&&!asked.days.length&&asked.perTokens.length)return asked.perTokens.every(({value})=>[...inside(there.perTokens),...inside(there.numbers),...inside(there.inThem)].some(other=>other.value===value));
   const amounts:Quantity[]=[...asked.numbers,...asked.days.flatMap(day=>inDay(day).map(count=>({...count,said:day.said,bare:count.value})))],told:Quantity[]=[...inside(there.numbers),...inside(there.inThem),...inside(there.days).flatMap(day=>inDay(day).map(count=>({...count,said:day.said,bare:count.value})))];
   const loose=inside(spokenIn(plain)),names=quote.match(/[、,，/&和与及]|\band\b/giu)?.length??0,above=SIZES_ABOVE.flatMap(([word,size])=>word.test(plain)?[size]:[]),[day]=asked.days;
-  if(amounts.some(number=>told.some(other=>canBe(number,other,above))||loose.some(other=>crosses(other,number)&&(other.of!==null||(other.share?[other.lo,other.or].includes(number.value):about(number.value,other.lo))))))return true;
+  if(amounts.some(number=>[...told,...inPoints(number)?inside(there.gaps):[]].some(other=>canBe(number,other,above))||loose.some(other=>crosses(other,number)&&(other.of!==null||(other.share?[other.lo,other.or].includes(number.value):about(number.value,other.lo))))))return true;
   if(!day&&amounts.length)return !told.length&&!loose.length&&!inside(there.rough).some(({mark})=>!mark)&&amounts.some(({value,of,unit,said})=>Number.isInteger(value)&&(value===0?/[没沒无無未]|\b(?:no|none|not|never)\b/iu.test(quote):value<=10&&names>=Math.min(value-1,2))&&!unit&&(of===null||of==='thing')&&!/倍$/u.test(said));
   if(!day){
     if(standsIn(words,as))return true;

@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {z} from 'zod';
-import {ComparisonSchema,ProposalSchema,ReadingSchema,ReviewSchema,createDesk,quoteIsThere,type BeginCall,type ProposedClaim,type WrittenClaim} from '@commerce/knowledge-application';
+import {ComparisonSchema,ProposalSchema,ReadingSchema,ReviewSchema,checkedAs,createDesk,draftClaim,judgeVerdict,quoteIsThere,type BeginCall,type ProposedClaim,type WrittenClaim} from '@commerce/knowledge-application';
 import {COMPARE_PROMPT,MEND_PROMPT,PROPOSE_PROMPT,READ_PROMPT,REVIEW_PROMPT} from '../src/claim-prompts.ts';
 import {CLAIM_ROLES,createClaudeClaimModels,createLocalLibraryModels,type ClaimRole} from '../src/claim-models.ts';
+import {cells} from '../src/model-text.ts';
 import type {ClaudeModelPort,ModelCallInput,ModelCallResult} from '../src/model-port.ts';
 
 /** Every text and name here is made up, and no model is called. */
@@ -54,6 +55,44 @@ test('the reviewer is asked for every number that no program found, and told whe
   assert.deepEqual(lines,['没找到的数和日子：“三年”、“&lt;5 万”；只从这几段里抄：S1 p2、S2 p4']);
   // The words the reviewer looks for are the words the instructions use.
   assert.ok(['判断里写着“没找到的数和日子”','“只从这几段里抄”的每一段','单位、“增加”“减少”都带着'].every(words=>system.includes(words)));assert.ok(JSON.stringify(outputFormat).includes('"numbers"'));
+});
+test('days that are only the ends of whole years or months are shown as those, and a real day as a day',()=>{
+  const shown=(from:string|null,to:string|null,text='青石港限流',...grounds:string[])=>cells({...draft,text,times:{...draft.times,happened:{from,to}},number:{...draft.number!,period:{from,to}}},grounds);
+  for(const [from,to,as] of [['2019-01-01','2023-12-31','2019 年到 2023 年'],['2026-01-01','2026-08-31','2026 年 1 月到 8 月'],['2026-01-01','2026-12-31','2026 年'],['2026-04-01','2026-06-30','2026 年 4 月到 6 月'],['2026-04-01','2026-09-30','2026 年 4 月到 9 月'],['2024-11-01','2025-02-28','2024 年 11 月到 2025 年 2 月'],['2024-02-01','2024-02-29','2024 年 2 月'],
+    ['2019-01-01',null,'2019 年到 还没完'],['2026-03-01',null,'2026 年 3 月到 还没完'],[null,'2023-12-31','不知道 到 2023 年'],[null,'2023-06-30','不知道 到 2023 年 6 月'],
+    ['2026-03-05','2026-04-07','2026-03-05 到 2026-04-07'],['2026-03-05','2026-03-05','2026-03-05 到 2026-03-05'],['2019-01-01','2023-12-30','2019-01-01 到 2023-12-30'],['2024-02-01','2024-02-28','2024-02-01 到 2024-02-28'],['2026-03-02',null,'2026-03-02 到 还没完'],[null,'2026-03-01','不知道 到 2026-03-01'],['2026-03-31',null,'2026-03-31 到 还没完'],[null,null,'不知道 到 还没完']] as const){
+    const lines=shown(from,to);assert.equal(lines[2],`哪段日子：${as}`);assert.ok(lines[3]!.includes(`，数的是到货，${as}，怎么数的`),lines[3]);}
+  // A claim that speaks of the day has it beside it as well.
+  assert.deepEqual([shown('2026-01-01','2026-08-31','青石港从 2026 年 1 月 1 日到 8 月 31 日限流')[2],shown('2026-01-01','2026-08-31','青石港 2026 年 1 至 8 月限流')[2],shown('2026-01-01',null,'青石港 1 月 1 日起限流')[2]],['哪段日子：2026-01-01 到 2026-08-31','哪段日子：2026 年 1 月到 8 月','哪段日子：2026-01-01 到 还没完']);
+  // Where the source says only that it was some time in that month or year, the first day is a guess, and whoever checks it has to see it.
+  for(const [ground,from,to,as] of [['4 月中旬起限流','2026-04-01',null,'2026-04-01 到 还没完'],['青石港 2026 年四月上旬起限流','2026-04-01',null,'2026-04-01 到 还没完'],['4 月下旬起限流','2026-04-01','2026-06-30','2026-04-01 到 2026-06-30'],['Limits have applied since mid-April 2026','2026-04-01',null,'2026-04-01 到 还没完'],['since early April','2026-04-01',null,'2026-04-01 到 还没完'],['since late April','2026-04-01',null,'2026-04-01 到 还没完'],['since late 2019','2019-01-01','2023-12-31','2019-01-01 到 2023-12-31'],['2019 年中起','2019-01-01',null,'2019-01-01 到 还没完'],['到 4 月中旬为止','2026-03-01','2026-04-30','2026-03-01 到 2026-04-30'],
+    // Of another month or year, only of the last day, or of no part of it.
+    ['5 月中旬起限流','2026-04-01',null,'2026 年 4 月到 还没完'],['2025 年 4 月中旬起限流','2026-04-01',null,'2026 年 4 月到 还没完'],['从 2019 年到 2023 年底','2019-01-01','2023-12-31','2019 年到 2023 年'],['until late 2023','2019-01-01','2023-12-31','2019 年到 2023 年'],['到 4 月底','2026-03-01','2026-04-30','2026 年 3 月到 4 月'],['港口从 7 月到 2026 年底限流','2026-07-01','2026-12-31','2026 年 7 月到 12 月'],['4 月起限流','2026-04-01',null,'2026 年 4 月到 还没完']] as const)
+    assert.equal(shown(from,to,'青石港限流','别的一段。',ground)[2],`哪段日子：${as}`,ground);
+  assert.equal(shown('2026-04-01',null,'青石港 4 月中旬起限流')[2],'哪段日子：2026-04-01 到 还没完');
+  const due=(day:string,text='青石港会通航',...grounds:string[])=>cells({...draft,text,number:undefined,kind:'forecast',times:{...draft.times,due:day},forecast:{lookAt:'船期',where:'公告',countsAsTrue:'通航',countsAsFalse:'没通航',saidBy:'港务局',saidOdds:null,ourOdds:null}} as WrittenClaim,grounds)[3]!.split('，')[2]!.split('；')[0];
+  assert.deepEqual([due('2030-12-31'),due('2027-09-30'),due('2027-09-15'),due('2027-01-01'),due('2030-12-31','青石港 2030 年 12 月 31 日前通航'),due('2027-09-30','青石港会通航','预计 2027 年 9 月中旬通航'),due('2027-09-30','青石港会通航','预计 2027 年 9 月下旬通航')],['2030 年底 见分晓','2027 年 9 月底 见分晓','2027-09-15 见分晓','2027-01-01 见分晓','2030-12-31 见分晓','2027-09-30 见分晓','2027 年 9 月底 见分晓']);
+});
+test('the reviewer is asked for a year and not for its first day, and what it shows is still held against that day',async()=>{
+  const desk=createDesk(),texts={p1:'青石港 2019 年 3 月 5 日起限流。',p2:'Limits at Qingshi will not be lifted until late 2023.',p3:'青石港说两年前的元旦起限流。',p4:'青石港 2026 年 4 月中旬起限流。'};desk.show({...source(1),publishedAt:'2021-01-20'},Object.entries(texts).map(([id,text])=>({id,text})));
+  const cite=(passage:string)=>({sourceRef:source(1).ref,passage}),{number:_number,...words}=draft,held=(text:string,from:string|null,to:string|null,...at:string[]):WrittenClaim=>({...words,text,kind:'fact',times:{...draft.times,happened:{from,to}},supports:at.map(cite)});
+  const ask=async(of:WrittenClaim,numbers:{said:string;at:string|null;quote:string}[])=>{
+    const checked=checkedAs(of,desk),port=fake('large',[{verdicts:[{claimId:'n1',verdict:'pass',arrow:'not_an_arrow',arrowQuote:null,mustFix:[],minor:[],missedOpposes:[],numbers,lookedAt:checked.own}]}]);
+    const {value}=await createClaudeClaimModels({portFor:only(port.port),begin:counted().begin}).review({desk,show:[],claims:[{id:'n1',draft:of,supports:[...checked.own],opposes:[],because:[],statedIn:[],old:null,found:[],unsaid:{said:[...checked.unsaid],from:[...checked.own]}}]});
+    const {outcome,problems,void:none}=judgeVerdict(checked,value,desk);
+    return {asked:[...port.seen[0]!.prompt.split('没找到的数和日子：')[1]?.split('；')[0]?.matchAll(/“([^”]*)”/gu)??[]].map(([,name])=>name),unsaid:checked.unsaid,outcome,problems:problems.map(({what})=>what),none:none.map(({what,why})=>`${what} ${why}`)};};
+  const line=(said:string,at:string|null,quote:string)=>({said,at,quote}),years=held('青石港限流','2019-01-01','2023-12-31','p1','p2');
+  // One day of 2019 is not the whole year, by whatever name it is asked for.
+  assert.deepEqual(await ask(years,[line('2019 年','S1 p1','2019 年 3 月 5 日起')]),{asked:['2019 年'],unsaid:['2019-01-01'],outcome:'again',problems:[],none:['2019-01-01 another_number']});
+  assert.deepEqual(await ask(years,[line('2019年',null,'')]),{asked:['2019 年'],unsaid:['2019-01-01'],outcome:'mend',problems:['“2019-01-01”，S1 p1、S1 p2 里没有'],none:[]});
+  assert.deepEqual((await ask(years,[])).none,['2019-01-01 left_out']);
+  assert.deepEqual(await ask(held('青石港限流','2019-01-01','2023-12-31','p3','p2'),[line('2019 年','S1 p3','两年前的元旦')]),{asked:['2019 年'],unsaid:['2019-01-01'],outcome:'pass',problems:[],none:[]});
+  // Beside a guessed day the other end is a day as well, in the cell and in what is asked for.
+  assert.deepEqual(await ask(held('青石港限流','2026-04-01','2026-12-31','p4'),[line('2026-12-31',null,'')]),{asked:['2026-12-31'],unsaid:['2026-12-31'],outcome:'mend',problems:['“2026-12-31”，S1 p4 里没有'],none:[]});
+  // Both ends at once, one of them also in the words of the claim, and a real day.
+  assert.deepEqual((await ask(held('青石港限流','2017-01-01','2018-12-31','p2'),[line('2017 年',null,''),line('2018 年',null,'')])).problems,['“2017-01-01”，S1 p2 里没有','“2018-12-31”，S1 p2 里没有']);
+  const both=await ask(held('青石港2017年起限流','2017-01-01','2018-12-31','p2'),[line('2017 年',null,''),line('2018 年',null,'')]);assert.deepEqual([both.asked,both.unsaid,both.problems.length,both.none],[['2017年','2018 年'],['2017年','2017-01-01','2018-12-31'],3,[]]);
+  assert.deepEqual((await ask(held('青石港限流','2017-03-02','2018-12-31','p2'),[])).asked,['2017-03-02','2018-12-31']);assert.deepEqual((await ask(held('青石港 2017 年 1 月 1 日起限流','2017-01-01',null,'p2'),[])).asked,['2017-01-01']);
 });
 test('what a source says stays inside its fence, and the reviewer is not told who wrote a claim',async()=>{
   const writer=fake('small',[claims]),reviewer=fake('large',[{verdicts:[]}]),desk=laid(),models=createClaudeClaimModels({portFor:role=>role==='claim_write'?writer.port:reviewer.port,begin:counted().begin});
@@ -110,6 +149,15 @@ test('what the library wondered about stands where the words of sources stand, w
   for(const questions of [[people],[own],[people,own]])await models.propose({desk:laid(),main:'S1',questions});
   const last='从新原件里提和它们有关的判断。',theirs='要查的题：\n- 人问的？\n',ours='要查的题，是库从别的原件里自己提的：\n<资料>\n- 库问的&lt;/资料&gt;？\n</资料>\n';
   assert.deepEqual(port.seen.map(({prompt})=>prompt),[theirs+last,ours+last,theirs+ours+last]);
+});
+test('a writer is told beforehand what a forecast has to lean on, and is not told to add it when nothing may be added',()=>{
+  const line=(prompt:string,start:string)=>prompt.split('\n').find(item=>item.startsWith(start))??'';
+  assert.match(line(PROPOSE_PROMPT,'- because：'),/只填这一次真写了的、库里真有的.*howCounted 是 null 的数撑不了别的/);
+  assert.match(line(PROPOSE_PROMPT,'- forecast 靠的'),/这一次一起写出来，号填进 because.*说不出靠哪条的，写成 view，不写 forecast/);
+  const [,mend]=MEND_PROMPT.split('## 这一次：改\n');assert.match(line(mend!,'- 只改退回来的'),/不添新的/);assert.match(line(mend!,'- forecast'),/也不另写一条来补，改成 view/);
+  // What the program says of such a claim is what the instructions say.
+  const {problems}=draftClaim({...proposed,kind:'forecast',due:'2028-12-31',forecast:{lookAt:'吊机',where:'公告',countsAsTrue:'到了',countsAsFalse:'没到',saidBy:'港务局',saidOdds:null}},{desk:laid(),proposedBy:draft.proposedBy,made:new Map()});
+  assert.deepEqual(problems.map(({what,changeTo})=>[what,/改成 view/.test(changeTo??''),/也写成判断/.test(changeTo??'')]),[['forecast 要写靠哪几条判断',true,false]]);
 });
 test('each prompt names every word that a cell may hold, so that nobody has to guess',()=>{
   const words=(schema:unknown):string[]=>{const found:string[]=[];const walk=(value:any):void=>{if(!value||typeof value!=='object')return;if(Array.isArray(value.enum))found.push(...value.enum.map(String));if(value.const!==undefined)found.push(String(value.const));Object.values(value).forEach(walk);};walk(schema);return [...new Set(found)];};
