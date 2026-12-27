@@ -40,8 +40,10 @@ export const siftConclusion={conclude:whole(ConclusionWrittenSchema),checkConclu
 
 /** What a question is to be written from. `shown` tells it from what the last one was written from. */
 export interface ConclusionToWrite {question:Question;withColumns:boolean;claims:readonly {claim:Claim;place:Placement|null}[];
-  before:(Pick<ConclusionRow,'text'|'because'|'columns'|'nearest'>&{fell:boolean})|null;shown:readonly ShownClaim[]}
+  before:(Pick<ConclusionRow,'text'|'because'|'columns'|'nearest'>&{fell:boolean;/** All that whoever wrote it was shown, since its words may retell any of that. */ from:readonly Claim[]})|null;shown:readonly ShownClaim[]}
 const keyOf=({id,version}:ClaimRef)=>`${id}/${version}`;
+/** Why a version may make room for one in the same words. */
+const SAME_WORDS:readonly NonNullable<Claim['replaces']>['why'][]=['more_support','more_opposition','less_support'];
 /** By which version a claim was first said, going back over those that say the same with more or less behind them, or with more against them. */
 function firstSaid(claims:readonly Claim[],over:readonly NonNullable<Claim['replaces']>['why'][]):(ref:ClaimRef)=>string{
   const versions=new Map(claims.map(claim=>[keyOf(claim),claim]));
@@ -52,12 +54,13 @@ function sameShown(claims:readonly Claim[]):(one:readonly ShownClaim[],other:rea
   const first=firstSaid(claims,['more_support']),keys=(shown:readonly ShownClaim[])=>shown.map(item=>`${first(item)} ${item.state}`).sort().join('\n');
   return (one,other)=>keys(one)===keys(other);
 }
-const heardBy=(readers:readonly string[],its:readonly string[])=>readers.every(id=>its.includes(id));
+/** Whether everybody among these readers hears of what `its` readers hear of. */
+export const heardBy=(readers:readonly string[],its:readonly string[])=>readers.every(id=>its.includes(id));
 /**
  * The claims that stand or are contested under this question, and what it says now. Null where there are none, or the same ones as the last time somebody wrote about them.
  * `cameInFor`: the question that a version of a claim came in for, null for none. `under`: this question and every one below it. What came in for none may belong to any topic, but not to a small question under one.
  * What is written may retell any claim that was shown, so all of them are ones that the same people hear of: those who hear of the most claims here, and among equals the larger circle. The others stay out.
- * Of more than `CLAIMS_SHOWN` those stay that the last sentence names, then those that came in for this very question, then the newest.
+ * Of more than `CLAIMS_SHOWN` those stay that the last sentence names, then those that came in for this very question, then the newest. Others stay then than when that sentence was written, and this alone is nothing new.
  */
 export function conclusionToWrite({question,topicId,claims,cameInFor,under,placements,rows,lastShown,readersOf,tookDown}:{question:Question;/** Whose map its arrows lie on, null where no person asked anything above it. It has columns if it is that topic itself. */ topicId:string|null;
   /** Every version of every claim, oldest first. */
@@ -72,12 +75,12 @@ export function conclusionToWrite({question,topicId,claims,cameInFor,under,place
   const circles=new Map<string,{readers:readonly string[];times:number}>();
   for(const claim of found){const readers=[...readersOf(claim)].sort(),key=readers.join('\n');circles.set(key,{readers,times:(circles.get(key)?.times??0)+1});}
   const {readers}=[...circles.values()].sort((a,b)=>b.times-a.times||b.readers.length-a.readers.length)[0]!,heard=found.filter(claim=>heardBy(readers,readersOf(claim)));
-  const last=rows.filter(({shown})=>shown.every(ref=>heardBy(readers,readersOf(ref)))).at(-1)?.row??null,stands=standsBy(claims,tookDown),named=new Set(last?namedIn(last).map(ref=>keyOf(stands.now(ref)??ref)):[]);
-  const order=new Map(claims.map((claim,index)=>[claim,index])),rank=(claim:Claim)=>named.has(keyOf(claim))?0:its(claim)?1:2;
-  const kept=[...heard].sort((a,b)=>rank(a)-rank(b)||order.get(b)!-order.get(a)!).slice(0,CLAIMS_SHOWN).sort((a,b)=>order.get(a)!-order.get(b)!),shown=kept.map(({id,version,state})=>({id,version,state}));
-  if(lastShown&&sameShown(claims)(shown,lastShown))return null;
+  const earlier=rows.filter(({shown})=>shown.every(ref=>heardBy(readers,readersOf(ref)))),last=earlier.at(-1)??null,stands=standsBy(claims,tookDown),order=new Map(claims.map((claim,index)=>[claim,index]));
+  const keptFor=(row:ConclusionRow|undefined)=>{const named=new Set(row?namedIn(row).map(ref=>keyOf(stands.now(ref)??ref)):[]),rank=(claim:Claim)=>named.has(keyOf(claim))?0:its(claim)?1:2;return [...heard].sort((a,b)=>rank(a)-rank(b)||order.get(b)!-order.get(a)!).slice(0,CLAIMS_SHOWN).sort((a,b)=>order.get(a)!-order.get(b)!);};
+  const shownOf=(some:readonly Claim[])=>some.map(({id,version,state})=>({id,version,state})),kept=keptFor(last?.row),shown=shownOf(kept),same=sameShown(claims);
+  if(lastShown&&(same(shown,lastShown)||last&&same(last.shown,lastShown)&&same(shownOf(keptFor(earlier.at(-2)?.row)),lastShown)))return null;
   const placed=topicId===null?()=>null:placementFinder(topicId,placements,claims);
-  return {question,withColumns:isTopic,shown,before:last&&{text:last.text,because:last.because,columns:last.columns,nearest:last.nearest,fell:!stands.all(last)},
+  return {question,withColumns:isTopic,shown,before:last&&{text:last.row.text,because:last.row.because,columns:last.row.columns,nearest:last.row.nearest,fell:!stands.all(last.row),from:claims.filter(claim=>last.shown.some(ref=>keyOf(ref)===keyOf(claim)))},
     claims:kept.map(claim=>{const place=claim.kind==='drives'?placed(claim):null;return {claim,place:place&&placementHolds(place)?place:null};})};
 }
 
@@ -141,7 +144,7 @@ export function fitConclusion(said:ConclusionDraft,{claims,withColumns}:Pick<Con
     const grounds=on.flatMap(n=>{const {claim:{text:words,scope,drives,times:{published}}}=given.get(n)!,[year,month,day]=published?.split('-').map(Number)??[];return [words,scope,drives?.from.name,drives?.to.name,published&&`${year} 年 ${month} 月 ${day} 日`].flatMap(part=>part?[{text:part,publishedAt:published}]:[]);});
     const missing=(from:typeof grounds)=>!on.length?[]:notFound({words:[text],amounts:[],spans:[],due:null},from),lost=missing(grounds);
     return [...charsIn(text)>most?[`超过 ${most} 个字`]:[],...ADDRESS.test(text)?['里头有网址']:[],...lost.length?[`这几个数，它靠的判断里没有：${lost.join('、')}`]:[],
-      ...SHARES.flatMap(({of,cut,told})=>{const bare=told(beside)?[]:missing(grounds.map(ground=>({...ground,text:ground.text.replace(cut,'')}))).filter(as=>!lost.includes(as));return bare.length?[`判断里的 ${bare.join('、')} 说的是${of}，这层意思没写出来`]:[];})];};
+      ...SHARES.flatMap(({of,cut,parts,told})=>{const bare=told(beside)?[]:missing(grounds.map(ground=>({...ground,text:ground.text.replace(cut,found=>found.replace(parts,''))}))).filter(as=>!lost.includes(as));return bare.length?[`判断里的 ${bare.join('、')} 说的是${of}，这层意思没写出来`]:[];})];};
   const none=(list:readonly number[])=>unknown(list).length?[`给你的判断里没有这几号：${unknown(list).join('、')}`]:[];
   if(answer===null){const nearest=distinct(said.nearest).slice(0,CONCLUSION_MAX.nearest);fault(SENTENCE,nearest.length?none(nearest):['没写答案，也没说哪几句最靠近']);return {written:{answer,because:[],nearest,columns:[]},faults};}
   const because=distinct(said.because),known=because.filter(n=>given.has(n));
@@ -158,12 +161,14 @@ export function fitConclusion(said:ConclusionDraft,{claims,withColumns}:Pick<Con
   return {written:{answer,because,nearest:[],columns},faults};
 }
 /**
- * A number that is only a share of a share: seven tenths of what came on top are not seven tenths of all. `cut` finds the words in which a claim says so, with every number in them, also in “of the new ones, seven tenths”; whatever stands nowhere else is such
+ * A number that is only a share of a share: seven tenths of what came on top are not seven tenths of all. `cut` finds the words in which a claim says so, also in “of the new ones, seven tenths”, and `parts` what of them is meant; whatever stands nowhere else is such
  * a number, and `told` looks for anything beside it that says so too: what is new, or for a share of something just named, that thing or its own number. No program can say whether the sense is right, only that nothing of it is there.
+ * Of something just named only a share says too little by itself: 其中 6 座停工 are six of them, whatever they are part of.
  */
+const NUMERALS='[\\d.,]+|[〇零一二两三四五六七八九十百千]+',OF_ALL=new RegExp(`(?:${NUMERALS})\\s*(?:%|％|成(?![为立本员就果长熟功分交])[一二三四五六七八九半]?|倍)|(?:${NUMERALS})\\s*分之\\s*(?:${NUMERALS})|一半`,'gu');
 const SHARES=[
-  {of:'新增的、多出来的那一份',cut:/(?:[\d.,]+|[一二两三四五六七八九十百千]+)\s*(?:%|％|成|倍|个百分点)?\s*的?\s*(?:新增|增量|多出来)[^，。；！？,;]*|(?:新增|增量|多出来)(?:[^，。；！？,;]*(?:里|里头|里面|中)[，,])?[^，。；！？,;]*/gu,told:(text:string)=>/增|新|涨|(?<![大众诸许很])多(?![数少半是])/u.test(text)},
-  {of:'其中的那一份',cut:/其中[^，。；！？,;]*/gu,told:(text:string)=>/其中|里|中|占|的/u.test(text)||numbersIn(text).length>1},
+  {of:'新增的、多出来的那一份',cut:/(?:[\d.,]+|[一二两三四五六七八九十百千]+)\s*(?:%|％|成|倍|个百分点)?\s*的?\s*(?:新增|增量|多出来)[^，。；！？,;]*|(?:新增|增量|多出来)(?:[^，。；！？,;]*(?:里|里头|里面|中)[，,])?[^，。；！？,;]*/gu,parts:/[^]+/gu,told:(text:string)=>/增|添|新|涨|(?<![大众诸许很])多(?![数少半是])/u.test(text)},
+  {of:'其中的那一份',cut:/其中[^，。；！？,;]*/gu,parts:OF_ALL,told:(text:string)=>/其中|里|中|占|的/u.test(text)||numbersIn(text).length>1},
 ] as const;
 
 /** What came of it. Without a row the sentence that was there stays. With one, the notes say what was left out of it. */
@@ -180,7 +185,8 @@ export function createConcluder({features,mayShare}:{features:Pick<SourceFeature
     for(const {claim,place} of waiting){const from=await shareable(claim);if(from)claims.push({n:claims.length+1,claim,place,from:from.map(({features:{publisher}})=>publisher)});}
     if(!claims.length)return {row:null,notes:[notConcluded(question.id,'没有一句能给模型看',shown)]};
     // Two columns need two claims.
-    const asked:ConclusionAsked={question:{text:question.text,about:question.about.map(({name})=>name),wondered:question.from==='unknown'},withColumns:withColumns&&claims.length>1,claims,before:before&&{text:before.text,columns:before.columns.map(({title,note})=>({title,note})),fell:before.fell}};
+    let told=before;for(const claim of before?.from??[])if(!await shareable(claim)){told=null;break;}
+    const asked:ConclusionAsked={question:{text:question.text,about:question.about.map(({name})=>name),wondered:question.from==='unknown'},withColumns:withColumns&&claims.length>1,claims,before:told&&{text:told.text,columns:told.columns.map(({title,note})=>({title,note})),fell:told.fell}};
     const refOf=(n:number)=>{const {claim:{id,version}}=claims[n-1]!;return {id,version};};
     /** A piece that nobody said a word about is not taken for a good one. */
     const check=async(written:ConclusionDraft):Promise<{model:string;faults:Fault[]}>=>{const {value:{parts},model}=await models.checkConclusion({...asked,written});
@@ -211,28 +217,33 @@ export const namedIn=({because,columns,nearest}:Named):ClaimRef[]=>[...because,.
 export function standsBy(claims:readonly Claim[],tookDown:ReadonlySet<string>){
   const versions=new Map<string,Claim[]>();for(const claim of claims)versions.set(claim.id,[...versions.get(claim.id)??[],claim]);
   const now=(ref:ClaimRef)=>latestSame(ref,versions.get(ref.id)??[]);
-  return {now,all:(row:Named)=>namedIn(row).every(ref=>{const claim=now(ref);return !!claim&&(claim.state==='standing'||claim.state==='contested'||claim.state==='needs_review'&&!tookDown.has(keyOf(claim))||claim.state==='came_true'&&!claim.replacedBy);})};
+  /** How sure a claim is and whether it is contested goes by the last version in the same words, whatever came in for or against it since, just as the list of claims has it. A version in `hidden` is not told of, so it ends before that one. */
+  const last=(ref:ClaimRef,hidden:ReadonlySet<string>)=>{const all=versions.get(ref.id)??[],find=(version:string)=>all.find(claim=>claim.version===version);let at=find(ref.version);
+    for(let next=at;next&&!hidden.has(keyOf(next));next=next.replacedBy&&next.replacedWhy&&SAME_WORDS.includes(next.replacedWhy)?find(next.replacedBy.version):undefined)at=next;return at;};
+  return {now,last,all:(row:Named)=>namedIn(row).every(ref=>{const claim=now(ref);return !!claim&&(claim.state==='standing'||claim.state==='contested'||claim.state==='needs_review'&&!tookDown.has(keyOf(claim))||claim.state==='came_true'&&!claim.replacedBy);})};
 }
 const LEVELS=['low','medium','high'] as const;
-/** What a question says, out of the rows on it that this reader may have, oldest first, and the claims as they stood at that moment. */
-export function conclusionFrom(rows:readonly Stood<ConclusionRow>[],claims:readonly Claim[],tookDown:ReadonlySet<string>):Conclusion|null{
+/** One that made room for a next version is no longer contested itself, but it was if anything was said against it. */
+const isContested=(claim:Claim|undefined)=>claim?.state==='contested'||claim?.state==='replaced'&&claim.opposes.length>0;
+/** What a question says, out of the rows on it that this reader may have, oldest first, and the claims as they stood at that moment. `hidden`: by `id/version`, those of the claims that this reader gets nothing of. That one of them came in may still be why somebody has to look again. */
+export function conclusionFrom(rows:readonly Stood<ConclusionRow>[],claims:readonly Claim[],tookDown:ReadonlySet<string>,hidden:ReadonlySet<string>=new Set()):Conclusion|null{
   const latest=rows.at(-1);if(!latest)return null;
-  const {at,value:row}=latest,{now,all}=standsBy(claims,tookDown),before=rows.filter(({value})=>value.text!==row.text).at(-1),first=firstSaid(claims,['more_support','more_opposition','less_support']),had=new Set(before?.value.because.map(first));
-  return {...row,at,columns:row.columns.map(column=>({...column,claims:column.claims.map(item=>({...item,contested:now(item.claim)?.state==='contested'}))})),
-    confidence:row.text===null?null:LEVELS[Math.min(...row.because.map(ref=>LEVELS.indexOf(now(ref)?.confidence??'low')))]!,needsReview:!all(row),
+  const {at,value:row}=latest,{last,all}=standsBy(claims,tookDown),before=rows.filter(({value})=>value.text!==row.text).at(-1),first=firstSaid(claims,SAME_WORDS),had=new Set(before?.value.because.map(first));
+  return {...row,at,columns:row.columns.map(column=>({...column,claims:column.claims.map(item=>({...item,contested:isContested(last(item.claim,hidden))}))})),
+    confidence:row.text===null?null:LEVELS[Math.min(...row.because.map(ref=>LEVELS.indexOf(last(ref,hidden)?.confidence??'low')))]!,needsReview:!all(row),
     previous:before?{text:before.value.text,because:before.value.because,round:before.value.round,at:before.at}:null,newBecause:before?row.because.filter(ref=>!had.has(first(ref))):[]};
 }
 
 type Request=z.infer<typeof V2_PORTS['conclusions']['request']>;
 export interface ConclusionPort {
   /** Of each of these questions that this reader hears of: the rows that name nothing, and were written from nothing, that is kept from them, oldest first. */
-  history(context:ReadContext,request:Request):Promise<{rows:ReadonlyMap<string,readonly Stood<ConclusionRow>[]>;/** Every version of what these rows name. */ claims:readonly Claim[];tookDown:ReadonlySet<string>}>;
+  history(context:ReadContext,request:Request):Promise<{rows:ReadonlyMap<string,readonly Stood<ConclusionRow>[]>;/** Every version of what these rows name, also those in `hidden`, which are kept from this reader. */ claims:readonly Claim[];hidden:ReadonlySet<string>;tookDown:ReadonlySet<string>}>;
 }
 /** Whoever asks has to be allowed to read both lists it is made of. Where there is nothing to give, nobody is told why. */
 export function createConclusionReader({port}:{port:ConclusionPort}){
   return async(context:CapabilityContext,request:Request):Promise<{conclusions:Conclusion[]}>=>{
     for(const action of ['claims:read','questions:read'])authorizeCapability(context,action);
-    const {rows,claims,tookDown}=await port.history(context,request);
-    return {conclusions:[...new Set(request.questionIds)].flatMap(id=>conclusionFrom(rows.get(id)??[],claims,tookDown)??[])};
+    const {rows,claims,tookDown,hidden}=await port.history(context,request);
+    return {conclusions:[...new Set(request.questionIds)].flatMap(id=>conclusionFrom(rows.get(id)??[],claims,tookDown,hidden)??[])};
   };
 }

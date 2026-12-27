@@ -52,6 +52,11 @@ test('a share of what came on top, or of some part, is not told as a share of al
   // Of a part it is enough that the whole stands beside it, by its name or by its own number.
   const part='第 2 栏里 4 号的短说法：判断里的 95% 说的是其中的那一份，这层意思没写出来';
   for(const [text,why] of [['95% 已租出',part],['40 座在建，95% 已租出',null],['在建的 95% 已租出',null],['其中 95% 已租出',null]] as const)assert.equal(whyNot({columns:[good.columns[0]!,{...good.columns[1]!,claims:[{n:4,short:text}]}]}),why,text);
+  // A number that counts is itself, whatever it is part of. Only a share needs what it is a share of.
+  const some=claim(8,'东湾有 40 座码头，其中 6 座停工、三成缺吊机、四分之一缺焊工、一半没通电，缺的人是去年的 3 倍'),of=(as:string)=>`头一句：判断里的 ${as} 说的是其中的那一份，这层意思没写出来`;
+  assert.deepEqual(['东湾停工 6 座。','东湾有 6 座停工。','三成缺吊机。','四分之一缺焊工。','一半没通电。','东湾三成缺吊机，停工 6 座。'].map(answer=>says(answer,[1],[some])),[null,null,of('三成'),of('四分之一'),of('一半'),null]);
+  const times=claim(9,'东湾有 40 座码头，其中缺焊工的是去年的 3 倍、占 15%');assert.deepEqual(['缺焊工到了去年 3 倍。','缺焊工到了 15%。'].map(answer=>says(answer,[1],[times])),[of('3 倍'),of('15%')]);
+  assert.equal(says('又添了码头，60% 是贷款没批。',[3]),null);
   // What stands in the title is read together with the line under it, and not the other way round: that line may go.
   const under=(title:string,note:string)=>whyNot(column({title,note,claims:[{n:3,short:'2025 年比上一年多'}]}));assert.deepEqual([under('多取消的','60% 因为贷款'),under('取消了','60% 因为贷款'),under('60% 因贷款','多取消的那些')].map(why=>why?.split('：判断里的 60% ')[0]??null),[null,'第 1 栏标题下那句','第 1 栏的标题']);
   assert.equal(whyNot({answer:'取消的 60% 是贷款没批。',because:[3,7]},[...six,claim(7,'取消的码头 60% 是贷款没批')]),null,'another claim says it of all');
@@ -75,7 +80,7 @@ function concluder(written:ConclusionWritten[],verdicts:Against[]=[],sources:(ob
   return {calls,asked,shut,run:(toWrite:ConclusionToWrite)=>conclude({writer,reviewer,toWrite,models:{conclude:async input=>{calls.push('write');asked.push(input);return {value:written.length>1?written.shift()!:written[0]!,misfits:[],model:'large-back'};},checkConclusion:async input=>{calls.push('check');asked.push(input);const no=verdicts.shift()??{};return {value:{parts:piecesOf(input.written,input.claims).flatMap(({called},index)=>called in no&&no[called]===undefined?[]:[{part:index+1,ok:!(called in no),wrong:no[called]??null}])},misfits:[],model:'small-back'};}}})};
 }
 test('one model writes the sentence, another checks it, and it goes in with who did what',async()=>{
-  const place=PlacementSchema.parse({claim:refOf(late),questionId:topic.id,lands:true,where:'临海省',what:'预计晚 3 到 5 个月',cause:'缺焊工',sure:true,by:reviewer,reviewedBy:reviewer,wrong:null,at:'2026-05-21T00:00:00.000Z'}),before={text:'有些晚了。',because:[refOf(cranes)],nearest:[],columns:[{title:'拖晚了',note:null,claims:[{claim:refOf(cranes),short:'晚装'}]}],fell:true};
+  const place=PlacementSchema.parse({claim:refOf(late),questionId:topic.id,lands:true,where:'临海省',what:'预计晚 3 到 5 个月',cause:'缺焊工',sure:true,by:reviewer,reviewedBy:reviewer,wrong:null,at:'2026-05-21T00:00:00.000Z'}),before={text:'有些晚了。',because:[refOf(cranes)],nearest:[],columns:[{title:'拖晚了',note:null,claims:[{claim:refOf(cranes),short:'晚装'}]}],fell:true,from:[cranes]};
   const {calls,asked,run}=concluder([{...good,answer:` ${good.answer}\n`}]),{row,notes}=await run({...ready(),claims:six.map((claim,index)=>({claim,place:index?null:place})),before});
   assert.deepEqual([calls,notes],[['write','check'],[]]);assert.deepEqual(row,{questionId:topic.id,text:good.answer,because:[late,dropped].map(refOf),nearest:[],columns:[{title:'拖晚了',note:'缺焊工，活干得慢',claims:[{claim:refOf(late),short:'临海省预计晚 3 到 5 个月'},{claim:refOf(cranes),short:'东湾市两座，吊机晚装两个月'}]},
     {title:'照样在建',note:'手上还有不少',claims:[{claim:refOf(built),short:'40 座在建，95% 已租出'},{claim:refOf(onTime),short:'海风公司说都能照期完工'}]}],by:{principalId:'writer',kind:'agent',model:'large-back'},reviewedBy:{...reviewer,model:'small-back'}});ConclusionRowSchema.parse({...row,round:1});
@@ -147,6 +152,12 @@ test('no model hears of a claim whose source it may not see, and one claim alone
   await assert.rejects(concluder([good],[],()=>new KnowledgeError('STORE_DOWN','synthetic',503)).run(ready()),/synthetic/,'a ledger that is down says nothing about the claims');
 });
 
+test('what it said before is kept from the models once one of the claims it was written from may not be shown to them',async()=>{
+  const before={text:'有些晚了。',because:[refOf(late)],nearest:[],columns:[{title:'拖晚了',note:null,claims:[{claim:refOf(late),short:'晚了'}]}],fell:true,from:[late,old]},toWrite={...ready(six.slice(0,5)),before};let gone:string|null=null;
+  const {asked,shut,run}=concluder([good],[],objectId=>objectId===gone?null:{}),told=async()=>{const from=asked.length;assert.equal((await run(toWrite)).row!.text,good.answer);return asked.slice(from).map(({before})=>before);},all={text:'有些晚了。',columns:[{title:'拖晚了',note:null}],fell:true};
+  assert.deepEqual(await told(),[all,all]);gone=id(6);assert.deepEqual(await told(),[null,null],'it was taken back');gone=null;assert.deepEqual(await told(),[all,all]);shut.add('原件 6');assert.deepEqual(await told(),[null,null],'fewer may be shown than before');
+});
+
 const under=new Set([topic.id,id(2)]),small={...topic,id:id(2),from:'unknown',parent:topic.id} as Question,cameInFor=(claims:readonly Claim[],of:(claim:Claim)=>string|null=()=>topic.id)=>new Map(claims.map(item=>[keyOf(item),of(item)]));
 const look=(claims:readonly Claim[],over:Partial<Parameters<typeof conclusionToWrite>[0]>={})=>conclusionToWrite({question:topic,topicId:topic.id,claims,cameInFor:cameInFor(claims),under,placements:[],rows:[],lastShown:null,readersOf:()=>['writer','anna'],tookDown:new Set(),...over});
 const texts=(found:ConclusionToWrite|null)=>found&&found.claims.map(({claim})=>claim.text);
@@ -172,12 +183,16 @@ test('all that goes into one sentence is heard by the same people: the largest c
   assert.deepEqual(texts(look([late,cranes],readers({1:['writer'],2:['writer','anna']}))),[cranes.text],'of two as large the wider one');
   // The sentence before is only shown where all of them could have read it.
   const row=(over:Partial<ConclusionRow>):ConclusionRow=>ConclusionRowSchema.parse({questionId:topic.id,text:'有些晚了。',because:[refOf(late)],nearest:[],columns:[],round:1,by:reviewer,reviewedBy:reviewer,...over}),rows=[{row:row({text:'早先的一句。'}),shown:shownOf([built])},{row:row({}),shown:shownOf([late,built])}];
+  assert.deepEqual(look(six,{rows})!.before!.from.map(refOf),rows.at(-1)!.shown.map(refOf),'with all it was written from, and not only what it leans on');
   assert.deepEqual([look(six,{rows})!.before!.text,look(six,{rows,...readers({1:['writer']})})!.before!.text],['有些晚了。','早先的一句。']);assert.deepEqual([look(six,{rows})!.before!.fell,look([{...late,state:'withdrawn'},...six.slice(1)],{rows})!.before!.fell],[false,true]);
 });
 test('of very many claims those stay that the last sentence names, then those that came in for this question, then the newest',()=>{
   const many=Array.from({length:CLAIMS_SHOWN+20},(_,index)=>claim(index+1,`第 ${index+1} 句`)),named=many[0]!,came={cameInFor:cameInFor(many,item=>item!==named&&Number(item.id.slice(-3))-200<=30?topic.id:null)};
   const rows=[{row:ConclusionRowSchema.parse({questionId:topic.id,text:null,because:[],nearest:[refOf(named)],columns:[],round:1,by:reviewer,reviewedBy:reviewer}),shown:shownOf([named])}],found=texts(look(many,{...came,rows}))!;
   assert.deepEqual([found.length,found.slice(0,2),found.slice(29),texts(look(many))!.slice(0,1)],[40,['第 1 句','第 2 句'],['第 30 句',...Array.from({length:10},(_,index)=>`第 ${index+51} 句`)],['第 21 句']]);
+  // The sentence that came of it names others, so others would stay now. That is no news, or it would be written anew for ever.
+  const first=look(many,{...came,rows})!,row=(named:Claim)=>({row:ConclusionRowSchema.parse({questionId:topic.id,text:null,because:[],nearest:[refOf(named)],columns:[],round:2,by:reviewer,reviewedBy:reviewer}),shown:first.shown}),after=[...rows,row(many[59]!)];
+  assert.equal(look(many,{...came,rows:after,lastShown:first.shown}),null);assert.deepEqual(texts(look([...many,claim(99,'新的一句')],{...came,cameInFor:cameInFor([...many,claim(99,'新的一句')],()=>null),rows:after,lastShown:first.shown}))!.at(-1),'新的一句');
 });
 test('an arrow comes with its place in the topic where that holds, also for a small question under it',()=>{
   const place=(over:Partial<Placement>)=>PlacementSchema.parse({claim:refOf(late),questionId:topic.id,lands:true,where:'临海省',what:'晚完工',cause:'缺焊工',sure:true,by:reviewer,reviewedBy:reviewer,wrong:null,at:'2026-05-21T00:00:00.000Z',...over}),where=(placements:Placement[],over={})=>look(six,{placements,...over})!.claims.map(({place})=>place?.where??null);
@@ -197,6 +212,20 @@ test('whoever reads it learns how sure it is, what is contested in it, and wheth
   assert.deepEqual([fell(late,[doubt]),fell(late,[doubt],[keyOf(late)])],[false,true],'what nobody has looked at for long takes nothing down');
   assert.deepEqual([fell(cranes,[{...cranes,state:'withdrawn'}]),fell(built,[{...built,state:'withdrawn'}],[],written({text:null,because:[],columns:[],nearest:[refOf(built)]})),fell(old,[{...old,state:'withdrawn'}])],[true,true,false],'in a column or nearest is named as well');
 });
+test('how sure it is and what is contested go by the last version, whatever came in for or against it since',()=>{
+  const swap=(from:Claim,...to:Claim[])=>[...six.filter(item=>item!==from),...to],marks=(claims:readonly Claim[])=>{const {confidence,needsReview,columns}=read([written({because:[refOf(built)]})],claims)!;return [confidence,needsReview,...columns.map(({claims})=>claims[0]!.contested)];};
+  assert.deepEqual(marks(six),['medium',false,false,true]);
+  for(const [why,review] of [['more_support',false],['more_opposition',true],['less_support',true]] as const){assert.deepEqual(marks(swap(built,...more(built,71,why,{confidence:'low'}))),['low',review,false,true],why);
+    assert.deepEqual([marks(swap(cranes,...more(cranes,71,why,{state:'contested'}))),marks(swap(onTime,...more(onTime,71,why,{state:'standing'})))],[['medium',review,true,true],['medium',review,false,false]],why);}
+  const [first,then]=more(cranes,71,'more_opposition',{state:'contested'}),[second,last]=more(then,72,'more_support',{state:'contested'});assert.deepEqual(marks(swap(cranes,first,second,last)),['medium',true,true,true],'one after the other');
+  assert.deepEqual(marks(swap(built,...more(built,71,'has_changed',{text:'青石国有 30 座码头在建',confidence:'low'}))),['medium',true,false,true],'other words are another claim');
+});
+test('a version that is kept from a reader tells them nothing, and is not taken for a claim that fell',()=>{
+  const against=[{sourceRef:ref(9),passage:'p1'}],row=written({because:[refOf(built)]}),marks=([was,next]:[Claim,Claim],from:Claim,kept=[next])=>{const {confidence,needsReview,columns}=conclusionFrom(stood(row),[...six.filter(item=>item!==from),was,next],new Set(),new Set(kept.map(keyOf)))!;return [confidence,needsReview,columns[0]!.claims[0]!.contested];};
+  assert.deepEqual([marks(more(built,71,'more_support',{confidence:'high'}),built),marks(more(built,71,'more_support',{confidence:'high'}),built,[])],[['medium',false,false],['high',false,false]]);
+  assert.deepEqual([marks(more(cranes,71,'more_opposition',{state:'contested',opposes:against}),cranes),marks(more({...cranes,opposes:against,state:'contested'},71,'more_support',{state:'contested'}),cranes)],[['medium',true,false],['medium',false,true]],'what they can read was contested already');
+  const [was,then]=more(built,71,'more_support',{confidence:'low'}),[mid,last]=more(then,72,'more_support',{confidence:'high'});assert.equal(conclusionFrom(stood(row),[...six.filter(item=>item!==built),was,mid,last],new Set(),new Set([keyOf(last)]))!.confidence,'low','the last that they can read');
+});
 test('it comes with what it said before, and with the claims that are new under it',()=>{
   const first=written({text:'有些晚了。',because:[refOf(late)]}),again=written({because:[refOf(late),refOf(cranes)],round:2}),second=written({text:'多数没晚。',because:[refOf(late),refOf(built)],round:3});
   assert.deepEqual([read([first,again])!.previous,read([first,again])!.newBecause],[null,[]],'with the same words there is nothing before it');
@@ -204,7 +233,7 @@ test('it comes with what it said before, and with the claims that are new under 
   for(const [why,over,fresh] of [['more_support',{},0],['more_opposition',{state:'contested'},0],['less_support',{},0],['has_changed',{text:'临海省的新泊位完工了'},1]] as const){const [before,after]=more(late,71,why,over);assert.equal(read([first,written({text:'多数没晚。',because:[refOf(after)]})],[before,after,...six.slice(1)])!.newBecause.length,fresh,why);}
 });
 test('only who may read both lists gets it, in the order asked for, and nobody is told what is missing',async()=>{
-  const reader=createConclusionReader({port:{history:async(_context,{questionIds})=>({rows:new Map(questionIds.filter(of=>of!==id(4)).map(of=>[of,of===id(3)?[]:stood(written({questionId:of}))])),claims:six,tookDown:new Set()})}});
+  const reader=createConclusionReader({port:{history:async(_context,{questionIds})=>({rows:new Map(questionIds.filter(of=>of!==id(4)).map(of=>[of,of===id(3)?[]:stood(written({questionId:of}))])),claims:six,hidden:new Set(),tookDown:new Set()})}});
   const as=(...actions:string[])=>({...writer,principal:{id:'writer',clientInstallationId:'writer',projectId:'synthetic',spaceIds:['synthetic'],purposes:[writer.purpose],actor:{kind:'agent',model:'small'}},authorization:{actions,adapterIds:[],rightsPolicyIds:[]}}) as unknown as CapabilityContext;
   assert.deepEqual((await reader(as('claims:read','questions:read'),{questionIds:[id(2),id(3),topic.id,id(2),id(4)]})).conclusions.map(({questionId})=>questionId),[id(2),topic.id]);
   for(const actions of [['claims:read'],['questions:read'],[]])await assert.rejects(reader(as(...actions),{questionIds:[topic.id]}),(error:unknown)=>error instanceof KnowledgeError&&error.status===403);

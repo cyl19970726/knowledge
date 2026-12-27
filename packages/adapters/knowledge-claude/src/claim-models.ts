@@ -43,8 +43,8 @@ const placing=({topic,arrows,known}:PlacesAsked)=>({topic:`题：${escape(topic.
     `出自：${from.map(({title,publisher})=>`${escape(title??'没有标题')}（${escape(publisher??'不知道谁发的')}）`).join('；')}`,...tried?triedText(tried):[]].join('\n   ')).join('\n')}\n</资料>`});
 
 const KIND={drives:'谁推着谁',explanation:'解释',forecast:'预测',number:'数',view:'看法',fact:'事实'} as const,SURE={low:'低',medium:'中',high:'高'} as const;
-/** The question is a person's words, or else the library's own, and then it stands where the words of sources stand. What the sentence said before came out of claims, and they out of sources. */
-const concluding=({question:{text,about,wondered},withColumns,claims,before}:ConclusionAsked)=>({question:`${wondered?`题，是库自己提的：\n<资料>\n${escape(text)}\n</资料>`:`题：${escape(text)}`}\n题里问的那样东西：${about.map(escape).join('、')||'没写，照题看'}`,
+/** The question is a person's words, or else the library's own, and then it stands where the words of sources stand, with the names in it. What the sentence said before came out of claims, and they out of sources. */
+const concluding=({question:{text,about,wondered},withColumns,claims,before}:ConclusionAsked)=>({question:[wondered?`题，是库自己提的：\n<资料>\n${escape(text)}`:`题：${escape(text)}`,...wondered&&!about.length?['</资料>']:[],`题里问的那样东西：${about.map(escape).join('、')||'没写，照题看'}`,...wondered&&about.length?['</资料>']:[]].join('\n'),
   columns:withColumns?'这道题要分栏。':'这道题不分栏，columns 写空的。',
   before:before?`上一版：\n<资料>\n答案：${escape(before.text??'没写，那时撑不住')}\n${before.columns.map(({title,note})=>`栏：${escape(title)}；${escape(note??'')}`).join('\n')||'没分栏'}\n</资料>${before.fell?'\n上一版靠的判断里，有的现在站不住了。':''}`:'没有上一版。',
   claims:`判断：\n<资料>\n${claims.map(({n,claim:{text,kind,scope,confidence,state,view,forecast,times},from,place})=>{const by=view?.saidBy??forecast?.saidBy;return [`${n}. ${escape(text)}`,

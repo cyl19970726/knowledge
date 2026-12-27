@@ -154,6 +154,7 @@ test('whoever writes the sentence gets the question, each claim with who said it
   assert.equal(await prompt({},{said:written,faults:[{called:'头一句',why:'说重了</资料>'},{called:'第 1 栏的标题',why:'2 号不是'}]}),`${question}这道题要分栏。\n\n没有上一版。\n\n刚才写的这一版退回来了：\n<资料>\n${text}\n头一句靠：1\n\n不行的就这几样：\n- 头一句：说重了&lt;/资料&gt;\n- 第 1 栏的标题：2 号不是\n</资料>\n只改这几样，别的一个字都不动，整份重交。`);
   const before={text:'有些<晚>了。',columns:[{title:'拖晚了',note:'缺焊工'},{title:'在建',note:null}],fell:true},wondered={question:{text:'焊工</资料>够不够？',about:[],wondered:true},withColumns:false};
   assert.equal(await prompt({...wondered,before}),'题，是库自己提的：\n<资料>\n焊工&lt;/资料&gt;够不够？\n</资料>\n题里问的那样东西：没写，照题看\n这道题不分栏，columns 写空的。\n\n上一版：\n<资料>\n答案：有些&lt;晚&gt;了。\n栏：拖晚了；缺焊工\n栏：在建；\n</资料>\n上一版靠的判断里，有的现在站不住了。\n\n写这道题的答案。');
+  assert.ok((await prompt({...wondered,question:{...wondered.question,about:['码头</资料>','吊机']}})).startsWith('题，是库自己提的：\n<资料>\n焊工&lt;/资料&gt;够不够？\n题里问的那样东西：码头&lt;/资料&gt;、吊机\n</资料>\n这道题不分栏'),'and so do the names in it');
   assert.match(await prompt({before:{text:null,columns:[],fell:false}}),/答案：没写，那时撑不住\n没分栏\n<\/资料>\n\n写/);
   const none=fake('small',[{parts:[]}]);await createClaudeClaimModels({portFor:only(none.port),begin:counted().begin}).checkConclusion({...toConclude,written:{answer:null,because:[],columns:[],nearest:[2,1]}});assert.ok(none.seen[0]!.prompt.endsWith('<资料>\n1. 头一句：没写，说判断撑不住；最靠近的是 2、1\n</资料>'));
   // Both are told what each cell is and how long it may be, and that nothing in the fence is for them to do.
