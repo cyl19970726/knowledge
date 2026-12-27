@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {randomUUID} from 'node:crypto';
 import {QuestionSchema,TakeQuestionResultSchema,type Question} from '@commerce/knowledge-contracts/v2';
-import {ENOUGH_CANNOT,DEFAULT_COST_ESTIMATE,DEFAULT_UNCERTAINTY,DRY_ROUNDS,QUESTION_MOVES,afterRound,askAgain,asksInEarnest,backWithNothing,canTake,createQuestionApplication,impactOf,moveQuestion,newQuestion,questionKey,questionScope,settleImpact,stillCannot,takerKey,type DryCount,type PassedBy,type QuestionPort} from '../src/questions.ts';
+import {ENOUGH_CANNOT,IMPACT_TURNS,LOST_DIGESTS,PERSON_ORIGINS,afterDigest,cannotBeDone,comeBack,howManyCannot,DEFAULT_COST_ESTIMATE,DEFAULT_UNCERTAINTY,DRY_ROUNDS,QUESTION_MOVES,afterRound,askAgain,asksInEarnest,backWithNothing,canTake,createQuestionApplication,impactOf,moveQuestion,newQuestion,nextInTurn,questionKey,questionScope,settleImpact,stillCannot,takerKey,type Counts,type PassedBy,type QuestionPort} from '../src/questions.ts';
 import type {CapabilityContext} from '../src/sources.ts';
 import {seededRandom} from '../../../scripts/runtime/test-random.ts';
 
@@ -125,14 +125,19 @@ test('whoever may only ask does not hear why somebody else asked the same',async
     const answer=await app.putQuestion(context,{text:first.text,parent:null,about:[],from:'person',why,wrongClaim:null},'key',text=>void said.push(text));assert.deepEqual(answer,{merged,question:{...first,why:answer.question.why}});return [answer.question.why,said.length];};
   assert.deepEqual([await ask([],true),await ask(['questions:read'],true),await ask([],false),await ask([],true,first.why)],[['合成：我的由头',1],[first.why,0],[first.why,0],[first.why,0]]);
 });
-test('two rounds in a row without anything new lower a question by one step, never below the lowest',()=>{
-  let question:Question={...make('person'),impact:3},dry:DryCount={dryRounds:0,impactWas:null};const seen:[number,number][]=[];
-  const round=(foundNew:boolean)=>{const {question:next,...rest}=afterRound(question,dry,foundNew);question=next;dry=rest;return [question.impact,dry.dryRounds] as [number,number];};
+test('two rounds in a row without anything new lower a question by one step, and at the lowest they put it aside until something new comes up',()=>{
+  const one=takerKey('甲','帮手'),other=takerKey('乙','帮手');
+  let question:Question={...make('person'),impact:3},dry:Counts={dryRounds:0,impactWas:null,passedBy:{[one]:'not_found',[other]:'cannot_do'}};const seen:[number,number,string][]=[],out=():Question=>({...question,state:'taken',lease});
+  const round=(foundNew:boolean)=>{const {question:next,...rest}=afterRound(out(),dry,foundNew);question=next;dry=rest;return [question.impact,dry.dryRounds,question.state] as [number,number,string];};
   for(const foundNew of [false,true,false,false,false,false,false,false])seen.push(round(foundNew));
   assert.equal(DRY_ROUNDS,2);
-  assert.deepEqual(seen,[[3,1],[3,0],[3,1],[2,0],[2,1],[1,0],[1,1],[1,0]]);
-  assert.deepEqual({...question,impact:3},{...make('person'),id:question.id,impact:3},'nothing else moves');
-  assert.deepEqual([dry.impactWas,round(true),dry.impactWas],[3,[3,0],null],'something new, and it is worth again what it was worth at first');
+  assert.deepEqual(seen,[[3,1,'waiting'],[3,0,'waiting'],[3,1,'waiting'],[2,0,'waiting'],[2,1,'waiting'],[1,0,'waiting'],[1,1,'waiting'],[1,0,'parked']]);
+  assert.deepEqual({...question,impact:3,state:'waiting'},{...make('person'),id:question.id,impact:3},'nothing else moves');
+  assert.deepEqual(dry,{dryRounds:0,impactWas:3,passedBy:{[other]:'cannot_do'}},'once it comes back everybody looks again, but for whoever cannot');
+  assert.deepEqual(comeBack(question,dry),{question:{...question,state:'waiting',impact:3},dryRounds:0,impactWas:null,passedBy:{[other]:'cannot_do'}},'something new, and it is worth again what it was worth at first');
+  // One that began at the lowest has no step to go down.
+  question={...make('unknown'),impact:1};dry={dryRounds:0,impactWas:null,passedBy:{[one]:'not_found',[other]:'cannot_do'}};assert.deepEqual([round(false),round(false),dry],[[1,1,'waiting'],[1,0,'parked'],{dryRounds:0,impactWas:1,passedBy:{[other]:'cannot_do'}}]);
+  for(const state of ['answered','digesting','taken'] as const)assert.equal(comeBack({...question,state,lease:state==='taken'?lease:null},dry).question.state,state,'only one that was put aside moves');
   assert.deepEqual([...['person','chat','disputed','expired','forecast_due','unknown','empty_cell'] as const].map(asksInEarnest),[true,true,true,true,true,false,false]);
 });
 test('an assignment fits the contract, with the page a question hangs on and texts of any allowed length',async()=>{
@@ -166,16 +171,28 @@ test('an assignment fits the contract, with the page a question hangs on and tex
   await assert.rejects(internal.put(context,{text:'合成',parent:null,about:[{name:'别处',pageRef:{...pageRef,spaceId:'synthetic-other'}}],from:'unknown',why:'synthetic'}),(error:{code?:string})=>error.code==='REF_SCOPE_MISMATCH');
 });
 test('whoever found nothing cost it a round, whoever cannot do it says nothing about it until enough have said so',()=>{
-  const held:Question={...make('person'),impact:3,state:'taken',lease},none:DryCount&{passedBy:PassedBy}={dryRounds:0,impactWas:null,passedBy:{}},free:Question={...held,state:'waiting',lease:null};
+  const held:Question={...make('person'),impact:3,state:'taken',lease},none:Counts={dryRounds:0,impactWas:null,passedBy:{}},free:Question={...held,state:'waiting',lease:null};
   const by=(identity:string,name='帮手')=>takerKey(identity,name),once=backWithNothing(held,none,'not_found',by('甲'));assert.deepEqual(once,{question:free,dryRounds:1,impactWas:null,passedBy:{[by('甲')]:'not_found'}});
   assert.deepEqual(backWithNothing(held,once,'not_found',by('乙')),{question:{...free,impact:2},dryRounds:0,impactWas:3,passedBy:{[by('甲')]:'not_found',[by('乙')]:'not_found'}},'the second in a row, whoever it was');
   let so:ReturnType<typeof backWithNothing>=once;const states:string[]=[];
   const told=[by('乙'),by('乙'),by('乙','二号'),by('乙','三号'),by('乙','四号'),by('丙'),by('丁')];for(const who of told){so=backWithNothing(held,so,'cannot_do',who);states.push(so.question.state);assert.deepEqual([so.question.impact,so.question.lease,so.dryRounds,so.impactWas],[3,null,1,null]);}
   assert.deepEqual([ENOUGH_CANNOT,states],[3,[...told.slice(1).map(()=>'waiting'),'parked']],'one identity is one, however often and under however many names it says so, and one who found nothing is none');
-  assert.deepEqual(stillCannot(so.passedBy),Object.fromEntries(told.map(who=>[who,'cannot_do'])),'every name is kept, for none of them gets it again');
+  assert.deepEqual([so.passedBy,howManyCannot(so.passedBy)],[Object.fromEntries(told.slice(1).map(who=>[who,'cannot_do'])),3],'who they were stays with it, by name, and is counted by identity');
+  assert.deepEqual(comeBack(so.question,so),{question:free,dryRounds:0,impactWas:null,passedBy:{}},'whatever brings it back asks all of them again');
+  const two={...so,passedBy:{[by('乙')]:'cannot_do',[by('乙','二号')]:'cannot_do',[by('丙')]:'cannot_do',[by('甲')]:'not_found'} as PassedBy};assert.deepEqual(comeBack(so.question,two).passedBy,stillCannot(two.passedBy),'and one that was put aside for something else does not');
+  const cannot=(...who:string[])=>cannotBeDone(Object.fromEntries(who.map(key=>[key,'cannot_do' as const])));
+  assert.deepEqual([cannot(by('甲'),by('乙'),by('丙')),cannot(by('甲'),by('乙'),by('乙','二号')),cannotBeDone({[by('甲')]:'cannot_do',[by('乙')]:'cannot_do',[by('丙')]:'not_found'})],[true,false,false]);
   assert.throws(()=>backWithNothing(free,none,'not_found','甲'),(error:{code?:string})=>error.code==='QUESTION_MOVE_FORBIDDEN');
   assert.equal(new Set([takerKey('甲','乙'),takerKey('甲乙',''),takerKey('甲","乙',''),takerKey('甲',' 乙')]).size,4,'one identity has many helpers, and no two of them are taken for one');
   assert.deepEqual([canTake(['write_report']),canTake(['find_sources']),canTake(['try_it']),canTake(['write_report','try_it'])],[false,true,true,true]);
+});
+test('all the sources handed in for a question are one round, and one that could not be worked through is none',()=>{
+  const one=takerKey('甲','帮手'),other=takerKey('乙','帮手');
+  const out:Question={...make('person'),impact:3,state:'digesting'},free:Question={...out,state:'waiting'},before={dryRounds:1,impactWas:null,passedBy:{[one]:'not_found',[other]:'cannot_do'} as PassedBy,lostDigests:1};
+  assert.deepEqual(afterDigest(out,before,{foundNew:false,failed:false}),{question:{...free,impact:2},dryRounds:0,impactWas:3,passedBy:before.passedBy,lostDigests:0});
+  for(const failed of [false,true])assert.deepEqual(afterDigest(out,before,{foundNew:true,failed}),{question:free,dryRounds:0,impactWas:null,passedBy:{[other]:'cannot_do'},lostDigests:0},'something new from one of them is enough');
+  const lost=afterDigest(out,before,{foundNew:false,failed:true});assert.deepEqual(lost,{...before,question:free,lostDigests:2},'nobody knows whether there was anything in it');
+  assert.deepEqual([LOST_DIGESTS,afterDigest(out,lost,{foundNew:false,failed:true})],[3,{...lost,question:{...free,state:'parked'},lostDigests:3,passedBy:{[other]:'cannot_do'}}]);
 });
 test('what was looked for in vain reaches the next taker, and only somebody who may take questions can say so',async()=>{
   const scope={projectId:'synthetic',spaceId:'synthetic-space'},unused=async()=>{throw new Error('Not part of this test');},taken:Question={...make('unknown'),state:'taken',lease},leaseId=randomUUID(),tried=[{searched:['合成的词'],note:'合成：没有',at}];
@@ -192,4 +209,36 @@ test('what was looked for in vain reaches the next taker, and only somebody who 
   for(const [cell,broken] of [['searched.1',{searched:['好的','坏\ud800的']}],['note',{note:'合成\0'}]] as [string,Partial<typeof said>][])
     await assert.rejects(app().nothingFound(may('questions:take'),{...said,...broken},'key'),(error:{code?:string;message:string})=>error.code==='TEXT_NOT_STORABLE'&&error.message.includes(cell));
   assert.equal(seen.length,2);
+});
+test('a mistake first but not twice running, then people and the library in turn, and inside a lane the impacts in turn',()=>{
+  const kind=(name:string)=>{const [lane,impact]=name.split(' ');return {lane,impact:Number(impact)} as Pick<Question,'lane'|'impact'>;},had=(...lanes:[Question['lane'],number][])=>lanes.map(([lane,times])=>({lane,times}));
+  const next=(open:string[],...before:[Question['lane'],number][])=>{const got=nextInTurn(open.map(kind),had(...before));return got&&`${got.lane} ${got.impact}`;},all=['self 1','person 1','fix 1','self 3','person 3','fix 3','self 2','person 2','fix 2'];
+  assert.deepEqual([IMPACT_TURNS,[...PERSON_ORIGINS].sort()],[[3,2,3,1,3,2],['chat','person']]);
+  for(const [open,before,is] of [[[],[],null],[all,[],'fix 3'],[all,[['fix',1]],'person 3'],[all,[['person',1],['fix',1]],'fix 2'],[all,[['fix',2],['person',1]],'self 3'],[all,[['fix',3],['self',1],['person',1]],'person 2'],[all,[['self',7],['fix',3],['person',3]],'fix 1'],
+    [['self 2','person 2'],[],'person 2'],[['self 2'],[['self',9]],'self 2'],[['fix 1'],[['fix',4],['self',1]],'fix 1'],[['self 1','fix 1'],[['fix',4],['self',1]],'self 1'],[['person 1','fix 1'],[['fix',4],['person',1]],'person 1'],[['self 1','person 1'],[['person',1]],'self 1'],[['self 1','person 1'],[['self',1],['person',1]],'person 1'],
+    [['self 1','self 2'],[['person',1]],'self 2'],[['self 1','self 3'],[['person',1],['self',1]],'self 3'],[['self 1','self 3'],[['person',1],['self',3]],'self 1'],[['self 3','self 2'],[['person',1],['self',3]],'self 3'],[['self 1','self 2'],[['person',1],['self',9]],'self 1'],[['self 1','self 2'],[['person',1],['self',6]],'self 2']] as [string[],[Question['lane'],number][],string|null][])
+    assert.equal(next(open,...before),is,`${open.join(', ')} after ${JSON.stringify(before)}`);
+});
+test('nobody waits for ever: not behind one that kills every worker, not behind those that always bring something, not behind a heap of small ones',()=>{
+  type Item={name:string;question:Question;counts:Counts;since:number};
+  /** The ledger in a few lines: what goes out by the real rules, and what comes of it by a script. */
+  function days(rounds:number,first:[string,Question['from'],1|2|3][],outcome:(name:string)=>'new'|'none'|'dead',born:(round:number)=>[string,Question['from'],1|2|3][]=()=>[],who=(_round:number)=>'甲',cannot=(_who:string,_name:string)=>false){
+    let clock=0;const made=([name,from,impact]:[string,Question['from'],1|2|3]):Item=>({name,question:{...make(from),impact},counts:{dryRounds:0,impactWas:null,passedBy:{}},since:clock++}),items=first.map(made),had=new Map<string,Question['lane'][]>(),out:string[]=[];
+    for(let round=0;round<rounds;round++){items.push(...born(round).map(made));const taker=who(round),theirs=had.get(taker)??[];had.set(taker,theirs);
+      const open=items.filter(item=>item.question.state==='waiting'&&!cannot(taker,item.name)),times=[...new Set(theirs)].map(lane=>({lane,times:theirs.filter(name=>name===lane).length})),next=nextInTurn(open.map(item=>item.question),times);if(!next){out.push('');continue;}
+      const item=open.filter(({question})=>question.lane===next.lane&&question.impact===next.impact).sort((a,b)=>a.since-b.since)[0]!;out.push(item.name);theirs.unshift(next.lane);item.since=clock++;
+      const came=outcome(item.name);if(came!=='dead'){const {question,...counts}=afterRound({...item.question,state:'digesting'},item.counts,came==='new');item.question=question;item.counts=counts;}}
+    return {out,count:(...names:string[])=>out.filter(name=>names.some(start=>name.startsWith(start))).length,parked:items.filter(item=>item.question.state==='parked').map(item=>item.name)};}
+  const asked:[string,Question['from'],1|2|3][]=[['甲','person',3],['乙','person',3],['丙','person',2]],always=()=>'new' as const,small=(name:string)=>name.startsWith('小')?'none' as const:'new' as const;
+  const each=({count}:ReturnType<typeof days>,...names:string[])=>names.map(name=>count(name));
+  assert.deepEqual(each(days(60,asked,name=>name==='甲'?'dead':'new'),'甲','乙','丙'),[20,20,20],'one that kills every worker costs its own turns and no more');
+  const rich=days(60,[...asked,['丁','unknown',2]],name=>'甲乙'.includes(name)?'new':'none');assert.deepEqual([each(rich,'甲','乙','丙','丁'),rich.parked],[[26,26,4,4],['丙','丁']],'those of less impact get their turns, and come to an end');
+  const heap=days(60,asked,small,round=>['a','b','c'].map(name=>[`小${round}${name}`,'unknown',2]));assert.deepEqual([heap.count('甲','乙','丙'),each(heap,'甲','乙','丙')],[30,[10,10,10]],'half of it is for what people asked, and none of theirs waits');
+  const mistake=days(60,[...asked,['错','disputed',3]],name=>name==='错'?'dead':'new');assert.deepEqual(each(mistake,'错','甲','乙','丙'),[30,10,10,10],'a mistake that kills every worker takes every other turn and no more');
+  assert.equal(days(20,asked,always,round=>round===10?[['错','disputed',1]]:[]).out.indexOf('错'),10,'one that comes in goes out at once');
+  const old=Array.from({length:100},(_,index)=>[`小${index}`,'unknown',1] as [string,'unknown',1]),late=days(300,[...asked,...old],small,round=>round===10?[['急','unknown',3]]:[]).out.indexOf('急');assert.ok(late>=10&&late<=13,`what matters does not stand behind a hundred that do not, but went out in round ${late}`);
+  const done=days(300,asked,()=>'none');assert.deepEqual([done.parked.sort(),done.out.filter(Boolean).length],[['丙','乙','甲'],16],'nothing found anywhere, and it comes to an end');
+  // Two that come in turn, and one of them cannot do what the other can. Each has turns of its own, so the row of the one does not use up those of the other.
+  const pair=days(120,[['难','person',3],['中','person',2],['小','person',1]],always,()=>[],round=>round%2?'乙':'甲',(who,name)=>who==='甲'&&name==='难');assert.ok(pair.count('难')>=20,`the only one who can do it gets it, ${pair.count('难')} times`);
+  const every=days(120,[['难','person',3],['中','person',2],['小','person',1]],always,()=>[],round=>round%4===3?'乙':'甲',(who,name)=>who==='甲'&&name==='难');assert.ok(every.count('难')>=10,`also when they come one time in four, ${every.count('难')} times`);
 });

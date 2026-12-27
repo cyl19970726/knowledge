@@ -74,7 +74,7 @@ dbTest('v2 routes: nothing without a grant, contract shapes, idempotent writes, 
       const asked=(await send('person','putQuestion',draft(' 合成： 轻土够吗？','person'),{key:key()})).body.data;
       assert.equal(asked.merged,true);assert.deepEqual(asked.question,{...made.question,from:'person',lane:'person'});
 
-      assert.deepEqual((await send('worker','questions',list,{space:'synthetic-other-space'})).body.data,{questions:[],nextCursor:null});
+      assert.deepEqual((await send('worker','questions',list,{space:'synthetic-other-space'})).body.data,{questions:[],turnedDown:[],noWord:[],nextCursor:null});
       assert.deepEqual((await send('worker','takeQuestion',want(),{key:key(),space:'synthetic-other-space'})).body.data,{assignment:null});
       assert.equal((await send('worker','putQuestion',draft('合成：轻土够吗'),{key:key(),space:'synthetic-other-space'})).body.data.merged,false,'only questions of one space merge');
       const wrong=async(from:string)=>send('person','putQuestion',{...draft('合成：这句不对',from),wrongClaim:{id:randomUUID(),version:randomUUID()}},{key:key(),space:'synthetic-other-space'}),kept=async()=>(await send('worker','questions',list,{space:'synthetic-other-space'})).body.data.questions.length,before=await kept();
@@ -109,23 +109,23 @@ dbTest('v2 routes: nothing without a grant, contract shapes, idempotent writes, 
   });
 });
 
-dbTest('taking serves fix, then person, then self; inside a lane impact first, then what is least certain for its cost',{timeout:90_000},async()=>{
+dbTest('taking serves a mistake first but not twice running, then people and the library in turn, impacts in turn, and of one kind the one that waited longest',{timeout:90_000},async()=>{
   await withLibrary(async({clock,context,questions:{internal}})=>{
     const put=async(text:string,extra:Partial<QuestionSeed>={})=>{clock.at+=1000;return internal.put(context,seedOf(text,extra));};
-    await put('自己 普通');await put('自己 贵',{impact:3,costEstimate:50});await put('自己 要紧',{impact:3});await put('自己 普通 后来');
-    await put('人 普通',{from:'chat'});await put('人 要紧',{from:'person',impact:3});
+    await put('自己 普通');await put('自己 贵',{impact:3,costEstimate:50});await put('自己 要紧',{impact:3});await put('自己 普通 后来');await put('自己 小',{impact:1});
+    await put('人 普通',{from:'chat'});await put('人 要紧',{from:'person',impact:3});await put('人 小',{from:'person',impact:1});
     await put('修 说不准',{from:'disputed',uncertainty:3,impact:1});await put('修 过期',{from:'expired',uncertainty:1,impact:2});await put('修 到期',{from:'forecast_due',uncertainty:2,impact:2});
     // Put at one and the same moment, as a stopped clock does.
     const tied=['甲','乙','丙','丁','戊'].map(name=>`修 同时${name}`);for(const text of tied)await internal.put(context,seedOf(text,{from:'expired',impact:1,uncertainty:1}));
     const order:string[]=[];
     for(;;){const {assignment}=await internal.take(context,want());if(!assignment)break;order.push(assignment.question.text);}
-    assert.deepEqual(order,['修 到期','修 过期','修 说不准',...tied,'人 要紧','人 普通','自己 要紧','自己 贵','自己 普通','自己 普通 后来'],'a cheap small question never goes before one that matters more');
+    assert.deepEqual(order,['修 过期','人 要紧','修 到期','自己 贵','修 说不准','人 普通','修 同时甲','自己 普通','修 同时乙','人 小','修 同时丙','自己 要紧','修 同时丁','自己 小','修 同时戊','自己 普通 后来']);
   });
 });
 
 dbTest('a question that keeps bringing nothing new makes room for others',{timeout:90_000},async()=>{
   await withLibrary(async({pool,clock,context,questions:{internal}})=>{
-    const {question}=await internal.put(context,seedOf('合成：老查不到的',{impact:3}));clock.at+=1000;await internal.put(context,seedOf('合成：等着的'));
+    const {question}=await internal.put(context,seedOf('合成：老查不到的',{impact:3}));
     const take=async()=>(await internal.take(context,want())).assignment!;
     const round=async(foundNew:boolean)=>{const {question:taken,lease}=await take();assert.equal(taken.id,question.id);
       await internal.handBack(context,question.id,lease.id);return internal.lookAgain(context,question.id,lease.id,foundNew);};
@@ -139,7 +139,6 @@ dbTest('a question that keeps bringing nothing new makes room for others',{timeo
     assert.equal((await historyOf(pool,question.id)).at(-1)!.question.impact,2);
     assert.equal((await round(false)).impact,2,'counted anew, and still the older of the two');
     assert.equal((await round(false)).impact,1);
-    assert.equal((await take()).question.text,'合成：等着的');
     await round(false);
     const dry=async()=>(await pool.query('SELECT dry_rounds FROM ccl_knowledge_questions WHERE id=$1',[question.id])).rows[0].dry_rounds;
     assert.equal(await dry(),1);
@@ -152,8 +151,9 @@ dbTest('a question that keeps bringing nothing new makes room for others',{timeo
 
 dbTest('twenty takers and ten questions: ten different questions and ten empty hands',{timeout:90_000},async()=>{
   await withLibrary(async({context,questions})=>{
-    const ids=await Promise.all(Array.from({length:10},async(_,index)=>(await questions.internal.put(context,seedOf(`合成并发题 ${index}`))).question.id));
-    const taken=await Promise.all(Array.from({length:20},(_,index)=>questions.takeQuestion({...context,principal:{...context.principal,id:`synthetic-taker-${index}`}},want({taker:`taker-${index}`}),randomUUID())));
+    const ids=await Promise.all(Array.from({length:10},async(_,index)=>(await questions.internal.put(context,seedOf(`合成并发题 ${index}`,{from:(['unknown','person','disputed'] as const)[index%3],impact:([1,2,3] as const)[index%3]}))).question.id));
+    // Of many identities, and of one with many names: whichever kind their turns bring them to, no two get the same one.
+    const taken=await Promise.all(Array.from({length:20},(_,index)=>questions.takeQuestion({...context,principal:{...context.principal,id:`synthetic-taker-${index%2?index:0}`}},want({taker:`taker-${index}`}),randomUUID())));
     assert.deepEqual(taken.flatMap(item=>item.assignment?[item.assignment.question.id]:[]).sort(),ids.sort());
     assert.equal(taken.filter(item=>item.assignment===null).length,10);
     assert.equal(new Set(taken.flatMap(item=>item.assignment?[item.assignment.lease.id]:[])).size,10);
@@ -212,7 +212,7 @@ dbTest('nothing found is a round without anything new, and the words of it are t
     const take=async(who:CapabilityContext,taker='甲')=>(await questions.takeQuestion(who,want({taker}),randomUUID())).assignment,finder=as('synthetic-finder'),other=as('synthetic-other');
     const say=(who:CapabilityContext,questionId:string,leaseId:string|null,over:object={},key:string=randomUUID())=>questions.nothingFound(who,{questionId,leaseId,why:'not_found',searched:['合成的词','另一个词'],note:'合成：三家都没有',...over},key);
     const row=async(id:string)=>(await pool.query('SELECT dry_rounds,impact_was,passed_by,lease_id FROM ccl_knowledge_questions WHERE id=$1',[id])).rows[0];
-    const {question}=await internal.put(context,seedOf('合成：老找不到的',{impact:3}));clock.at+=1000;const {question:small}=await internal.put(context,seedOf('合成：不那么要紧的',{impact:1}));
+    const {question}=await internal.put(context,seedOf('合成：老找不到的',{impact:3}));clock.at+=1000;
     const first=(await take(finder))!,key=randomUUID();assert.deepEqual([first.question.id,first.tried],[question.id,[]]);
     const back=await say(finder,question.id,first.lease.id,{},key);assert.deepEqual(back,question,'free again, and one round is not enough to lower it');
     assert.deepEqual(await row(question.id),{dry_rounds:1,impact_was:null,passed_by:{[JSON.stringify(['synthetic-finder','甲'])]:'not_found'},lease_id:null});
@@ -220,9 +220,7 @@ dbTest('nothing found is a round without anything new, and the words of it are t
     assert.deepEqual(await say(finder,question.id,first.lease.id,{},key),back,'the same key answers the same');assert.equal((await historyOf(pool,question.id)).length,length);
     await assert.rejects(say(finder,question.id,first.lease.id,{note:'合成：别的话'},key),code('IDEMPOTENCY_CONFLICT'));
     await assert.rejects(say(finder,question.id,first.lease.id),code('QUESTION_LEASE_INVALID'),'handed back already');
-    // Whoever has looked gets the others first, and this one again when there is no other.
-    clock.at+=1000;const next=(await take(finder))!;assert.equal(next.question.id,small.id);
-    const again=(await take(finder))!;assert.deepEqual([again.question.id,again.tried],[question.id,[{searched:['合成的词','另一个词'],note:'合成：三家都没有',at:new Date(T0+1000).toISOString()}]]);
+    clock.at+=1000;const again=(await take(finder))!;assert.deepEqual([again.question.id,again.tried],[question.id,[{searched:['合成的词','另一个词'],note:'合成：三家都没有',at:new Date(T0+1000).toISOString()}]]);
     assert.equal((await say(finder,question.id,again.lease.id,{searched:['第三个词'],note:'合成：还是没有'})).impact,2,'the second in a row');assert.deepEqual([(await row(question.id)).dry_rounds,(await row(question.id)).impact_was],[0,3]);
     const elsewhere=(await take(other))!;assert.deepEqual([elsewhere.question.id,elsewhere.tried.map(item=>item.searched)],[question.id,[['第三个词'],['合成的词','另一个词']]],'latest first, and not lost on somebody else');
     // The lease has run out: the words are kept, and that is all.
@@ -255,11 +253,105 @@ dbTest('whoever cannot do a question does not get it again, and when three ident
     assert.deepEqual(await refuse('synthetic-b','甲'),question);
     clock.at+=1000;const {question:other}=await internal.put(context,seedOf('合成：谁都能做的',{impact:1}));assert.equal((await take('synthetic-a','甲'))!.question.id,other.id);
     assert.equal((await refuse('synthetic-c','甲')).state,'parked');assert.equal(await take('synthetic-d','丁'),null);
-    assert.deepEqual((await pool.query('SELECT dry_rounds,passed_by FROM ccl_knowledge_questions WHERE id=$1',[question.id])).rows,[{dry_rounds:0,passed_by:{}}]);
-    assert.equal((await internal.put(context,seedOf('合成：要去现场看的'))).question.state,'parked');
-    assert.equal((await internal.put(context,seedOf('合成：要去现场看的',{from:'person'}))).question.state,'waiting');assert.equal((await take('synthetic-a','甲'))!.question.id,question.id,'a person wants to know, so everybody is asked again');
+    const all=Object.fromEntries([['synthetic-a','甲'],['synthetic-a','乙'],['synthetic-a','丙'],['synthetic-b','甲'],['synthetic-c','甲']].map(who=>[JSON.stringify(who),'cannot_do'])),stands=async()=>(await pool.query('SELECT dry_rounds,passed_by FROM ccl_knowledge_questions WHERE id=$1',[question.id])).rows[0];
+    assert.deepEqual(await stands(),{dry_rounds:0,passed_by:all});
+    for(const why of ['synthetic','合成：另一个理由'])assert.equal((await internal.put(context,seedOf('合成：要去现场看的',{why}))).question.state,'parked');assert.deepEqual(await stands(),{dry_rounds:0,passed_by:all},'the library wondering again forgets nobody');
+    assert.equal((await internal.put(context,seedOf('合成：要去现场看的',{from:'person'}))).question.state,'waiting');assert.deepEqual(await stands(),{dry_rounds:0,passed_by:{}});assert.equal((await take('synthetic-a','甲'))!.question.id,question.id,'a person wants to know, so everybody is asked again');
     assert.deepEqual((await pool.query('SELECT nothing_found->>\'why\' AS why,nothing_found->>\'taker\' AS taker,nothing_found->>\'principalId\' AS who FROM ccl_knowledge_question_changes WHERE nothing_found IS NOT NULL ORDER BY seq')).rows,
       [['synthetic-a','甲'],['synthetic-a','乙'],['synthetic-a','丙'],['synthetic-b','甲'],['synthetic-c','甲']].map(([who,taker])=>({why:'cannot_do',taker,who})),'who said so is kept');
+  });
+});
+dbTest('words that come twice are kept once',{timeout:90_000},async()=>{
+  await withLibrary(async({pool,clock,context,questions})=>{
+    const {internal}=questions,as=(id:string,...actions:string[]):CapabilityContext=>({...context,principal:{...context.principal,id},authorization:{...context.authorization,actions:['questions:take',...actions]}}),finder=as('synthetic-finder'),helper=as('synthetic-helper');
+    const {id}=(await internal.put(context,seedOf('合成：找了又找的',{impact:3}))).question,take=async(who:CapabilityContext)=>(await questions.takeQuestion(who,want(),randomUUID())).assignment!,length=async()=>(await historyOf(pool,id)).length;
+    const say=(who:CapabilityContext,leaseId:string|null,word:string)=>questions.nothingFound(who,{questionId:id,leaseId,why:'not_found',searched:[word,'合成的词'],note:'合成：没有'},randomUUID());
+    await say(finder,(await take(finder)).lease.id,'头一回');clock.at+=1000;
+    // The answer to these words got lost, the lease was over by then, and they come once more without it.
+    const before=await length();await say(finder,null,'头一回');assert.equal(await length(),before);for(let time=0;time<2;time++)await say(finder,null,'迟来的');assert.equal(await length(),before+1);await say(as('synthetic-helper','questions:read'),null,'迟来的');assert.equal(await length(),before+2,'somebody else has looked as well');
+    // Under a lease of its own it is one more round, and still one line to read.
+    clock.at+=1000;await say(helper,(await take(helper)).lease.id,'迟来的');assert.equal(await length(),before+4);
+    assert.deepEqual((await take(finder)).tried.map(({searched,at})=>[searched[0],Date.parse(at)-T0]),[['迟来的',2000],['迟来的',1000],['头一回',0]]);
+  });
+});
+/** Works through the ledger as one helper after the other would, a lease of a minute each. What comes of a question is said by its name; `null` is a worker that dies. */
+async function worked({clock,context,questions}:Pick<Parameters<Parameters<typeof withLibrary>[0]>[0],'clock'|'context'|'questions'>,times:number,outcome:(text:string)=>boolean|null,before:(turn:number)=>Promise<unknown>=async()=>undefined,who=(_turn:number)=>context){
+  const {internal}=questions,out:string[]=[];
+  for(let turn=0;turn<times;turn++){await before(turn);const taker=who(turn),{assignment}=await internal.take(taker,want());if(!assignment){out.push('');clock.at+=MINUTE;continue;}
+    const {question,lease}=assignment,foundNew=outcome(question.text);out.push(question.text);if(foundNew!==null){await internal.handBack(taker,question.id,lease.id);await internal.lookAgain(taker,question.id,lease.id,foundNew);}clock.at+=MINUTE;}
+  return {out,count:(...names:string[])=>names.map(name=>out.filter(text=>text.startsWith(name)).length)};
+}
+const ASKED:[string,Partial<QuestionSeed>][]=[['甲',{from:'person',impact:3}],['乙',{from:'person',impact:3}],['丙',{from:'person',impact:1}]];
+dbTest('one that kills every worker, or always brings something new, keeps none of the others waiting for ever',{timeout:90_000},async()=>{
+  await withLibrary(async library=>{const {context,questions:{internal}}=library;
+    for(const [text,extra] of ASKED)await internal.put(context,seedOf(text,extra));
+    const dies=await worked(library,12,text=>text==='甲'?null:true);assert.deepEqual(dies.count('甲','乙','丙'),[5,5,2],dies.out.join(''));
+    // A mistake that kills every worker goes out every other time, and the others in between.
+    await internal.put(context,seedOf('错',{from:'disputed',impact:3}));const mistake=await worked(library,12,text=>text==='错'?null:true);
+    assert.deepEqual([mistake.out.filter((_,turn)=>turn%2===0),mistake.count('甲','乙','丙')],[Array(6).fill('错'),[3,2,1]],mistake.out.join(''));
+  });
+  await withLibrary(async library=>{const {context,questions:{internal,questions:list}}=library;
+    for(const [text,extra] of [...ASKED,['丁',{impact:2}]] as typeof ASKED)await internal.put(context,seedOf(text,extra));
+    const rich=await worked(library,24,text=>'甲乙'.includes(text));assert.deepEqual(rich.count('甲','乙','丙','丁'),[9,9,2,4],rich.out.join(''));
+    assert.deepEqual((await list(context,{purpose:context.purpose,limit:10})).questions.map(item=>[item.text,item.state]),[['甲','waiting'],['乙','waiting'],['丙','parked'],['丁','parked']]);
+  });
+});
+dbTest('what people asked keeps its half beside a heap of small ones, and one that matters goes out soon',{timeout:90_000},async()=>{
+  await withLibrary(async library=>{const {clock,context,questions:{internal}}=library;
+    for(const [text,extra] of ASKED)await internal.put(context,seedOf(text,extra));
+    const heap=await worked(library,12,text=>!text.startsWith('小'),async turn=>{for(const name of ['a','b','c'])await internal.put(context,seedOf(`小 ${turn}${name}`));});assert.deepEqual(heap.count('甲','乙','丙','小'),[3,2,1,6],heap.out.join(' '));
+    await internal.put(context,seedOf('急',{impact:3}));const soon=await worked(library,6,text=>text!=='急'&&!text.startsWith('小'));assert.ok(soon.out.indexOf('急')>=0&&soon.out.indexOf('急')<4,soon.out.join(' '));
+    // Asked by a person once more, with the same words for the same reason, it has waited from the first day on, and goes before the others of its kind.
+    const next=async()=>{const {assignment}=await internal.take(context,want());clock.at+=MINUTE;return assignment!.question;},person=async()=>{for(;;){const question=await next();if(question.lane==='person'&&question.impact===3)return question.text;}};
+    const latest=await person(),other=latest==='甲'?'乙':'甲';assert.equal(await person(),other);assert.equal(await person(),latest);
+    for(let time=0;time<2;time++)await internal.put(context,seedOf(latest,{from:'person'}));assert.deepEqual([await person(),await person(),await person()],[latest,other,latest],'once for being asked again, and then in turn');
+  });
+});
+dbTest('two that come in turn have turns of their own, or what only one of them can do would never go out',{timeout:90_000},async()=>{
+  await withLibrary(async library=>{const {context,questions}=library,{internal}=questions,as=(id:string):CapabilityContext=>({...context,principal:{...context.principal,id}}),one=as('synthetic-one'),two=as('synthetic-two');
+    const {question}=await internal.put(context,seedOf('难',{from:'person',impact:3})),{lease}=(await internal.take(one,want())).assignment!;await questions.nothingFound(one,{questionId:question.id,leaseId:lease.id,why:'cannot_do',searched:[],note:'合成：我出不了门'},randomUUID());
+    for(const [text,impact] of [['中',2],['小',1]] as const)await internal.put(context,seedOf(text,{from:'person',impact}));
+    const {out}=await worked(library,12,()=>true,undefined,turn=>turn%2?two:one);
+    assert.deepEqual([out.filter((_,turn)=>turn%2===0).includes('难'),out.filter((text,turn)=>turn%2===1&&text==='难').length],[false,3],out.join(''));
+  });
+});
+dbTest('a question that goes out again and again and is never heard of is there for a person to see, until there is a word about it',{timeout:90_000},async()=>{
+  await withLibrary(async({pool,clock,context,questions})=>{
+    const {internal}=questions,{question}=await internal.put(context,seedOf('合成：谁领谁死',{from:'person',impact:3})),{question:fine}=await internal.put(context,seedOf('合成：好好的'));
+    const told=async(over:object={})=>(await questions.questions(context,{purpose:context.purpose,limit:50,...over})).noWord,take=async()=>{for(;;){const {assignment}=await internal.take(context,want());if(assignment!.question.id===question.id)return assignment!.lease.id;await internal.giveUp(context,fine.id,assignment!.lease.id);}};
+    const die=async()=>{await take();clock.at+=MINUTE;const ended=clock.at;clock.at+=MINUTE;return new Date(ended).toISOString();};
+    await die();await die();assert.deepEqual(await told(),[]);const third=await die(),line={questionId:question.id,times:3,at:third};assert.deepEqual(await told(),[line],'dated when the lease ran out, not when somebody looked');
+    assert.deepEqual([await told({asOf:third}),await told({asOf:new Date(Date.parse(third)-1).toISOString()})],[[line],[]],'as it stood');assert.equal((await questions.questions(context,{purpose:context.purpose,limit:1})).questions[0]!.state,'waiting','it is not put aside');
+    const first=await questions.questions(context,{purpose:context.purpose,limit:1}),rest=await questions.questions(context,{purpose:context.purpose,limit:1,cursor:first.nextCursor!});assert.deepEqual([first.noWord,rest.noWord],[[line],[]],'only about the questions of that part');
+    // Out once more, renewed or asked for again it has still not been heard of.
+    const held=await take();await internal.renew(context,question.id,held,60);await internal.put(context,seedOf('合成：谁领谁死',{from:'person',why:'合成：再问一遍'}));assert.deepEqual(await told(),[line]);clock.at+=MINUTE;const fourth=new Date(clock.at).toISOString();assert.deepEqual(await told(),[{...line,times:4,at:fourth}]);
+    // Any word about it, and the count starts over: given up, digested, nothing found, not something to be done, or too late.
+    const say=(leaseId:string|null,why:'not_found'|'cannot_do',word:string)=>questions.nothingFound(context,{questionId:question.id,leaseId,why,searched:why==='not_found'?[word]:[],note:'合成'},randomUUID());
+    const words:[string,(lease:string)=>Promise<unknown>][]=[['given up',lease=>internal.giveUp(context,question.id,lease)],['digested',async lease=>{await internal.handBack(context,question.id,lease);assert.deepEqual(await told(),[]);await internal.lookAgain(context,question.id,lease,true);}],['nothing found',lease=>say(lease,'not_found','合成的词')],
+      ['too late',async()=>{clock.at+=MINUTE;assert.equal((await told())[0]!.times,4);await say(null,'not_found','迟来的词');}]];
+    for(const [name,word] of words){while(!(await told()).length)await die();const lease=await take();await word(lease);assert.deepEqual(await told(),[],name);await die();await die();assert.deepEqual(await told(),[],`${name}: counted anew`);}
+    await die();assert.equal((await told()).length,1);await say(await take(),'cannot_do','');assert.deepEqual(await told(),[]);
+    assert.deepEqual((await pool.query('SELECT no_word FROM ccl_knowledge_questions ORDER BY seq')).rows,[{no_word:null},{no_word:null}]);
+  });
+});
+dbTest('a question that waits although those who had it cannot do it is there for a person to see',{timeout:90_000},async()=>{
+  await withLibrary(async({clock,context,questions})=>{
+    const {internal}=questions,as=(id:string):CapabilityContext=>({...context,principal:{...context.principal,id},authorization:{...context.authorization,actions:['questions:take']}}),T=clock.at;
+    const {question}=await internal.put(context,seedOf('合成：要去现场看的',{from:'person',impact:3}));await internal.put(context,seedOf('合成：谁都能做的',{from:'person',impact:1}));
+    const list=async(over:{asOf?:string;limit?:number;cursor?:string}={})=>questions.questions(context,{purpose:context.purpose,limit:50,...over}),told=async(over={})=>(await list(over)).turnedDown,when=(minutes:number)=>new Date(T+minutes*MINUTE).toISOString();
+    const refuse=async(id:string,taker:string,note:string)=>{clock.at+=MINUTE;const {assignment}=await questions.takeQuestion(as(id),want({taker}),randomUUID());assert.equal(assignment!.question.id,question.id);
+      return questions.nothingFound(as(id),{questionId:question.id,leaseId:assignment!.lease.id,why:'cannot_do',searched:[],note},randomUUID());};
+    assert.deepEqual(await told(),[]);await refuse('synthetic-a','甲','合成：我出不了门');await refuse('synthetic-a','乙','合成：我也出不了门');
+    const line={questionId:question.id,takers:1,note:'合成：我也出不了门',at:when(2)};assert.deepEqual(await told(),[line]);
+    assert.deepEqual([await told({asOf:when(1)}),await told({asOf:when(0)})],[[{...line,note:'合成：我出不了门',at:when(1)}],[]],'as it stood, and one identity is one under two names');
+    const first=await list({limit:1});assert.deepEqual([first.turnedDown,(await list({limit:1,cursor:first.nextCursor!})).turnedDown],[[line],[]],'only about the questions of that part');
+    // Not while somebody has it. When three have said so it is put aside, and is still there with what the last one said; and it is gone when a person asks anew.
+    clock.at+=MINUTE;const {assignment}=await questions.takeQuestion(as('synthetic-b'),want({taker:'甲'}),randomUUID());assert.deepEqual(await told(),[]);
+    await questions.nothingFound(as('synthetic-b'),{questionId:question.id,leaseId:assignment!.lease.id,why:'cannot_do',searched:[],note:'合成：我不会'},randomUUID());assert.deepEqual((await told()).map(item=>[item.takers,item.note]),[[2,'合成：我不会']]);
+    assert.equal((await refuse('synthetic-c','甲','合成：我不行')).state,'parked');const aside={questionId:question.id,takers:3,note:'合成：我不行',at:new Date(clock.at).toISOString()};assert.deepEqual(await told(),[aside]);
+    await internal.put(context,seedOf('合成：要去现场看的',{why:'合成：库自己又想到'}));assert.deepEqual(await told(),[aside],'the library wondering again takes it off no list');
+    await internal.put(context,seedOf('合成：要去现场看的',{from:'person'}));assert.deepEqual([(await list()).questions[0]!.state,await told()],['waiting',[]]);
+    await refuse('synthetic-a','甲','合成：还是出不了门');assert.deepEqual((await told()).map(item=>[item.takers,item.note]),[[1,'合成：还是出不了门']]);
   });
 });
 dbTest('what a question was worth comes back when a person asks again, also after it was put aside or answered',{timeout:90_000},async()=>{
