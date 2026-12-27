@@ -46,7 +46,7 @@ async function withCommand(answer:number|string|null,work:(ports:ReturnType<type
   chmodSync(wrapper,0o755);
   try{await work(createLocalClaudePorts({checkedVersions:[version],config:{command:wrapper,ledgerFile:join(home,'calls.jsonl'),callsPerRound:40,callsPerDay:200,secondsPerCall:60,
     models:{ask:'claude-haiku-5-5',source_plan:'claude-haiku-5-5',wiki_compile:'claude-haiku-5-5',relation_judgment:'claude-haiku-5-5',review_agent:'claude-sonnet-5-6',
-    source_read:'claude-haiku-5-5',number_compare:'claude-haiku-5-5',claim_write:'claude-sonnet-5-6',claim_review:'claude-haiku-5-5',arrow_review:'claude-sonnet-5-6'}}}),home,sent);}
+    source_read:'claude-haiku-5-5',number_compare:'claude-haiku-5-5',claim_write:'claude-sonnet-5-6',claim_review:'claude-haiku-5-5',arrow_review:'claude-sonnet-5-6',ask_split:'claude-sonnet-5-6',ask_write:'claude-haiku-5-5',ask_review:'claude-sonnet-5-6'}}}),home,sent);}
   finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));rmSync(home,{recursive:true,force:true});}
 }
 const ACCOUNT='synthetic.account@example.test';

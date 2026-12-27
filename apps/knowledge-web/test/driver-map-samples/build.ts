@@ -48,7 +48,7 @@ export async function buildHome(script: Script): Promise<Sample> {
     record: { ref: ref('source', id), head: null, sourceSchemaVersion: 'synthetic', sourceKind: 'synthetic', assertionKind: 'source_claim', sourceGroups: [], supersedes: null, receiptId: id, actualCoverage: [], limitations: [],
       readability: { metadataVisible: true, contentReadable: true, anchorResolved: true, assurance: 'local_transaction', reasons: [] } },
   }));
-  const claims = claimsOf(script), maps = mapsOf(script, claims), common = { wrongClaim: null, proposedBy: writer, reviewedBy: null, lease: null, createdAt: script.now };
+  const claims = claimsOf(script), maps = mapsOf(script, claims), common = { wrongClaim: null, cameFrom: null, proposedBy: writer, reviewedBy: null, lease: null, createdAt: script.now };
   const topic: Question = { ...common, id: 'topic', text: script.topic, why: '你给的选题', about: [thing(script, script.topic)], parent: null, pageRef: script.pages?.[script.topic] ? pageRef(script.topic) : null, from: 'person', lane: 'person', impact: 3, uncertainty: 2, costEstimate: 40, state: 'digesting' };
   const questions = [topic, ...script.questions.map(({ learned, about, page, uncertainty = 2, costEstimate = 8, ...question }): Question => ({
     ...common, ...question, about: [thing(script, about)], parent: topic.id, pageRef: page ? pageRef(page) : null, lane: LANE_OF[question.from], uncertainty, costEstimate, createdAt: learned,

@@ -42,8 +42,10 @@ export function readClaudeRuntimeConfig(env:Record<string,string|undefined>):Cla
 }
 
 /** Jobs the local `claude` command may do. The generic model-call route stays on the API, where its money cap means something. */
-export const LOCAL_ROLES=['ask','source_plan','wiki_compile','relation_judgment','review_agent','source_read','claim_write','number_compare','claim_review','arrow_review'] as const;
+export const LOCAL_ROLES=['ask','source_plan','wiki_compile','relation_judgment','review_agent','source_read','claim_write','number_compare','claim_review','arrow_review','ask_split','ask_write','ask_review'] as const;
 export type LocalRole=typeof LOCAL_ROLES[number];
+/** Off until somebody names them: no real model has been tried on answering from the library yet. */
+const ONLY_IF_NAMED:readonly LocalRole[]=['ask_split','ask_write','ask_review'];
 /** Full names only: a short one moves to the next model by itself, and nobody could say afterwards which model wrote what. */
 const LOCAL_MODELS=['claude-haiku-5-5','claude-sonnet-5-6'] as const;
 export type LocalModel=typeof LOCAL_MODELS[number];
@@ -56,9 +58,12 @@ export interface LocalClaudeRuntimeConfig extends Pick<ClaudeRuntimeConfig,'disc
 const LOCAL_MODEL_DEFAULTS:Readonly<Record<LocalRole,LocalModel>>={
   source_plan:'claude-haiku-5-5',relation_judgment:'claude-haiku-5-5',ask:'claude-haiku-5-5',
   wiki_compile:'claude-haiku-5-5',review_agent:'claude-sonnet-5-6',
-  source_read:'claude-haiku-5-5',number_compare:'claude-haiku-5-5',claim_write:'claude-sonnet-5-6',claim_review:'claude-haiku-5-5',arrow_review:'claude-sonnet-5-6'};
+  source_read:'claude-haiku-5-5',number_compare:'claude-haiku-5-5',claim_write:'claude-sonnet-5-6',claim_review:'claude-haiku-5-5',arrow_review:'claude-sonnet-5-6',
+  ask_split:'claude-sonnet-5-6',ask_write:'claude-haiku-5-5',ask_review:'claude-sonnet-5-6'};
 /** Who writes, and who checks just that. */
 const WRITTEN_AND_CHECKED=[['wiki_compile','review_agent'],['claim_write','claim_review']] as const;
+/** These two never are one model, whatever the space allows: an answer goes straight to whoever asked, and nobody looks at it again. An arrow is checked twice because two models miss different things. */
+const ALWAYS_TWO=[['ask_write','ask_review'],['claim_review','arrow_review']] as const;
 
 /** Off unless explicitly enabled, and never together with the API. `spaces`: every space this process works for. */
 export function readLocalClaudeConfig(env:Record<string,string|undefined>,spaces:readonly string[]):LocalClaudeRuntimeConfig|undefined{
@@ -80,10 +85,9 @@ export function readLocalClaudeConfig(env:Record<string,string|undefined>,spaces
   const allowed=list(env.KNOWLEDGE_REVIEW_SAME_MODEL_SPACES),strict=spaces.filter(space=>!allowed.includes(space));
   for(const [writer,reviewer] of WRITTEN_AND_CHECKED)if(models[writer]===models[reviewer]&&(strict.length||!spaces.length))
     throw new Error(`KNOWLEDGE_CLAUDE_LOCAL_MODELS: ${writer} and ${reviewer} must use different models; KNOWLEDGE_REVIEW_SAME_MODEL_SPACES does not name ${strict.join(', ')||'any space of this process'}`);
-  // An arrow is checked twice because two models miss different things. One of them asked twice is no second look, whatever the space allows.
-  if(models.claim_review===models.arrow_review)throw new Error('KNOWLEDGE_CLAUDE_LOCAL_MODELS: claim_review and arrow_review must use different models');
+  for(const [one,other] of ALWAYS_TWO)if(models[one]===models[other])throw new Error(`KNOWLEDGE_CLAUDE_LOCAL_MODELS: ${one} and ${other} must use different models`);
   const roles=list(env.KNOWLEDGE_CLAUDE_ROLES).map(role=>known('KNOWLEDGE_CLAUDE_ROLES',role,LOCAL_ROLES));
-  return {roles:new Set(roles.length?roles:LOCAL_ROLES),...readSharingRules(env),
+  return {roles:new Set(roles.length?roles:LOCAL_ROLES.filter(role=>!ONLY_IF_NAMED.includes(role))),...readSharingRules(env),
     local:{command:env.KNOWLEDGE_CLAUDE_LOCAL_COMMAND?.trim()||'claude',ledgerFile,models,callsPerRound:limit('KNOWLEDGE_CLAUDE_LOCAL_CALLS_PER_ROUND',40),
       callsPerDay:limit('KNOWLEDGE_CLAUDE_LOCAL_CALLS_PER_DAY',200),secondsPerCall:limit('KNOWLEDGE_CLAUDE_LOCAL_SECONDS_PER_CALL',180)}};
 }

@@ -170,9 +170,9 @@ const leaningOn = (at: string): ClaimRef[] => SCRIPT.filter(item => item.support
 
 // ---------------------------------------------------------------- questions, pages, rounds
 
-const topic: Question = { id: uuid(6, 1), text: '城市屋顶菜园往哪走', parent: null, pageRef: pageRef('城市屋顶菜园往哪走'), about: [thing(TOPIC)], wrongClaim: null, from: 'person', lane: 'person', impact: 3, uncertainty: 2, costEstimate: 40, state: 'digesting', why: '人给的选题', proposedBy: person, reviewedBy: null, lease: null, createdAt: startOf(1) };
-const gap: Question = { id: uuid(6, 2), text: '楼顶的水谁来接？', parent: topic.id, pageRef: null, about: [thing('楼顶的水')], wrongClaim: null, from: 'empty_cell', lane: 'self', impact: 3, uncertainty: 3, costEstimate: 8, state: 'waiting', why: '两份原文都说水没接上，没有一份说谁来接、要等多久。', proposedBy: writer, reviewedBy: reviewer, lease: null, createdAt: learnedIn(4) };
-const dispute: Question = { id: uuid(6, 3), text: '再带出两支工队，防水还要不要排？', parent: topic.id, pageRef: null, about: [thing('防水层')], wrongClaim: null, from: 'disputed', lane: 'fix', impact: 3, uncertainty: 2, costEstimate: 6, state: 'waiting', why: '一家说排满了，一家说很快就不用排。', proposedBy: writer, reviewedBy: reviewer, lease: null, createdAt: learnedIn(4) };
+const topic: Question = { id: uuid(6, 1), text: '城市屋顶菜园往哪走', parent: null, pageRef: pageRef('城市屋顶菜园往哪走'), about: [thing(TOPIC)], wrongClaim: null, cameFrom: null, from: 'person', lane: 'person', impact: 3, uncertainty: 2, costEstimate: 40, state: 'digesting', why: '人给的选题', proposedBy: person, reviewedBy: null, lease: null, createdAt: startOf(1) };
+const gap: Question = { id: uuid(6, 2), text: '楼顶的水谁来接？', parent: topic.id, pageRef: null, about: [thing('楼顶的水')], wrongClaim: null, cameFrom: null, from: 'empty_cell', lane: 'self', impact: 3, uncertainty: 3, costEstimate: 8, state: 'waiting', why: '两份原文都说水没接上，没有一份说谁来接、要等多久。', proposedBy: writer, reviewedBy: reviewer, lease: null, createdAt: learnedIn(4) };
+const dispute: Question = { id: uuid(6, 3), text: '再带出两支工队，防水还要不要排？', parent: topic.id, pageRef: null, about: [thing('防水层')], wrongClaim: null, cameFrom: null, from: 'disputed', lane: 'fix', impact: 3, uncertainty: 2, costEstimate: 6, state: 'waiting', why: '一家说排满了，一家说很快就不用排。', proposedBy: writer, reviewedBy: reviewer, lease: null, createdAt: learnedIn(4) };
 const questionsIn = (round: number) => round < 4 ? [topic] : [topic, gap, dispute];
 
 const published = (ref: Page['pageRef']): Pick<Page, 'pageRef' | 'needsReview' | 'legacy' | 'status' | 'publishedAt' | 'asOf'> => ({

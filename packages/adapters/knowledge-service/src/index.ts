@@ -75,5 +75,6 @@ export * from './coordination.ts';
 export {migrateSemanticSweeps,createPgSemanticSweep} from './semantic-sweep.ts';
 export * from './questions.ts';
 export * from './claims.ts';
+export {createPgLibraryAnswers,migrateLibraryAnswers} from './library-answers.ts';
 export * from './rounds.ts';
 export {createPgMap} from './driver-map.ts';

@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
 import {QuestionSchema,type Lease,type Question} from '@commerce/knowledge-contracts/v2';
-import {LANE_ORDER,NO_WORD_TIMES,PERSON_ORIGINS,afterDigest,afterRound,askAgain,asksInEarnest,backWithNothing,canTake,cannotBeDone,comeBack,howManyCannot,moveQuestion,newQuestion,nextInTurn,questionKey,questionScope,raiseAgain,takerKey,type CapabilityContext,type Counts,type NothingFound,type PassedBy,type QuestionPort,type QuestionSeed,type ReadContext,type Standing,type Stood} from '@commerce/knowledge-application';
+import {LANE_ORDER,NO_WORD_TIMES,OWN_WAITING,PERSON_ORIGINS,afterDigest,afterRound,askAgain,asksInEarnest,backWithNothing,canTake,cannotBeDone,comeBack,howManyCannot,impactOf,moveQuestion,newQuestion,nextInTurn,questionKey,questionScope,raiseAgain,takerKey,type CapabilityContext,type Counts,type NothingFound,type PassedBy,type QuestionPort,type QuestionSeed,type ReadContext,type Standing,type Stood} from '@commerce/knowledge-application';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {digest} from '@commerce/knowledge-core/utils';
 import {assertKnowledgeWriterAuthority,type KnowledgeWriterGrant} from '@commerce/knowledge-core/writer-authority';
@@ -14,6 +14,7 @@ import {capabilityTransaction,installCapabilityWriterGuards,migrateCapabilityRec
  * for moving the impact, `lost_digests` how often in a row digesting it ended without a word, `passed_by` who handed it back without a source.
  * `holder` is whoever has it now, `handed_in` the jobs of the sources that came in under the lease it is out on, and `found_new` whether one of them brought
  * something new. All three belong to that one lease. `no_word` says how many leases in a row ran out without a source or a word, and when the last one did.
+ * What the library asks by itself says something of the source it came from, so only that source's readers hear of it, see `HEARD`.
  * A change keeps who took the question (`taken_by`, on the change that hands it out and on no other), what somebody said who found nothing or could not do it
  * (`nothing_found`), and `passed_by` and `no_word` as they were after it. Whose turn it is, and how long a question has waited, is read from these changes.
  */
@@ -44,6 +45,9 @@ function scoped(context:ReadContext):[string,string]{
 }
 const here='project_id=$1 AND space_id=$2';
 const until=`CASE question->>'state' WHEN 'taken' THEN (question#>>'{lease,expiresAt}')::timestamptz WHEN 'digesting' THEN digest_until END`;
+/** Who may hear a question. Once a person has asked the same, it is that person's and everybody hears it. */
+const HEARD=(question:string,reader:string)=>`(${question}->>'from'<>'unknown' OR ${question}#>>'{cameFrom,sourceRef,objectId}' IS NULL OR EXISTS(SELECT 1 FROM ccl_knowledge_source_heads h
+  WHERE h.project_id=$1 AND h.space_id=$2 AND h.object_id=${question}#>>'{cameFrom,sourceRef,objectId}' AND h.readers ? ${reader}))`;
 const due=`FROM ccl_knowledge_questions WHERE ${here} AND ${until}<=$3`;
 
 type QuestionRow={question:Question;lease_id:string|null;dry_rounds:number;impact_was:Counts['impactWas'];lost_digests:number;passed_by:PassedBy;handed_in:string[];found_new:boolean;no_word:NoWord|null};
@@ -116,9 +120,55 @@ export async function takeBack(client:PoolClient,context:ReadContext,clocks:Cloc
 }
 
 /** This question and all that say what they are about, as each change left them, in the order they were written. A question about nothing hangs nowhere on a map. */
-export async function questionHistory(client:Pick<PoolClient,'query'>,args:readonly string[],{questionId,asOf}:{questionId:string;asOf:string|null}):Promise<Stood<Question>[]>{
+export async function questionHistory(client:Pick<PoolClient,'query'>,args:readonly string[],{questionId,asOf,reader}:{questionId:string;asOf:string|null;reader:string}):Promise<Stood<Question>[]>{
   return (await client.query<{at:Date;question:Question}>(`SELECT at,question FROM ccl_knowledge_question_changes
-    WHERE ${here} AND ($3::timestamptz IS NULL OR at<=$3::timestamptz) AND (question_id=$4 OR question->'about'<>'[]'::jsonb) ORDER BY seq`,[...args,asOf,questionId])).rows.map(({at,question})=>({at:at.toISOString(),value:question}));
+    WHERE ${here} AND ($3::timestamptz IS NULL OR at<=$3::timestamptz) AND (question_id=$4 OR question->'about'<>'[]'::jsonb) AND ${HEARD('question','$5')} ORDER BY seq`,[...args,asOf,questionId,reader])).rows.map(({at,question})=>({at:at.toISOString(),value:question}));
+}
+
+/** How far down from the first question, and how much rests on the claim it doubts or came up with. Counted over the whole library, whoever asks. */
+async function standingOf(client:PoolClient,context:ReadContext,{parent,wrongClaim,cameFrom}:QuestionSeed):Promise<Standing>{
+  const steps=parent?(await client.query<{steps:number}>(`WITH RECURSIVE up(id,steps) AS (SELECT $3::text,1 UNION ALL SELECT q.question->>'parent',up.steps+1 FROM up JOIN ccl_knowledge_questions q ON q.project_id=$1 AND q.space_id=$2 AND q.id=up.id
+      WHERE q.question->>'parent' IS NOT NULL AND up.steps<100) SELECT max(steps)::int AS steps FROM up`,[...scoped(context),parent])).rows[0]!.steps:0,claim=wrongClaim??cameFrom?.claim;
+  return {steps,leaning:claim?await countAbove(client,context,claim):0};
+}
+/** Puts a question on the ledger, or finds it there: by its words and what it hangs on, or as the one that the caller knows to be the `same`. For a caller that has released what expired. */
+async function enter(client:PoolClient,context:ReadContext,seed:QuestionSeed,time:Time,{round=null,same}:{round?:number|null;same?:string}={}):Promise<{questionId:string;merged:boolean}>{
+  const at=time.now.toISOString(),mergeKey=digest({text:questionKey(seed.text),...questionScope(seed)});
+  const {id:principalId,actor}=context.principal,proposedBy={principalId,kind:actor?.kind??'unspecified' as const,model:actor?.model??null};
+  const row=await (same===undefined?find(client,context,'merge_key',mergeKey):find(client,context,'id',same)),old=row?.question;
+  if(row&&old){
+    // Asked in earnest, it is worth what it was, and those who gave it back are asked again as well.
+    const earnest=asksInEarnest(seed.from)&&(row.impact_was!==null||Object.keys(row.passed_by).length>0),next=askAgain(earnest?raiseAgain(old,{impactWas:row.impact_was}):old,seed.from),askedAgain={from:seed.from,why:seed.why,proposedBy,...seed.cameFrom?{cameFrom:seed.cameFrom}:{}};
+    // When a person asks again, the question has waited from the day it was first asked, however often it went out since.
+    const outSince=PERSON_ORIGINS.includes(seed.from)&&!!(await client.query(`SELECT 1 FROM ccl_knowledge_question_changes WHERE ${here} AND question_id=$3 AND taken_by IS NOT NULL
+      AND seq>(SELECT COALESCE(max(seq),0) FROM ccl_knowledge_question_changes WHERE ${here} AND question_id=$3 AND asked_again->>'from'=ANY($4)) LIMIT 1`,[...scoped(context),old.id,PERSON_ORIGINS])).rowCount;
+    // The same asker with the same reason, round after round, is written down once.
+    const known=next===old&&!earnest&&!outSince&&(seed.why===old.why&&principalId===old.proposedBy.principalId&&digest(seed.cameFrom??null)===digest(old.cameFrom??null)||
+      (await client.query(`SELECT 1 FROM ccl_knowledge_question_changes WHERE ${here} AND question_id=$3 AND asked_again=$4 LIMIT 1`,[...scoped(context),old.id,askedAgain])).rowCount);
+    if(!known)await save(client,context,next,at,{round,askedAgain,counts:earnest?{dryRounds:0,impactWas:null,passedBy:{}}:countsOf(row)});
+    return {questionId:old.id,merged:true};
+  }
+  if(seed.parent&&!await find(client,context,'id',seed.parent))throw new KnowledgeError('QUESTION_PARENT_UNKNOWN','The parent question is not in this space',422);
+  const question=QuestionSchema.parse(newQuestion(seed,{id:randomUUID(),createdAt:at,proposedBy},await standingOf(client,context,seed)));
+  await client.query('INSERT INTO ccl_knowledge_questions(project_id,space_id,id,merge_key,question,impact_why) VALUES($1,$2,$3,$4,$5,$6)',[...scoped(context),question.id,mergeKey,question,seed.impactWhy??null]);
+  await record(client,context,question,at,round);
+  return {questionId:question.id,merged:false};
+}
+/**
+ * For a caller that holds the project's writer transaction: what was left open in a round becomes questions of the library's own, so many new ones at most, and none beyond `OWN_WAITING`. The most important
+ * come first, and of two alike the one that came first. Each stands on its own, so the same words are the same question here, whatever they hang on.
+ */
+export async function askDoubts(client:PoolClient,context:ReadContext,doubts:readonly QuestionSeed[],{round,atMost}:{round:number;atMost:number},clocks:Clocks):Promise<void>{
+  if(!doubts.length)return;
+  const time=read(clocks);await releaseExpired(client,context,time);
+  const there=new Map((await client.query<{id:string;text:string}>(`SELECT id,question->>'text' AS text FROM ccl_knowledge_questions WHERE ${here} ORDER BY seq DESC`,scoped(context))).rows.map(({id,text})=>[questionKey(text),id]));
+  const weighed:{seed:QuestionSeed;impact:number}[]=[];for(const seed of doubts)weighed.push({seed,impact:impactOf(await standingOf(client,context,seed))});
+  const waiting=Number((await client.query(`SELECT count(*) AS n FROM ccl_knowledge_questions WHERE ${here} AND question->>'state'='waiting' AND question->>'lane'='self'`,scoped(context))).rows[0].n);
+  let room=Math.min(atMost,OWN_WAITING-waiting);
+  for(const {seed} of weighed.sort((one,other)=>other.impact-one.impact)){
+    const words=questionKey(seed.text),same=there.get(words);if(same===undefined&&room<=0)continue;
+    const {questionId,merged}=await enter(client,context,seed,time,{round,same});if(!merged){room--;there.set(words,questionId);}
+  }
 }
 
 /** Every write holds the project row lock taken by the writer authority check, so two takers are served one after the other. */
@@ -132,36 +182,10 @@ export function createPgQuestions(pool:Pool,options:{writerGrant:KnowledgeWriter
   }
   const once=<T>(context:CapabilityContext,action:string,key:string|null,input:unknown,apply:(client:PoolClient)=>Promise<T>):Promise<T>=>{scoped(context);
     return key===null?write(context,apply):capabilityTransaction(pool,context,action,key,input,options.writerGrant,apply);};
-  /** How far down from the first question, and how much rests on the claim it doubts. Counted over the whole library, whoever asks. */
-  async function standingOf(client:PoolClient,context:ReadContext,{parent,wrongClaim}:QuestionSeed):Promise<Standing>{
-    const steps=parent?(await client.query<{steps:number}>(`WITH RECURSIVE up(id,steps) AS (SELECT $3::text,1 UNION ALL SELECT q.question->>'parent',up.steps+1 FROM up JOIN ccl_knowledge_questions q ON q.project_id=$1 AND q.space_id=$2 AND q.id=up.id
-        WHERE q.question->>'parent' IS NOT NULL AND up.steps<100) SELECT max(steps)::int AS steps FROM up`,[...scoped(context),parent])).rows[0]!.steps:0;
-    return {steps,leaning:wrongClaim?await countAbove(client,context,wrongClaim):0};
-  }
   return {
     async put(context,seed,key){
       const done=await once(context,'questions:write',key,seed,async client=>{
-        const time=clocks(),at=time.now.toISOString(),mergeKey=digest({text:questionKey(seed.text),...questionScope(seed)});
-        await releaseExpired(client,context,time);
-        const {id:principalId,actor}=context.principal,proposedBy={principalId,kind:actor?.kind??'unspecified' as const,model:actor?.model??null};
-        const row=await find(client,context,'merge_key',mergeKey),old=row?.question;
-        if(row&&old){
-          // Asked in earnest, it is worth what it was, and those who gave it back are asked again as well.
-          const earnest=asksInEarnest(seed.from)&&(row.impact_was!==null||Object.keys(row.passed_by).length>0),next=askAgain(earnest?raiseAgain(old,{impactWas:row.impact_was}):old,seed.from),askedAgain={from:seed.from,why:seed.why,proposedBy};
-          // When a person asks again, the question has waited from the day it was first asked, however often it went out since.
-          const outSince=PERSON_ORIGINS.includes(seed.from)&&!!(await client.query(`SELECT 1 FROM ccl_knowledge_question_changes WHERE ${here} AND question_id=$3 AND taken_by IS NOT NULL
-            AND seq>(SELECT COALESCE(max(seq),0) FROM ccl_knowledge_question_changes WHERE ${here} AND question_id=$3 AND asked_again->>'from'=ANY($4)) LIMIT 1`,[...scoped(context),old.id,PERSON_ORIGINS])).rowCount;
-          // The same asker with the same reason, round after round, is written down once.
-          const known=next===old&&!earnest&&!outSince&&(seed.why===old.why&&principalId===old.proposedBy.principalId||
-            (await client.query(`SELECT 1 FROM ccl_knowledge_question_changes WHERE ${here} AND question_id=$3 AND asked_again=$4 LIMIT 1`,[...scoped(context),old.id,askedAgain])).rowCount);
-          if(!known)await save(client,context,next,at,{askedAgain,counts:earnest?{dryRounds:0,impactWas:null,passedBy:{}}:countsOf(row)});
-          return {questionId:old.id,merged:true};
-        }
-        if(seed.parent&&!await find(client,context,'id',seed.parent))throw new KnowledgeError('QUESTION_PARENT_UNKNOWN','The parent question is not in this space',422);
-        const question=QuestionSchema.parse(newQuestion(seed,{id:randomUUID(),createdAt:at,proposedBy},await standingOf(client,context,seed)));
-        await client.query('INSERT INTO ccl_knowledge_questions(project_id,space_id,id,merge_key,question,impact_why) VALUES($1,$2,$3,$4,$5,$6)',[...scoped(context),question.id,mergeKey,question,seed.impactWhy??null]);
-        await record(client,context,question,at,null);
-        return {questionId:question.id,merged:false};
+        const time=clocks();await releaseExpired(client,context,time);return enter(client,context,seed,time);
       });
       return {question:(await find(pool,context,'id',done.questionId)).question,merged:done.merged};
     },
@@ -176,17 +200,17 @@ export function createPgQuestions(pool:Pool,options:{writerGrant:KnowledgeWriter
           WHERE ${here} AND round=$3 AND question->>'lane'='self' AND question->>'state'='taken'`,[...args,self.round])).rows[0].n);
         const lanes=self&&served!>=self.perRound?LANE_ORDER.filter(lane=>lane!=='self'):LANE_ORDER;
         // Never one that this taker cannot do, nor does it count for whose turn it is.
-        const theirs=`${here} AND question->>'state'='waiting' AND question->>'lane'=ANY($3) AND passed_by->>$4::text IS DISTINCT FROM 'cannot_do'`;
-        const open=canTake(request.can)?(await client.query<Pick<Question,'lane'|'impact'>>(`SELECT DISTINCT question->>'lane' AS lane,(question->>'impact')::int AS impact FROM ccl_knowledge_questions WHERE ${theirs}`,[...args,lanes,holder])).rows:[];
+        const theirs=`${here} AND question->>'state'='waiting' AND question->>'lane'=ANY($3) AND passed_by->>$4::text IS DISTINCT FROM 'cannot_do' AND ${HEARD('question','$5')}`,mine=[...args,lanes,holder,context.principal.id];
+        const open=canTake(request.can)?(await client.query<Pick<Question,'lane'|'impact'>>(`SELECT DISTINCT question->>'lane' AS lane,(question->>'impact')::int AS impact FROM ccl_knowledge_questions WHERE ${theirs}`,mine)).rows:[];
         // Each identity has turns of its own: with one row of turns for all, whoever always comes at the same place in it would never get some kinds, and nobody else may be able to do those.
         const next=nextInTurn(open,(await client.query<{lane:Question['lane'];times:number}>(`SELECT question->>'lane' AS lane,count(*)::int AS times FROM ccl_knowledge_question_changes
           WHERE ${here} AND taken_by=$3 GROUP BY 1 ORDER BY max(seq) DESC`,[...args,context.principal.id])).rows);
         // The one that waited longest: from when it last went out, whoever had it, or from when it was asked if it has not since a person last asked.
         const question=next&&(await client.query<{question:Question}>(`SELECT question FROM ccl_knowledge_questions q CROSS JOIN LATERAL(
-            SELECT min(c.seq) AS asked,max(c.seq) FILTER(WHERE c.taken_by IS NOT NULL) AS taken,max(c.seq) FILTER(WHERE c.asked_again->>'from'=ANY($7)) AS again
+            SELECT min(c.seq) AS asked,max(c.seq) FILTER(WHERE c.taken_by IS NOT NULL) AS taken,max(c.seq) FILTER(WHERE c.asked_again->>'from'=ANY($8)) AS again
             FROM ccl_knowledge_question_changes c WHERE c.project_id=q.project_id AND c.space_id=q.space_id AND c.question_id=q.id) w
-          WHERE ${theirs} AND question->>'lane'=$5 AND (question->>'impact')::int=$6
-          ORDER BY CASE WHEN w.taken>COALESCE(w.again,0) THEN w.taken ELSE w.asked END LIMIT 1`,[...args,lanes,holder,next.lane,next.impact,PERSON_ORIGINS])).rows[0]?.question;
+          WHERE ${theirs} AND question->>'lane'=$6 AND (question->>'impact')::int=$7
+          ORDER BY CASE WHEN w.taken>COALESCE(w.again,0) THEN w.taken ELSE w.asked END LIMIT 1`,[...mine,next.lane,next.impact,PERSON_ORIGINS])).rows[0]?.question;
         if(!question)return {questionId:null,leaseId:null};
         const leaseId=randomUUID(),held={takenBy:request.taker,expiresAt:new Date(time.real.getTime()+request.leaseSeconds*1000).toISOString()};
         await save(client,context,moveQuestion(question,'taken',held),time.now.toISOString(),{leaseId,holder,takenBy:context.principal.id,...self?{round:self.round}:{}});
@@ -202,7 +226,8 @@ export function createPgQuestions(pool:Pool,options:{writerGrant:KnowledgeWriter
     nothingFound:(context,{questionId,leaseId,why,searched,note},key,mayRead)=>once(context,'questions:nothing-found',key,{questionId,leaseId,why,searched,note},async client=>{
       const time=clocks(),at=time.now.toISOString(),{id:principalId}=context.principal;await releaseExpired(client,context,time);
       const row=await find(client,context,'id',questionId),held=leaseId!==null&&row?.lease_id===leaseId;
-      const known=!!row&&(held||mayRead||!!(await client.query(`SELECT 1 FROM ccl_knowledge_question_changes WHERE ${here} AND question_id=$3 AND taken_by=$4 LIMIT 1`,[...scoped(context),questionId,principalId])).rowCount);
+      const heard=mayRead&&!!(await client.query(`SELECT 1 FROM ccl_knowledge_questions WHERE ${here} AND id=$3 AND ${HEARD('question','$4')}`,[...scoped(context),questionId,principalId])).rowCount;
+      const known=!!row&&(held||heard||!!(await client.query(`SELECT 1 FROM ccl_knowledge_question_changes WHERE ${here} AND question_id=$3 AND taken_by=$4 LIMIT 1`,[...scoped(context),questionId,principalId])).rowCount);
       if(!known)throw new KnowledgeError('QUESTION_UNKNOWN','There is no such question here',404);
       const {question}=row,taker=held?question.lease?.takenBy??null:null,words={why,searched,note,taker,principalId};
       if(leaseId===null){
@@ -247,7 +272,7 @@ export function createPgQuestions(pool:Pool,options:{writerGrant:KnowledgeWriter
             AND ($3::timestamptz IS NULL OR at<=$3) ORDER BY seq DESC LIMIT 1) c ON true LEFT JOIN LATERAL(
           SELECT nothing_found->>'note' AS note,at FROM ccl_knowledge_question_changes WHERE project_id=q.project_id AND space_id=q.space_id AND question_id=q.id
             AND nothing_found->>'why'='cannot_do' AND ($3::timestamptz IS NULL OR at<=$3) ORDER BY seq DESC LIMIT 1) s ON true
-        WHERE q.project_id=$1 AND q.space_id=$2 AND q.seq>$4 ORDER BY q.seq LIMIT $5`,[...args,asOf??null,after,limit+1])).rows;
+        WHERE q.project_id=$1 AND q.space_id=$2 AND q.seq>$4 AND ${HEARD('c.question','$6')} ORDER BY q.seq LIMIT $5`,[...args,asOf??null,after,limit+1,context.principal.id])).rows;
       const page=rows.slice(0,limit);
       const turnedDown=page.flatMap(({question,passed_by,note,said_at})=>{const takers=howManyCannot(passed_by);
         return (question.state==='waiting'&&takers||question.state==='parked'&&cannotBeDone(passed_by))&&note&&said_at?[{questionId:question.id,takers,note,at:said_at.toISOString()}]:[];});
