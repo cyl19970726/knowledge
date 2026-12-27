@@ -1,0 +1,32 @@
+import type {PoolClient} from 'pg';
+import {PlacementSchema,type Placement,type Question} from '@commerce/knowledge-contracts/v2';
+import {PERSON_ORIGINS,placesToFill,type PlacedRow,type PlacesToFill,type ReadContext,type Stood} from '@commerce/knowledge-application';
+import {here,ledgerRows,momentOf,scoped} from './claims.ts';
+
+type Queryable=Pick<PoolClient,'query'>;
+/** Rows as each was written, in that order, of the claims this reader hears of. */
+export async function placementHistory(client:Queryable,args:readonly string[],{questionId,asOf=null,hidden=[]}:{questionId:string;asOf?:string|null;hidden?:readonly string[]}):Promise<Stood<Placement>[]>{
+  return (await client.query<{at:Date;placement:PlacedRow}>(`SELECT at,placement FROM ccl_knowledge_placements WHERE ${here} AND question_id=$3 AND ($4::timestamptz IS NULL OR at<=$4::timestamptz)
+    AND claim_id||'/'||claim_version<>ALL($5::text[]) ORDER BY seq`,[...args,questionId,asOf,hidden])).rows.map(row=>{const at=row.at.toISOString();return {at,value:{...row.placement,at}};});
+}
+/** The topic of a source: the topmost question that a person asked, up from the one it was fetched for. What was fetched for none goes under what people most want to hear. */
+const topicOf=async(client:Queryable,args:readonly string[],questionId:string|null)=>(await client.query<{question:Question}>(`WITH RECURSIVE up(id,steps) AS (SELECT COALESCE($3::text,(SELECT id FROM ccl_knowledge_questions
+      WHERE ${here} AND question->>'from'=ANY($4) AND question->>'state' NOT IN('answered','parked') ORDER BY (question->>'impact')::int DESC,seq LIMIT 1)),0
+    UNION ALL SELECT q.question->>'parent',up.steps+1 FROM up JOIN ccl_knowledge_questions q ON q.project_id=$1 AND q.space_id=$2 AND q.id=up.id WHERE q.question->>'parent' IS NOT NULL AND up.steps<100)
+  SELECT q.question FROM up JOIN ccl_knowledge_questions q ON q.project_id=$1 AND q.space_id=$2 AND q.id=up.id WHERE q.question->>'from'=ANY($4) ORDER BY up.steps DESC LIMIT 1`,[...args,questionId,PERSON_ORIGINS])).rows[0]?.question;
+/** For a caller that holds the project's writer transaction: the arrows that nobody has placed yet under the topic of this question. Null where there are none, or no topic. */
+export async function placesLeft(client:PoolClient,context:ReadContext,questionId:string|null):Promise<PlacesToFill|null>{
+  const args=scoped(context),topic=await topicOf(client,args,questionId);if(!topic)return null;
+  const under=new Set((await client.query<{id:string}>(`WITH RECURSIVE under(id) AS (SELECT $3::text UNION SELECT q.id FROM under JOIN ccl_knowledge_questions q ON q.project_id=$1 AND q.space_id=$2 AND q.question->>'parent'=under.id) SELECT id FROM under`,[...args,topic.id])).rows.map(row=>row.id));
+  // The first row of a claim says what it came in for. Whatever moves it later may do so for another question.
+  const cameFor=new Map((await client.query<{key:string;question_id:string|null}>(`SELECT claim_id||'/'||claim_version AS key,question_id FROM ccl_knowledge_claim_changes WHERE ${here} AND from_state IS NULL`,args)).rows.map(row=>[row.key,row.question_id]));
+  const claims=(await ledgerRows(client,context)).filter(({claim})=>claim.kind==='drives').map(({claim})=>({claim,questionId:cameFor.get(`${claim.id}/${claim.version}`)??null}));
+  return placesToFill({topic,claims,placements:(await placementHistory(client,args,{questionId:topic.id})).map(({value})=>value),isUnder:id=>under.has(id)});
+}
+/** For the same kind of caller. Every row of one placing is written in one moment, and that is no earlier than what is on the ledger already. */
+export async function placeInto(client:PoolClient,context:ReadContext,rows:readonly PlacedRow[],clock:Date):Promise<void>{
+  if(!rows.length)return;
+  const now=await momentOf(client,context,clock);
+  for(const row of rows){const {at,...placement}=PlacementSchema.parse({...row,at:now.toISOString()});
+    await client.query(`INSERT INTO ccl_knowledge_placements(project_id,space_id,at,claim_id,claim_version,question_id,placement) VALUES($1,$2,$3,$4,$5,$6,$7)`,[...scoped(context),at,row.claim.id,row.claim.version,row.questionId,placement]);}
+}
