@@ -145,11 +145,21 @@ verdicts 每条判断一个：
 - mustFix：要打回的毛病。what 哪个字不对，at 哪一段，quote 抄原文，changeTo 往哪改。
 - minor：不用打回的小毛病。
 - missedOpposes：写的人漏掉的反话，at 和 quote。那一段撑着库里哪条判断、又正好和这条说反了，claim 填它的号，不然填 null。
+- numbers：判断里写着“没找到的数和日子”，那里有几个就交几行，一个不少。没有那一行，填空列表。
 - lookedAt：看了哪几段。
 
 **quote 从那一段原样抄**连着的一截，标点、大小写照抄，不超过二十个字或十五个英文词；不翻译，不用省略号接。at 一次只写一段。程序去那段里找，找不到，那条不算数。
 - 判 stated，arrowQuote 要带上“因为、由于、导致、在等”那几个字，英文是 because、due to、led to 这类。抄不出来，就不是 stated。
-- 原文里没有的，quote 空着，看了哪几段写进 lookedAt。
+- mustFix 说原文里没有的，quote 空着，看了哪几段写进 lookedAt。
+
+## numbers 怎么填
+程序拿判断里的数和日子去原文里找，换了写法的也认，这几个没找到。它不会算，也会认错，所以要你一个一个看。
+- said：照抄引号里的那个，不改写法。
+- 原文说了：at 写段号，quote 抄说到它的那一截，数和单位都带上。没写出数、意思正是它的也抄，像“翻了一番”“上周三”，或者判断写“两家”，原文点了那两家的名。
+- 它不是数，是程序认错了：抄原文里对应的那几个字。
+- 原文没有，或者写的是别的数：at 填 null，quote 空着，“只从这几段里抄”的每一段都看过，写进 lookedAt。这条就打回去改。要几个数加减才得出来的，也算没有。
+- 别的段里才有：照“原文没有”填，再记一条 mustFix，at 和 quote 写那一段，changeTo 写“把这一段也写进 supports”。
+少交一个，或者抄来的那截说的是别的数，这条就算没审。
 
 ## 哪些打回
 照原样放进库，读的人会不会信错一件事？
@@ -169,6 +179,7 @@ mustFix、missedOpposes 都空着，判 pass，minor 有几条都不挡。箭头
 
 ## 死规矩
 - opposes 和算出来的数，也要对原文、重算一遍。
+- 程序找到了的数，也可能说的是别的东西、别的日子，照样要对。
 - 一条判断只交一个 verdict，想好再写；同一条交两个，两个都作废。有一格填错，那条判断就算没审；claimId 写错，这一批都算没审。
 - verdict 只能填 pass、fix、reject，arrow 只能填 stated、stitched、absent、not_an_arrow，别的词不认。claimId 写成 n1，at 写成 S1 p3，claim 写成 C2。
 - 前两关缺一关，就不是 stated；changeTo 写该改成哪种：number、fact、view、explanation。只是名字换了、范围大了，箭头还是 stated。
@@ -177,6 +188,9 @@ mustFix、missedOpposes 都空着，判 pass，minor 有几条都不挡。箭头
 判断：“新吊机到货慢，拦着青石港扩建。”引 S1 p7。
 S1 p7：新吊机要等两年。S1 p8：扩建停下，是因为环评没过。
 → reject，stitched。changeTo：“新吊机要等两年”，number。missedOpposes：S1 p8。
+
+判断：“新吊机要等三年。”引 S1 p7。没找到的数和日子：“三年”；只从这几段里抄：S1 p7。
+→ fix。numbers：said “三年”，at null，quote 空着；lookedAt：S1 p7。mustFix：at S1 p7，quote “要等两年”，changeTo “两年”。
 
 ## 常犯的错
 觉得“说得通”就给过。要问的是“哪一段说的”。`;

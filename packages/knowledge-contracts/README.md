@@ -31,6 +31,7 @@ v2 names five things: question, source, claim, page and rules. It adds the five 
 - Nothing is `high` until someone has searched for the opposite (`searchedAgainst`).
 - A page published before v2 reads with its text, conditions and counterexamples in `legacy`. A stored `synthesis` reads as `report`.
 - Every field that points at a page is called `pageRef`.
+- `reviewedBy` names who checked a claim; it does not say that its numbers are right. When the library works through a source by itself, a program first looks for every number and day of a claim in the passages behind it. Each one it cannot find has to be quoted from those passages by whoever reviews the claim, or the claim does not go in. A claim that came in any other way has not been through this, and nothing in its shape tells the two apart.
 - `conflicts`, `staleBasis`, `doubtful` and `reviewerModel` default to the strict value. The reviewer is always another principal than the writer; that is not a setting.
 - The driver map is computed from claims and never stored. A line without a supporting passage is not drawn, so an unanswered question appears as a node with `near`, not as a line. Two numbers say what is left out: `hidden` things did not fit, `underReview` claims are being looked at again. Things that reach the topic only through a claim under review are left out too, and no number counts them. Loops are rings of `pushes`; `comes_before` is only order in time.
 
