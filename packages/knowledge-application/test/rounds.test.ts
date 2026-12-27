@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type {Cost} from '@commerce/knowledge-contracts';
-import {DEFAULT_RULES,type Source} from '@commerce/knowledge-contracts/v2';
+import {DEFAULT_RULES,type Claim,type Source} from '@commerce/knowledge-contracts/v2';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {ProviderOutputError} from '../src/provider-execution.ts';
-import {RETRY_MINUTES,SPACES_AT_ONCE,createRoundReader,createRoundRunner,howToGiveBack,lanesOpen,limitReached,sumCost,type BeginCall,type DigestTask,type RoundPort} from '../src/rounds.ts';
+import {RETRY_MINUTES,SPACES_AT_ONCE,createRoundReader,createRoundRunner,howToGiveBack,lanesOpen,limitReached,sumCost,type BeginCall,type ConclusionTask,type DigestTask,type RoundPort} from '../src/rounds.ts';
+import type {Concluded} from '../src/concluding.ts';
 import type {PlacedRow,PlacesToFill} from '../src/placing.ts';
 import {CALLS_PER_PART,PART_CHARS} from '../src/source-digest.ts';
 import type {CapabilityContext} from '../src/sources.ts';
@@ -44,7 +45,7 @@ test('what a failure says about the source, if anything',()=>{
 const NOTHING={rounds:[],unfinished:{count:0,items:[]}};
 /** A port that hands out the given parts, and a digest that does what it is told. */
 function runner(jobs:{texts?:string[];question?:string}[],digest:(input:{begin:BeginCall;part:string;first:boolean;operation:string})=>Promise<void>=async()=>undefined,over:{closed?:boolean;purposes?:string[];perRound?:number;unfinished?:(part:string)=>boolean;toFill?:PlacesToFill;models?:(begin:BeginCall)=>object}={}){
-  let closing=async():Promise<void>=>undefined;const log:string[]=[],reports:string[]=[],time={at:0},state={placed:[] as PlacedRow[],begun:[] as string[],ended:[] as unknown[],lost:new AbortController(),look:():void=>undefined};
+  let closing=async():Promise<void>=>undefined;const log:string[]=[],reports:string[]=[],time={at:0},state={placed:[] as PlacedRow[],begun:[] as string[],ended:[] as unknown[],toConclude:[] as ConclusionTask[],said:[] as Concluded[],lost:new AbortController(),look:():void=>undefined};
   const texts=(index:number)=>jobs[index]?.texts??['合成的一段'],left=jobs.map((_,index)=>({index,part:0,attempt:0}));
   const source=(index:number)=>({title:null,features:{publisher:null},passages:texts(index).map((text,at)=>({id:`p${at+1}`,text}))}) as unknown as Source;
   const port:RoundPort={
@@ -58,6 +59,8 @@ function runner(jobs:{texts?:string[];question?:string}[],digest:(input:{begin:B
     async finish(_context,task,{last,submissions,notes,unfinished}){log.push(`${unfinished?'unfinished':'finish'} ${task.job}/${task.part}${last?' last':''}${submissions.length?` claims:${submissions.length}`:''}${notes.length?` ${notes.map(note=>`${note.kind}:${note.text}`)}`:''}`);
       if(last&&!unfinished&&over.toFill)return over.toFill;if(last||unfinished)left.shift();else Object.assign(left[0]!,{part:task.part+1,attempt:0});return null;},
     async place(_context,task,{rows,notes}){log.push(`place ${task.job}/${task.part}#${task.attempt}${notes.length?` ${notes.map(note=>note.kind)}`:''}`);state.placed.push(...rows);left.shift();},
+    async toConclude(){return left.length?null:state.toConclude.shift()??null;},
+    async conclude(_context,task,said){log.push(`conclude ${task.job}${said.row?` ${said.row.text}`:''}${said.notes.length?` ${said.notes.map(note=>note.text)}`:''}`);state.said.push(said);},
     async giveBack(_scope,task,why,reason,options){log.push(`${why} ${task.job}/${task.part}#${task.attempt}${options?.endRound?' end':''}`);if(why==='never'||why==='again'&&task.attempt>1)left.shift();assert.ok(reason);},
   };
   const purposes=over.purposes??[purpose],round=createRoundRunner({port,mayShare:()=>!over.closed,scopes:[scope],now:()=>new Date(0),realNow:()=>time.at,report:message=>{reports.push(message);},
@@ -122,11 +125,28 @@ test('a part that cannot be handed back because the ledger is out of reach is ha
   // Where the connection still holds, it was the part.
   const own=runner([{}],async({operation})=>{if(operation==='j0/0/1')throw new Error('synthetic');});await own.round.tick();await own.round.idle();assert.deepEqual(own.log.slice(2),['again j0/0#1','finish j0/0 last','done']);
 });
+test('what a round has to say comes once no source is left, and nothing that goes wrong with it holds anything up',async()=>{
+  const claim={id:'c1',version:'v1',text:'合成的码头晚了',kind:'fact',scope:null,state:'standing',confidence:'low',times:{published:null},supports:[{sourceRef:{objectId:'1',versionId:'v'},passage:'p1'}],opposes:[],because:[]} as unknown as Claim;
+  const due=(id:string,lane:'person'|'self'='person'):ConclusionTask=>({question:{id,text:'合成的题？',about:[],from:'person'} as never,withColumns:false,claims:[{claim,place:null}],before:null,shown:[{id:'c1',version:'v1',state:'standing'}],round:1,job:`conclusion:${id}`,part:0,attempt:7,lane});
+  const written={answer:'有些晚了。',because:[1],columns:[],nearest:[]},operations:string[]=[],lanes:string[]=[];
+  const saying=(answer:(step:string)=>void|Promise<void>=()=>undefined)=>({models:(begin:BeginCall)=>Object.fromEntries((['conclude','checkConclusion'] as const).map(step=>[step,async()=>{const {call,end}=await begin({step,model:step==='conclude'?'large':'small'});operations.push(call.operationId);lanes.push(call.lane);
+    await answer(step);await end({cost:cost(),modelReturned:'m'});return {value:step==='conclude'?written:{ok:true,wrong:null},misfits:[],model:`${step}-back`};}]))});
+  const work=async(over:Parameters<typeof runner>[2],tasks:ConclusionTask[]=[due('q1'),due('q2','self')])=>{const made=runner([{}],undefined,over);made.state.toConclude.push(...tasks);await made.round.tick();await made.round.idle();return made;};
+  const good=await work(saying());assert.deepEqual(good.log.slice(2),['finish j0/0 last','conclude conclusion:q1 有些晚了。','conclude conclusion:q2 有些晚了。','done']);
+  assert.deepEqual([operations,lanes,good.state.begun],[['conclusion:q1/0/7/1','conclusion:q1/0/7/2','conclusion:q2/0/7/1','conclusion:q2/0/7/2'],['person','person','self','self'],['conclude large','checkConclusion small','conclude large','checkConclusion small']]);
+  assert.deepEqual([good.state.said[0]!.row!.by,good.state.said[0]!.row!.reviewedBy],[{principalId:'writer',kind:'agent',model:'conclude-back'},{principalId:'reviewer',kind:'agent',model:'checkConclusion-back'}]);
+  // An answer of no use leaves the next question its turn. Models that cannot be asked are not asked for that one either. The round ends well both times, and the note says that nobody weighed these claims to the end.
+  for(const [code,both] of [['PROVIDER_OUTPUT_INVALID',true],['MODEL_RATE_LIMITED',false]] as const){const {log,state,reports}=await work(saying(()=>{throw failed(code);})),line=(id:string)=>`conclude conclusion:${id} 没写成，下一圈再写：${code}: synthetic`;
+    assert.deepEqual([log.slice(2),reports.length],[['finish j0/0 last',line('q1'),...both?[line('q2')]:[],'done'],both?2:1],code);assert.ok(state.said.every(({row,notes})=>row===null&&(notes[0]!.detail as {shown:unknown}).shown===null));assert.match(reports[0]!,/^Saying what q1 comes down to came to nothing: /);}
+  // Whoever stops the service gets that written down. Whoever lost the lock writes nothing: somebody else may be at it.
+  let stop!:()=>Promise<void>;const stopped=runner([{}],undefined,saying(()=>{void stop();}));stop=()=>stopped.round.stop();stopped.state.toConclude.push(due('q1'),due('q2'));await stopped.round.tick();await stopped.round.idle();assert.deepEqual(stopped.log.slice(3),['conclude conclusion:q1 没写成，下一圈再写：SERVICE_STOPPED: The service was stopped','done']);
+  const gone=runner([{}],undefined,saying(()=>{gone.state.lost.abort();}));gone.state.toConclude.push(due('q1'),due('q2'));await gone.round.tick();await gone.round.idle();assert.deepEqual([gone.log.slice(3),gone.reports],[[],[]]);
+});
 test('three spaces at most are worked in at once, and after each part the next one has its turn',async()=>{
   const names=['a','b','c','d','e'],spaces=names.map(spaceId=>({...scope,spaceId})),left=new Map(names.map(name=>[name,3])),done:string[]=[],turn=()=>new Promise(resolve=>setTimeout(resolve,2));let inside=0,most=0,begun=0;
   const port={open:async()=>true,async alone(_scope:unknown,run:(lost:AbortSignal,look:()=>Promise<void>)=>Promise<void>){most=Math.max(most,++inside);begun++;try{await run(new AbortController().signal,async()=>undefined);}finally{inside--;}return true;},
     next:async({scope:{spaceId}}:{scope:{spaceId:string}})=>left.get(spaceId)?{round:1,job:spaceId,sourceRef:{...scope,spaceId,domain:'source',objectId:'0',versionId:'v',contentDigest:null},purpose,lane:'self',part:0,attempt:1,questions:[]}:null,
-    async finish({scope:{spaceId}}:{scope:{spaceId:string}}){left.set(spaceId,left.get(spaceId)!-1);done.push(spaceId);return null;},async giveBack(){}} as unknown as RoundPort;
+    async finish({scope:{spaceId}}:{scope:{spaceId:string}}){left.set(spaceId,left.get(spaceId)!-1);done.push(spaceId);return null;},async giveBack(){},async toConclude(){return null;}} as unknown as RoundPort;
   const make=()=>createRoundRunner({port,mayShare:()=>true,scopes:spaces,now:()=>new Date(0),models:{writer:'small',reviewer:'large',forRound:()=>({}) as never},reviewer:{principalId:'reviewer',kind:'agent',model:'large'},
     writer:{principal:{id:'writer',clientInstallationId:'writer',projectId:'synthetic',spaceIds:names,purposes:[purpose],actor:{kind:'agent',model:'small'}},authorization:{actions:[],adapterIds:[],rightsPolicyIds:[]}},
     features:{readSource:async()=>({passages:[{id:'p1',text:'合成'}]}) as unknown as Source},digest:async()=>{await turn();return {submissions:[],notes:[],unknowns:[],unfinished:false};}});

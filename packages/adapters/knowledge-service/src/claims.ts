@@ -9,7 +9,7 @@ import {foundForOf} from './heard.ts';
 import {fillFeatures,readCountableSources,signedNames} from './source-features.ts';
 import {capabilityTransaction,installCapabilityWriterGuards,migrateCapabilityReceipts} from './transaction.ts';
 
-/** One frozen row per version, and beside it one row each time something worked out about it changes, and one each time somebody says where an arrow lands in a topic. None touches the epoch or the invalidities. */
+/** One frozen row per version, and beside it one row each time something worked out about it changes, one each time somebody says where an arrow lands in a topic, and one each time a question comes down to something else. `shown` is what the sentence was written from, each claim in the state it was in. None touches the epoch or the invalidities. */
 export async function migrateClaims(pool:Pool):Promise<void>{
   await migrateCapabilityReceipts(pool);
   await pool.query(`CREATE TABLE IF NOT EXISTS ccl_knowledge_claims(
@@ -28,14 +28,19 @@ export async function migrateClaims(pool:Pool):Promise<void>{
       project_id text NOT NULL,space_id text NOT NULL,seq bigint GENERATED ALWAYS AS IDENTITY,at timestamptz NOT NULL,claim_id text NOT NULL,claim_version text NOT NULL,question_id text NOT NULL,placement jsonb NOT NULL,
       PRIMARY KEY(project_id,space_id,seq),FOREIGN KEY(project_id,space_id,claim_id,claim_version) REFERENCES ccl_knowledge_claims(project_id,space_id,id,version));
     CREATE INDEX IF NOT EXISTS ccl_placements_topic ON ccl_knowledge_placements(project_id,space_id,question_id,seq);
+    CREATE TABLE IF NOT EXISTS ccl_knowledge_conclusions(
+      project_id text NOT NULL,space_id text NOT NULL,seq bigint GENERATED ALWAYS AS IDENTITY,at timestamptz NOT NULL,question_id text NOT NULL,conclusion jsonb NOT NULL,shown jsonb NOT NULL,PRIMARY KEY(project_id,space_id,seq));
+    CREATE INDEX IF NOT EXISTS ccl_conclusions_question ON ccl_knowledge_conclusions(project_id,space_id,question_id,seq);
     CREATE OR REPLACE FUNCTION ccl_claims_reject_mutation() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'Published claims are frozen and their changes append only'; END; $$;
     DROP TRIGGER IF EXISTS ccl_claims_immutable ON ccl_knowledge_claims;
     CREATE TRIGGER ccl_claims_immutable BEFORE UPDATE OR DELETE ON ccl_knowledge_claims FOR EACH ROW EXECUTE FUNCTION ccl_claims_reject_mutation();
     DROP TRIGGER IF EXISTS ccl_claim_changes_immutable ON ccl_knowledge_claim_changes;
     CREATE TRIGGER ccl_claim_changes_immutable BEFORE UPDATE OR DELETE ON ccl_knowledge_claim_changes FOR EACH ROW EXECUTE FUNCTION ccl_claims_reject_mutation();
     DROP TRIGGER IF EXISTS ccl_placements_immutable ON ccl_knowledge_placements;
-    CREATE TRIGGER ccl_placements_immutable BEFORE UPDATE OR DELETE ON ccl_knowledge_placements FOR EACH ROW EXECUTE FUNCTION ccl_claims_reject_mutation()`);
-  await installCapabilityWriterGuards(pool,['ccl_knowledge_claims','ccl_knowledge_claim_changes','ccl_knowledge_placements','ccl_knowledge_renames']);
+    CREATE TRIGGER ccl_placements_immutable BEFORE UPDATE OR DELETE ON ccl_knowledge_placements FOR EACH ROW EXECUTE FUNCTION ccl_claims_reject_mutation();
+    DROP TRIGGER IF EXISTS ccl_conclusions_immutable ON ccl_knowledge_conclusions;
+    CREATE TRIGGER ccl_conclusions_immutable BEFORE UPDATE OR DELETE ON ccl_knowledge_conclusions FOR EACH ROW EXECUTE FUNCTION ccl_claims_reject_mutation()`);
+  await installCapabilityWriterGuards(pool,['ccl_knowledge_claims','ccl_knowledge_claim_changes','ccl_knowledge_placements','ccl_knowledge_conclusions','ccl_knowledge_renames']);
 }
 export function scoped(context:ReadContext):[string,string]{
   const {scope,principal}=context;
@@ -50,11 +55,11 @@ type ChangeRow={seq:string;claim_id:string;claim_version:string;from_state:Claim
 const claimOf=(row:ClaimRow):Claim=>({id:row.id,version:row.version,...row.draft,searchedAgainst:row.searched_against,reviewedBy:row.reviewed_by,...row.standing});
 export const here='project_id=$1 AND space_id=$2';
 /** Every claim as its last row up to that moment left it, oldest first. Without a limit all of them come. */
-const claimRows=async(db:Queryable,args:readonly string[],{asOf=null,after='0',hidden=[],limit=null}:{asOf?:string|null;after?:string;hidden?:readonly string[];limit?:number|null}={})=>
+const claimRows=async(db:Queryable,args:readonly string[],{asOf=null,after='0',hidden=[],limit=null,ids=null}:{asOf?:string|null;after?:string;hidden?:readonly string[];limit?:number|null;ids?:readonly string[]|null}={})=>
   (await db.query<ClaimRow>(`SELECT c.seq,c.id,c.version,c.at,c.draft,c.searched_against,c.reviewed_by,s.standing FROM ccl_knowledge_claims c JOIN LATERAL(
       SELECT x.standing FROM ccl_knowledge_claim_changes x WHERE x.project_id=c.project_id AND x.space_id=c.space_id AND x.claim_id=c.id AND x.claim_version=c.version
         AND ($3::timestamptz IS NULL OR x.at<=$3::timestamptz) ORDER BY x.seq DESC LIMIT 1) s ON true
-    WHERE c.project_id=$1 AND c.space_id=$2 AND c.seq>$4::bigint AND c.id||'/'||c.version<>ALL($5::text[]) ORDER BY c.seq LIMIT $6::int`,[...args,asOf,after,hidden,limit])).rows;
+    WHERE c.project_id=$1 AND c.space_id=$2 AND c.seq>$4::bigint AND c.id||'/'||c.version<>ALL($5::text[]) AND ($7::text[] IS NULL OR c.id=ANY($7::text[])) ORDER BY c.seq LIMIT $6::int`,[...args,asOf,after,hidden,limit,ids])).rows;
 
 /** The round and the question that brought a change about. */
 export interface ClaimOccasion {round:number|null;questionId:string|null}
@@ -70,9 +75,15 @@ async function recordMoves(client:PoolClient,context:ReadContext,moves:readonly 
 }
 /** Every version of every claim as it stands now, oldest first. */
 export const ledgerRows=async(client:PoolClient,context:ReadContext)=>(await claimRows(client,scoped(context))).map((row):LedgerClaim=>({claim:claimOf(row),publishedAt:row.at.toISOString()}));
+/** Every version of these claims as it stood at that moment, oldest first. */
+export const versionsAt=async(client:Queryable,args:readonly string[],{asOf,ids}:{asOf:string|null;ids:readonly string[]})=>(await claimRows(client,args,{asOf,ids})).map(claimOf);
+/** By `id/version`, the claims that had to be looked at again at that moment because something under them fell, or a source of theirs was taken back, and not only because nobody had looked for long. */
+export const tookDown=async(client:Queryable,args:readonly string[],{asOf=null}:{asOf?:string|null}={})=>new Set((await client.query<{key:string}>(`SELECT DISTINCT x.claim_id||'/'||x.claim_version AS key FROM ccl_knowledge_claim_changes x
+  WHERE x.project_id=$1 AND x.space_id=$2 AND x.standing->>'state'='needs_review' AND x.because IS NOT NULL AND ($3::timestamptz IS NULL OR x.at<=$3::timestamptz) AND NOT EXISTS(SELECT 1 FROM ccl_knowledge_claim_changes y
+    WHERE y.project_id=$1 AND y.space_id=$2 AND y.claim_id=x.claim_id AND y.claim_version=x.claim_version AND y.seq>x.seq AND y.standing->>'state'<>'needs_review' AND ($3::timestamptz IS NULL OR y.at<=$3::timestamptz))`,[...args,asOf])).rows.map(row=>row.key));
 /** This time, but never before the last row: a clock that was set back would otherwise change what an earlier moment looked like. */
 export async function momentOf(client:PoolClient,context:ReadContext,now:Date):Promise<Date>{
-  const last=(await client.query<{at:Date|null}>(`SELECT GREATEST((SELECT max(at) FROM ccl_knowledge_claim_changes WHERE ${here}),(SELECT max(at) FROM ccl_knowledge_placements WHERE ${here})) AS at`,scoped(context))).rows[0]!.at;
+  const last=(await client.query<{at:Date|null}>(`SELECT GREATEST((SELECT max(at) FROM ccl_knowledge_claim_changes WHERE ${here}),(SELECT max(at) FROM ccl_knowledge_placements WHERE ${here}),(SELECT max(at) FROM ccl_knowledge_conclusions WHERE ${here})) AS at`,scoped(context))).rows[0]!.at;
   return new Date(Math.max(now.getTime(),last?.getTime()??0));
 }
 /** The pages of this space lend their names, and so does whatever a source says was renamed, so that one speaker under two names counts as one. */

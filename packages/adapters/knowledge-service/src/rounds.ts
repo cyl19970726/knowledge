@@ -2,10 +2,11 @@ import {randomUUID} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
 import type {Cost,Scope} from '@commerce/knowledge-contracts';
 import {DEFAULT_RULES,type Claim,type ClaimRef,type Question,type Round,type Rules,type StateChange,type Unfinished,type UnfinishedItem} from '@commerce/knowledge-contracts/v2';
-import {CALLS_PER_PART,LANE_ORDER,ProviderOutputError,areTwoFamilies,doubtSeed,isNoAnswer,isOfNoUse,lanesOpen,limitReached,rulesIn,sumCost,wondered,type CallsByLane,type DigestTask,type Half,type Lane,type ReadContext,type RoundPort} from '@commerce/knowledge-application';
+import {CALLS_PER_CONCLUSION,CALLS_PER_PART,CALLS_TO_CONCLUDE,LANE_ORDER,ProviderOutputError,areTwoFamilies,doubtSeed,isNoAnswer,isOfNoUse,lanesOpen,limitReached,notConcluded,rulesIn,sumCost,wondered,type CallsByLane,type DigestTask,type Half,type Lane,type ReadContext,type RoundPort} from '@commerce/knowledge-application';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {assertKnowledgeWriterAuthority,type KnowledgeWriterGrant} from '@commerce/knowledge-core/writer-authority';
 import {asReader,hiddenFromSome,publishInto,restateInto} from './claims.ts';
+import {concludeInto,conclusionDue} from './conclusions.ts';
 import {placeInto,placesLeft} from './placements.ts';
 import {askDoubts,handIn,raiseQuestions,takeBack} from './questions.ts';
 import {installCapabilityWriterGuards} from './transaction.ts';
@@ -16,12 +17,13 @@ const MAX_FAILURES=2,MAX_UNFINISHED=3,TOLD_CHANGES=500,TOLD_JOBS=100;
  * Rounds and the jobs worked off in them. A job is one version of one source, so handing it in again finds the same one. `failures` counts what is
  * held against a part, `tries` every start of one, `unfinished` how often it was worked through and is not done; it then waits until `after_round` is
  * over. `to_place` is set while only the arrows of a source are left to be placed: its claims are in, and it is never given up over that. `stopped_at` is when work on it last stopped, done or not. `reason` is a code and what it means; only the code is told outside. `stopped` says why a round ended with work left, by one of the words
- * below or by the code of what kept the models from being asked. What a call was for stays beside what it cost, dated by the real clock. Notes are only added to.
+ * below or by the code of what kept the models from being asked. `concluded` counts how many of the two sentences a round may write were given out. What a call was for stays beside what it cost, dated by the real clock. Notes are only added to.
  */
 export async function migrateRounds(pool:Pool):Promise<void>{
   await pool.query(`CREATE TABLE IF NOT EXISTS ccl_knowledge_rounds(
       project_id text NOT NULL,space_id text NOT NULL,round integer NOT NULL CHECK(round>0),started_at timestamptz NOT NULL,ended_at timestamptz,
       step text NOT NULL,restated boolean NOT NULL DEFAULT false,stopped text,PRIMARY KEY(project_id,space_id,round));
+    ALTER TABLE ccl_knowledge_rounds ADD COLUMN IF NOT EXISTS concluded integer NOT NULL DEFAULT 0;
     CREATE UNIQUE INDEX IF NOT EXISTS ccl_knowledge_rounds_one_open ON ccl_knowledge_rounds(project_id,space_id) WHERE ended_at IS NULL;
     CREATE TABLE IF NOT EXISTS ccl_knowledge_digest_jobs(
       project_id text NOT NULL,space_id text NOT NULL,id text NOT NULL,seq bigint GENERATED ALWAYS AS IDENTITY,object_id text NOT NULL,version_id text NOT NULL,
@@ -48,7 +50,7 @@ type JobRow={id:string;object_id:string;version_id:string;purpose:string;questio
 type LeftRow=Pick<JobRow,'id'|'object_id'|'version_id'|'lane'>&{state:UnfinishedItem['state'];after_round:number|null;reason:string|null;digest:string;count:number};
 /** Nothing but a code gets out, whatever stands in the row. */
 const codeOf=(reason:string|null)=>reason&&(/^[A-Z][A-Z0-9_]{0,99}(?=:|$)/.exec(reason)?.[0]??'UNEXPECTED_ERROR');
-type RoundRow={round:number;started_at:Date;ended_at:Date|null;step:NonNullable<Round['step']>;restated:boolean};
+type RoundRow={round:number;started_at:Date;ended_at:Date|null;step:NonNullable<Round['step']>;restated:boolean;concluded:number};
 type ChangeRow={round:number;id:string;version:string;text:string;why:'was_wrong'|'has_changed'|'more_support'|'more_opposition'|null;from_state:string|null;to_state:string;because:StateChange['because'];question_id:string|null};
 const here='project_id=$1 AND space_id=$2',argsOf=(scope:Scope):[string,string]=>[scope.projectId,scope.spaceId];
 /** Why a round may end with work left, but for the models. */
@@ -77,7 +79,7 @@ export function createPgRounds(pool:Pool,options:{writerGrant:KnowledgeWriterGra
       const result=await apply(client,argsOf(scope),clock());await client.query('COMMIT');return result;
     }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
   }
-  const openRound=async(db:Db,args:string[])=>(await db.query<RoundRow>(`SELECT round,started_at,ended_at,step,restated FROM ccl_knowledge_rounds WHERE ${here} AND ended_at IS NULL`,args)).rows[0];
+  const openRound=async(db:Db,args:string[])=>(await db.query<RoundRow>(`SELECT round,started_at,ended_at,step,restated,concluded FROM ccl_knowledge_rounds WHERE ${here} AND ended_at IS NULL`,args)).rows[0];
   const startRound=async(db:Db,args:string[],now:Date)=>{await db.query(`INSERT INTO ccl_knowledge_rounds(project_id,space_id,round,started_at,step)
     SELECT $1,$2,COALESCE(max(round),0)+1,$3::timestamptz,'ingest' FROM ccl_knowledge_rounds WHERE ${here}`,[...args,now]);};
   /**
@@ -106,6 +108,13 @@ export function createPgRounds(pool:Pool,options:{writerGrant:KnowledgeWriterGra
   /** What was begun comes first within its lane. In a round nothing comes back that this very round left unfinished; the next one takes all. */
   const waiting=async(db:Db,args:string[],lanes:readonly Lane[],round:number|null=null)=>(await db.query<JobRow>(`SELECT id,object_id,version_id,purpose,question_id,lane,state,done_parts,tries FROM ccl_knowledge_digest_jobs
     WHERE ${here} AND state='queued' AND lane=ANY($3) AND ($5::integer IS NULL OR after_round IS DISTINCT FROM $5::integer) ORDER BY array_position($4::text[],lane),done_parts=0,seq LIMIT 1`,[...args,lanes,LANE_ORDER,round])).rows[0];
+  /** What a round keeps back for the sentences at its end, so that the sources leave them something. One too small for a part and the sentences keeps nothing: it would never work through a source. */
+  const kept=limits.modelCallsPerRound>=CALLS_PER_PART+CALLS_TO_CONCLUDE?CALLS_TO_CONCLUDE:0;
+  /** The part that this round goes on with, or null where it has to end first: nothing is waiting that the day still has room for, or too few calls are `left` for one more. */
+  async function partFor(db:Db,args:string[],round:number):Promise<{job:JobRow|null;left:boolean}>{
+    const job=await waiting(db,args,lanesOpen(await callsToday(db,args),limits),round)??null,left=await callsIn(db,args,round)+CALLS_PER_PART+kept<=limits.modelCallsPerRound;
+    return {job,left};
+  }
   /** Rounds in which no model was asked do not use up the day. */
   async function roundsLeft(db:Db,args:string[],now:Date):Promise<boolean>{
     const {started}=(await db.query<{started:number}>(`SELECT count(*)::int AS started FROM ccl_knowledge_rounds r WHERE ${here} AND started_at>=$3 AND started_at<$3::timestamptz+interval '1 day'
@@ -128,7 +137,7 @@ export function createPgRounds(pool:Pool,options:{writerGrant:KnowledgeWriterGra
     return {count:rows[0]?.count??0,items:rows.map(row=>{const why=whyOf(row);return {job:row.id,sourceRef:{...scope,domain:'source',objectId:row.object_id,versionId:row.version_id,contentDigest:row.digest},
       state:row.state,why,reason:why==='models_unavailable'?stopped:codeOf(row.reason)};})};
   }
-  const keepNote=(db:Db,args:string[],{round,job,part}:DigestTask,note:object)=>db.query(`INSERT INTO ccl_knowledge_digest_notes(project_id,space_id,round,job_id,part,note) VALUES($1,$2,$3,$4,$5,$6)`,[...args,round,job,part,note]);
+  const keepNote=(db:Db,args:string[],{round,job,part}:Pick<DigestTask,'round'|'job'|'part'>,note:object)=>db.query(`INSERT INTO ccl_knowledge_digest_notes(project_id,space_id,round,job_id,part,note) VALUES($1,$2,$3,$4,$5,$6)`,[...args,round,job,part,note]);
   /** What the source was fetched for, or else what people are waiting to hear. */
   async function questionsFor(db:Db,args:string[],{question_id:id}:JobRow):Promise<DigestTask['questions']>{
     return (await db.query<{question:Question}>(id?`SELECT question FROM ccl_knowledge_questions WHERE ${here} AND id=$3`:
@@ -177,9 +186,9 @@ export function createPgRounds(pool:Pool,options:{writerGrant:KnowledgeWriterGra
           await restateInto(client,context,{now,rules:rulesIn(rules,sameModelSpaces,context.scope),round:round.round,questionId:null});
           await client.query(`UPDATE ccl_knowledge_rounds SET restated=true WHERE ${here} AND round=$3`,[...args,round.round]);
         }
-        const lanes=lanesOpen(await callsToday(client,args),limits),job=await waiting(client,args,lanes,round.round);
+        const {job,left}=await partFor(client,args,round.round);
         if(!job){await endRound(client,context,round.round,now,await waiting(client,args,LANE_ORDER,round.round)?'day':await waiting(client,args,LANE_ORDER)?'unfinished':null);return null;}
-        if(await callsIn(client,args,round.round)+CALLS_PER_PART>limits.modelCallsPerRound){
+        if(!left){
           await endRound(client,context,round.round,now,'round');
           // In the same breath, so that nobody looking on takes the library for idle in between.
           if(await mayStart(client,args,now))await startRound(client,args,now);
@@ -200,7 +209,7 @@ export function createPgRounds(pool:Pool,options:{writerGrant:KnowledgeWriterGra
         if(over)throw new KnowledgeError(over==='lane'?'MODEL_LANE_BUDGET_EXCEEDED':'MODEL_CALL_LIMIT_REACHED',`No model call is left for this ${over}`,429);
         await client.query(`INSERT INTO ccl_knowledge_round_calls(project_id,space_id,id,round,job_id,part,step,model,lane,day) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
           [...args,id,task.round,task.job,task.part,step,model,task.lane,today()]);
-        await client.query(`UPDATE ccl_knowledge_rounds SET step=$4 WHERE ${here} AND round=$3`,[...args,task.round,step==='read'?'ingest':'judge']);
+        await client.query(`UPDATE ccl_knowledge_rounds SET step=$4 WHERE ${here} AND round=$3`,[...args,task.round,step==='read'?'ingest':step==='conclude'||step==='checkConclusion'?'write':'judge']);
       });
       return {end:outcome=>write(scope,async(client,args)=>{
         const known='cost' in outcome?outcome:outcome.failed instanceof ProviderOutputError?outcome.failed.receipt:null,cost=known?.cost??SILENT;
@@ -243,9 +252,35 @@ export function createPgRounds(pool:Pool,options:{writerGrant:KnowledgeWriterGra
         failures=failures+CASE WHEN $5='later' THEN 0 ELSE 1 END,stopped_at=$8,reason=$4 WHERE ${here} AND id=$3 AND state='running' AND tries=$7`,[...args,task.job,reason.slice(0,1000),why,MAX_FAILURES,task.attempt,now]);
       if(ends&&given.rowCount)await endRound(client,context,task.round,now,codeOf(reason));
     }),
+    toConclude:context=>write(context.scope,async(client,args)=>{
+      const round=await openRound(client,args);
+      // Nothing is said before the round has looked at everything again as it stands now.
+      if(!round?.restated)return null;
+      const {job,left}=await partFor(client,args,round.round);if(job&&left)return null;
+      for(let given=round.concluded+1;given<=CALLS_TO_CONCLUDE/CALLS_PER_CONCLUSION;given++){
+        await client.query(`UPDATE ccl_knowledge_rounds SET concluded=$4 WHERE ${here} AND round=$3`,[...args,round.round,given]);
+        const due=await conclusionDue(client,context,{round:round.round,topics:given===1});if(!due)continue;
+        const {id,lane}=due.question,task={...due,round:round.round,job:`conclusion:${id}`,part:0,attempt:round.round,lane},used=await callsToday(client,args),usedByOthers=used.fix+used.self;
+        if(await callsIn(client,args,round.round)+CALLS_PER_CONCLUSION<=limits.modelCallsPerRound&&!limitReached({used:usedByOthers+used.person,usedByOthers,usedBySelf:used.self,amount:CALLS_PER_CONCLUSION,cap:limits.modelCallsPerDay,lane,personShare:limits.personShare}))return task;
+        await keepNote(client,args,task,notConcluded(id,'次数不够，下一圈再写',null));
+      }
+      return null;
+    }),
+    conclude:(context,task,{row,notes})=>write(context.scope,async(client,args,now)=>{
+      if((await openRound(client,args))?.round!==task.round)throw new KnowledgeError('ROUND_ENDED','The round that this was written in is over',409);
+      const {question:{id},shown}=task,told=[...notes];
+      if(row){
+        // The same rule as for a claim: what one kind of model wrote, its own kind does not check, unless the owner of the space lets it.
+        const {by,reviewedBy}=row,alike=!areTwoFamilies(by.model??'',reviewedBy?.model??''),may=rulesIn(rules,sameModelSpaces,context.scope).reviewerModel==='may_match',models={wrote:by.model,checked:reviewedBy?.model??null};
+        if(alike&&!may)told.push(notConcluded(id,'写的和审的是同一家，不收',null,models));
+        else{const not=await concludeInto(client,context,task,{...row,round:task.round},now);
+          if(not)told.push(notConcluded(id,not.why,not.settled?shown:null));else if(alike)told.push({kind:'same_family',text:'写答案的和审的是同一家，这个分库准许',detail:{question:id,...models}});}
+      }
+      for(const note of told)await keepNote(client,args,task,note);
+    }),
     rounds:(context,{questionId,limit})=>asReader(pool,context,async(client,args,_readable,hidden)=>{
       if(!(await client.query(`SELECT 1 FROM ccl_knowledge_questions WHERE ${here} AND id=$3`,[...args,questionId])).rowCount)throw new KnowledgeError('QUESTION_UNKNOWN','This question is not in this space',404);
-      const rows=(await client.query<RoundRow>(`SELECT round,started_at,ended_at,step,restated FROM ccl_knowledge_rounds WHERE ${here} ORDER BY round DESC LIMIT $3`,[...args,limit])).rows.reverse(),numbers=rows.map(row=>row.round);
+      const rows=(await client.query<Omit<RoundRow,'restated'|'concluded'>>(`SELECT round,started_at,ended_at,step FROM ccl_knowledge_rounds WHERE ${here} ORDER BY round DESC LIMIT $3`,[...args,limit])).rows.reverse(),numbers=rows.map(row=>row.round);
       const calls=(await client.query<{round:number;cost:Cost|null}>(`SELECT round,cost FROM ccl_knowledge_round_calls WHERE ${here} AND round=ANY($3)`,[...args,numbers])).rows;
       // What belongs to no question in particular is told to everyone who asks.
       const changes=(await client.query<ChangeRow&ClaimRef>(`SELECT x.round,x.claim_id AS id,x.claim_version AS version,c.draft->>'text' AS text,c.draft->'replaces'->>'why' AS why,x.from_state,x.standing->>'state' AS to_state,x.because,x.question_id
