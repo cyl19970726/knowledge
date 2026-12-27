@@ -33,10 +33,14 @@ test('a number is looked for with what it counts, however they are spaced, and n
 
 test('the bare number of a measure is no word: a piece of it is dropped, and what stays weighs as little as the measure',()=>{
   const bare=(query:string)=>planPassageQuery(query).terms.filter(({spellings:[term]})=>/^[0-9]+$/.test(term!)).map(({spellings:[term],weight})=>[term,weight]);
-  for(const query of ['12月','12 月','2026.12月的船票','12%','12.5%','3.25%','1,200元','12,345.67亿元','12 ‰','16GB','5艘'])assert.deepEqual(bare(query).filter(([term])=>term!=='2026'),[],query);
-  for(const [query,kept] of [['2026年5月',[['2026',1]]],['2026.12月',[['2026',1]]],['1200元',[['1200',1]]],['12艘船',[['12',1]]],['abc 15降价',[['15',1]]],['abc 15 pro',[['15',1]]],['12 和 12月',[['12',2]]],['2026-05',[['2026',4],['05',2]]]] as const)
+  for(const query of ['12月','12 月','2026.12月的船票','12%','12.5%','3.25%','1,200元','12,345.67亿元','12 ‰','12°','12℃','16GB','5艘','abc 5 月销量','abc 12月销量'])assert.deepEqual(bare(query).filter(([term])=>term!=='2026'),[],query);
+  for(const [query,kept] of [['2026年5月',[['2026',1]]],['2026.12月',[['2026',1]]],['1200元',[['1200',1]]],['12艘船',[['12',1]]],['abc 15降价',[['15',1]]],['abc 15 pro',[['15',1]]],['12 和 12月',[['12',2]]],['12 和 12艘',[['12',2]]],['2026-05 到 2026年6月',[['2026',4],['05',2]]],['3.25% 和 1250',[['1250',4]]],['abc 15 月销量',[['15',1]]],['abc 15 日本版',[['15',1]]],['2026-05',[['2026',4],['05',2]]]] as const)
     assert.deepEqual(bare(query),kept,query);
   for(const [query,yes,no] of [['1,200元','要1,200美元','要11,200美元'],['12.5亿元','1.5 或 12.5 billion','312.5 或 12.55 billion'],['5艘','','第 5 名']] as const){if(yes)assert.ok(held(query,yes).length,query);assert.deepEqual(held(query,no),[],query);}
+  assert.deepEqual(planPassageQuery('1,200元').terms.map(({weight})=>weight),[1,1]);
+  // The comma of a clause in front of a number, which the full-width one becomes.
+  for(const [query,text] of [['200%','从30涨到90，200% 的涨幅'],['涨了150%','去年20，今年50，150%的增长'],['1,200元','从30涨到50，1,200 美元起'],['12.5亿元','营收从10涨到30，12.5 billion 是船票']] as const)assert.ok(held(query,text).length,query);
+  assert.ok(!held('200元','要1,200元').includes('200元'));
   assert.deepEqual(held('12月','涨了12%'),[]);assert.ok(held('2026年5月','2026-05-03').includes('2026'));
   assert.deepEqual(['abc 15','abc 14'].map(text=>held('abc 15降价',text).length),[2,1],'one model from the next');
 });
