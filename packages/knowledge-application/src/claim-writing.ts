@@ -247,32 +247,40 @@ type Beside=Pick<ProposedClaim,'kind'|'scope'|'happened'|'due'|'number'|'forecas
 const cellsOf=({kind,scope,happened,due,drives,number,forecast,view}:Beside):Record<string,string>=>Object.fromEntries(Object.entries({
   范围:scope,哪天起:happened?.from,到哪天:happened?.to,哪天见分晓:due,
   ...kind==='drives'?{从谁:drives?.from,到谁:drives?.to,是推是拦:drives?.direction}:{},
-  ...kind==='number'?{单位:number&&bareUnit(number.unit),数的是什么:number?.of,数的哪天起:number?.period?.from,数到哪天:number?.period?.to,怎么数的:number?.howCounted}:{},
+  ...kind==='number'?{多少:number&&String(allOf(number)),单位:number&&bareUnit(number.unit),数的是什么:number?.of,数的哪天起:number?.period?.from,数到哪天:number?.period?.to,怎么数的:number?.howCounted}:{},
   ...kind==='forecast'?{看什么:forecast?.lookAt,去哪看:forecast?.where,怎样算对:forecast?.countsAsTrue,怎样算错:forecast?.countsAsFalse,谁说的:forecast?.saidBy,说有几成:forecast?.saidOdds?.toString()}:{},
   ...kind==='view'?{谁说的:view?.saidBy}:{},
 }).flatMap(([name,value])=>{const said=sentenceOf(value??'');return said?[[name,said]]:[];}));
-/** 5 万箱 and 50,000 箱 are one amount: noughts that went into the unit make no other number. */
-const sameAmount=(a:ProposedClaim['number']|undefined,b:ProposedClaim['number']|undefined)=>!a||!b||a.value===b.value||plain(a.unit)!==plain(b.unit)&&Number.isInteger(Number(Math.log10(a.value/b.value).toPrecision(9)));
+/** Its writer calls it the same as an old one, copies the words and has no passage to add: all it can bring is what stands beside them. So it is held against the library like any other. */
+export function addsNothing({text,old,supports,opposes}:ProposedClaim,desk:Pick<Desk,'cite'|'claim'>):boolean{
+  const same=old?.how==='same'?desk.claim(old.claim):undefined;if(!same||sentenceOf(same.text)!==sentenceOf(text))return false;
+  return without([...supports,...opposes].flatMap(at=>desk.cite(at)??[]),[...groundsOf(same),...same.opposes]).length===0;
+}
+/** A claim of the library in the same words that nothing here speaks against, and what this one says beside them that it does not. */
+export interface Alike {claim:Claim;more:string[]}
 /**
- * The claim of the library that says this already: the same words, no passage it does not rest on, and nothing said otherwise beside them, for one sentence can be
- * true of two places or two years. A part that is worked through again brings the same sentences back. `more` names what this one says beside the words and that one
- * does not. Another kind says more than the words do, but for a plain fact. Without a passage it is told by what it leans on, so its labels have to be those of the
- * library where that has them. One that speaks against a claim is only said already if that one knows.
+ * The claims of the library in the same words, with every passage this one rests on and nothing said otherwise beside them; for one sentence can be true of two
+ * places or two years. A part that is worked through again brings the same sentences back. `there` is the one that says all of it already. Whoever says one thing
+ * more says something new: how a number was counted decides what may lean on it, and a place can be either of two. Where several would do and none says exactly
+ * this, nobody can tell which it is, so it is new as well. Another kind says more than the words do, but for a plain fact. Without a passage it is told by what it
+ * leans on, so its labels have to be those of the library where that has them. One that speaks against a claim is only said already if that one knows.
  */
-export function saidAlready(proposed:ProposedClaim,library:readonly Claim[],desk:Pick<Desk,'cite'|'claim'>):{claim:Claim;more:string[]}|undefined{
-  const {text,kind,supports,drives,view,old,because,number}=proposed;if(old&&old.how!=='against')return undefined;
+export function saidAlready(proposed:ProposedClaim,library:readonly Claim[],desk:Pick<Desk,'cite'|'claim'>):{there:Claim|undefined;alike:Alike[]}{
+  const {text,kind,supports,drives,view,old,because}=proposed;if(old&&old.how!=='against')return {there:undefined,alike:[]};
   const on=(cites:readonly Cite[])=>cites.map(cite=>`${refKey(cite.sourceRef)}#${cite.passage}`),within=(few:Iterable<string>,all:Iterable<string>)=>{const held=new Set(all);return [...few].every(item=>held.has(item));};
   const grounds=on([...supports,...kind==='drives'?drives?.statedIn??[]:[],...kind==='view'&&view?[view.saidIn]:[]].flatMap(at=>desk.cite(at)??[])),words=sentenceOf(text);
-  if(old&&!within(grounds,on(desk.claim(old.claim)?.opposes??[])))return undefined;
-  const bases=because.map(label=>desk.claim(label)?.id??label),here=cellsOf(proposed);
+  if(old&&!within(grounds,on(desk.claim(old.claim)?.opposes??[])))return {there:undefined,alike:[]};
+  const bases=because.map(label=>desk.claim(label)?.id??label),here=cellsOf(proposed),exact=new Set<Claim>();
   const alike=library.flatMap(claim=>{
     if(claim.kind!==kind&&kind!=='fact'||sentenceOf(claim.text)!==words||!within(grounds,on(groundsOf(claim))))return [];
     const under=claim.because.map(item=>item.id),there=cellsOf({kind:claim.kind,scope:claim.scope,happened:claim.times.happened,due:claim.times.due,number:claim.number??null,forecast:claim.forecast??null,view:claim.view??null,
       drives:claim.drives?{from:claim.drives.from.name,to:claim.drives.to.name,direction:claim.drives.direction}:null});
-    if(!grounds.length&&!within(bases,under)||Object.entries(here).some(([name,said])=>there[name]!==undefined&&there[name]!==said)||kind==='number'&&!sameAmount(number,claim.number))return [];
+    if(Object.entries(here).some(([name,said])=>there[name]!==undefined&&there[name]!==said))return [];
+    if(Object.keys(here).length===Object.keys(there).length)exact.add(claim);
     return [{claim,more:[...Object.keys(here).filter(name=>there[name]===undefined),...within(bases,under)?[]:['靠哪几条']]}];
   });
-  return alike.find(item=>!item.more.length)??alike[0];
+  const fit=alike.filter(({more})=>!more.length).map(({claim})=>claim);
+  return {there:fit.find(claim=>exact.has(claim))??(fit.length===1?fit[0]:undefined),alike};
 }
 /** Turns the labels back and holds the proposal against every rule a program can check. What fails here never costs a review. */
 export function draftClaim(proposed:ProposedClaim,{desk,proposedBy,made}:DraftMaking):Made{
@@ -348,9 +356,21 @@ export const notHeldAgainst=(checked:CheckedDraft,passages:readonly Cite[],old:C
 
 type Counted=Pick<WrittenClaim,'number'|'scope'>;
 const MONEY='(?:(?:us|hk|nt|[acs])?\\p{Sc}|\\b(?:usd|eur|gbp|cny|rmb|jpy|hkd))',
-  SIZE=new RegExp(`[十百千万萬亿億兆吉]|thousands?|[mbt]r?illions?|\\b(?:hundreds?|mn|mln|bn|bln|tn|trn)\\b|(?<=${MONEY}\\s*)[kmbt]n?(?![a-z])|(?<![a-z])[kmbt]n?(?=\\s*${MONEY})|(?<![a-z])[kmgtp]i?(?=(?:wh?|hz|b(?:ps|its?|ytes?)?)(?![a-z]))`,'giu');
+  SIZE=new RegExp(`[十百千万萬亿億兆吉]|thousands?|(?:m|b|tr)illions?|\\b(?:hundreds?|mn|mln|bn|bln|tn|trn)\\b|(?<=${MONEY}\\s*)[kmbt]n?(?![a-z])|(?<![a-z])[kmbt]n?(?=\\s*${MONEY})|(?<![a-z])[kmgtp]i?(?=(?:wh?|hz|b(?:ps|its?|ytes?)?)(?![a-z]))`,'giu');
 /** What is counted, without how many of them go into one. */
 const bareUnit=(text:string)=>plain(text.normalize('NFKC').trim().replace(SIZE,''));
+const TIMES:Readonly<Record<string,number>>={十:10,百:100,千:1e3,万:1e4,萬:1e4,亿:1e8,億:1e8,吉:1e9,hundred:100,thousand:1e3,million:1e6,mn:1e6,mln:1e6,m:1e6,billion:1e9,bn:1e9,bln:1e9,b:1e9,trillion:1e12,tn:1e12,trn:1e12,t:1e12,k:1e3,kn:1e3,g:1e9,p:1e15};
+/** How many of them there are, with the size that went into the unit: 5 万箱 and 50 千箱 are 50,000, and 100 MW is not 100 GW. */
+function allOf({value,unit}:{value:number;unit:string}):number{
+  const text=unit.normalize('NFKC').trim(),size=[...text.matchAll(SIZE)].reduce((size,{0:sign,index})=>{
+    const rest=text.slice(index+sign.length),name=sign.toLowerCase().replace(/(?<=hundred|thousand|illion)s$/u,'');
+    // 兆 is a million in 兆瓦, and a million millions of money. Ki and Mi go by 1,024, and mW is a thousandth.
+    if(sign==='兆')return size*(/^\p{Script=Han}{0,3}[元圆圓円币幣]/u.test(rest)?1e12:1e6);
+    if(/^[kmgtp]i$/u.test(name))return size*1024**('kmgtp'.indexOf(name[0]!)+1);
+    return size*(sign==='m'&&/^(?:wh?|hz)/iu.test(rest)?1e-3:TIMES[name]!);
+  },1);
+  return Number((value*size).toPrecision(12));
+}
 /** The cells a model named in which two numbers really are not counted alike. An empty cell, one that only says more than the other, and more or fewer noughts to the same unit are no difference. */
 export function countedApart(a:Counted,b:Counted,{same,differsIn}:Comparison):Comparison['differsIn']{
   if(same!=='no'||!a.number||!b.number)return [];
