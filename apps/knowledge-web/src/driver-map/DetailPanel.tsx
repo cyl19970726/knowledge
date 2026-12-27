@@ -8,7 +8,7 @@ import { JustChanged } from './Guard.tsx';
 import { AskGlyph, KindGlyph, LineGlyph } from './stroke.tsx';
 import { thingOf } from './things.ts';
 import type { HomeData, MapData, ReadSource, Ref } from './types.ts';
-import { asksOf, claimOf, heaviest, holding, LAYER, linesOnto, linesOut, listed, loopEdges, loopsWith, nameIn, questionOf, relationOf, topicOf, unasked, underReview, unsaid } from './words.ts';
+import { asksOf, claimOf, heaviest, holding, LAYER, linesOnto, linesOut, listed, loopEdges, loopsWith, nameIn, questionOf, relationOf, ringWords, topicOf, unasked, underReview, unsaid } from './words.ts';
 
 /** Opens a page, at a sentence if one is given: a sentence id, or the key of the claim it states. */
 export type OpenPage = (page: Ref, said?: string) => void;
@@ -142,7 +142,7 @@ function LoopDetail({ data, map, index, onPick }: PanelProps & { index: number }
 export function LoopRing({ map, index }: { map: DriverMap; index: number }) {
   const loop = map.loops[index], centre = { x: 165, y: 105 }, rx = 104, ry = 78;
   const at = (turn: number) => ({ x: centre.x + Math.sin(turn * 2 * Math.PI) * rx, y: centre.y - Math.cos(turn * 2 * Math.PI) * ry });
-  return <svg className="dm-ring" viewBox="0 0 330 210" role="img" aria-label={`${loop.map(id => nameIn(map, id)).join('，推着')}，又推回${nameIn(map, loop[0])}`}>
+  return <svg className="dm-ring" viewBox="0 0 330 210" role="img" aria-label={ringWords(map, loop, '又推回')}>
     <ellipse cx={centre.x} cy={centre.y} rx={rx} ry={ry} fill="none" stroke="var(--dm-loop)" strokeWidth={22} />
     {loop.map((id, i) => { const a = at((i + 0.5) / loop.length), b = at((i + 0.51) / loop.length); return <path key={id} d="M-9 -9L9 0L-9 9Z" fill="var(--dm-ink)" transform={`translate(${a.x} ${a.y}) rotate(${Math.atan2(b.y - a.y, b.x - a.x) * 180 / Math.PI})`} />; })}
     {loop.map((id, i) => { const point = at(i / loop.length), name = nameIn(map, id), w = Math.min(120, Math.max(64, name.length * 15 + 20)); return <g key={id}>

@@ -103,6 +103,12 @@ export function loopsWith(map: DriverMap, edge: Pick<MapEdge, 'from' | 'to' | 'd
 export const loopEdges = (map: DriverMap, index: number): MapEdge[] => map.loops[index].flatMap((id, i, loop) =>
   map.edges.filter(edge => edge.from === id && edge.to === loop[(i + 1) % loop.length] && edge.direction === 'pushes').slice(0, 1));
 
+/** A loop in words, once round. Nothing pushes on from a place: what is pushed there is a part of the topic. */
+export const ringWords = (map: DriverMap, loop: readonly string[], back: string): string => loop.reduce((words, id, i) => {
+  const next = loop[(i + 1) % loop.length], inside = map.nodes.find(node => node.id === id)?.partOf === next;
+  return `${words}，${inside ? '那是' : i === loop.length - 1 ? back : '推着'}${nameIn(map, next)}${inside ? '的一处' : ''}`;
+}, nameIn(map, loop[0]));
+
 /** Days are plain dates; moments may come in any zone and are read in Beijing time, whatever machine shows them. */
 export const inBeijing = (date: string): string => date.includes('T') ? new Date(Date.parse(date) + 8 * 3_600_000).toISOString() : date;
 export const dayOf = (date: string): string => inBeijing(date).slice(0, 10);
