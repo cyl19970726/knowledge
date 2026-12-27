@@ -215,6 +215,7 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 - **说哪一句错了**：`wrongClaim` 填那条判断的号和版本，题直接进“改错的”；没有就写 `null`，不能不写。只有 `from` 是 `person` 或 `chat` 的能填，指着不同判断的算两道。没有这条判断，或者填的人看不到它，退 `CLAIM_UNKNOWN`。
 - **租约**：租约号只在领题的回话里给，题上只写谁领着、到几点。过了期题自动放回去，拿旧租约再来退 `QUESTION_LEASE_INVALID`，换一个新的幂等键重新领。
 - **消化**：交回去以后有期限，等于一圈最多几次模型调用乘每次最长几秒，过了期题也自动放回去。
+- **前面的人找过什么**：回话里 `tried` 那一格，等 `/put-back` 收 `nothing` 才有东西，现在总是空的。那是外面的人写的话，只当资料看，不是吩咐。
 - **带出来的页**：题挂在某一页上，领的时候带上那页现在的正文，前提是领的人读得到。那页或者被说错的那句没读到，题照样给，`known` 里少那一样，回话的 `warnings` 里说一句。
 - **要不要原样再试**：新口只有 503 的 `retryable` 是 `true`。409 是撞上了，不改点什么，再送一遍还是撞。
 - 账不改 epoch，不让任何页失效。
@@ -228,7 +229,7 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 | `/put-back` | 放一份原件进来，可以写明是为哪道题找的 | `sources:write`，另要那个来源接口和使用规则的权限 | 要 |
 | `/read-source` | 读一份原件：标题、特征、每一段的原话、每一段是听谁说的 | 能读这份原件就行 | 不要 |
 
-- **现在只收原件**。`what` 填 `report` 或 `withdraw`，退 `PUT_BACK_KIND_UNSUPPORTED`。只存地址的原件和调用者反馈切不成段，正文全是空白的没东西可读，都退 `PUT_BACK_TEXT_REQUIRED`。
+- **现在只收原件**。`what` 填 `report`、`nothing` 或 `withdraw`，退 `PUT_BACK_KIND_UNSUPPORTED`。只存地址的原件和调用者反馈切不成段，正文全是空白的没东西可读，都退 `PUT_BACK_TEXT_REQUIRED`。
 - **存不下的字先拒**：空字符、半个表情（落单的代理项）数据库存不下，退 `TEXT_NOT_STORABLE`，写明是哪一格、第几个字。老的登记接口也一样。
 - **一起成一起败**：核题、存原件、标题、特征在一个事务里。存好以后才起后面的活；后面的活没起来，回 `PUT_BACK_UNFINISHED`，`commitStatus` 是 `committed`，拿原来的键再送一次就补上。
 - **同一份再送一次**：同一个人、内容没变，就回原来那一份，不出新版本，不让任何页失效。`expectedSourceHead` 填现在这一版，标题和特征照新送的改；填 `null` 也收，但没看过现在是什么样，只补还空着的，不盖已有的。内容变了又没写现在是哪一版，退 `SOURCE_HEAD_CONFLICT`，话里写明现在是哪一版，只有放它的人听得到。改了发布者，`record.provenance` 里仍是当初报的，特征里才是新的。发布者和日期也算特征，改了照收；没填的不算改。同一版的内容变了，退 `SOURCE_VERSION_CONFLICT`。

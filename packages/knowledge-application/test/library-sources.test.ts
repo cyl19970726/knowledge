@@ -84,7 +84,8 @@ test('only a source with its own words, from someone who may write it, reaches t
   const refused=(request:PutBackRequest,value:string,status:number,sender=context())=>assert.rejects(putBack(sender,request,'key'),code(value,status));
   await refused(PutBackRequestSchema.parse({what:'withdraw',sourceRef:ref,reason:'合成的理由'}),'PUT_BACK_KIND_UNSUPPORTED',501);
   await refused(PutBackRequestSchema.parse({what:'report',questionId:null,leaseId:null,report:{kind:'report',title:'合成报告',identity:{key:'synthetic',aliases:[]},now:['s1'],
-    sentences:[{id:'s1',text:'合成的一句。',cites:[{sourceRef:ref,passage:'p1'}],claim:null}],unknowns:[],answer:null}}),'PUT_BACK_KIND_UNSUPPORTED',501);
+    sentences:[{id:'s1',text:'合成的一句。',cites:[{sourceRef:ref,passage:'p1'}],claim:null}],sections:[],unknowns:[],answer:null}}),'PUT_BACK_KIND_UNSUPPORTED',501);
+  await refused(PutBackRequestSchema.parse({what:'nothing',questionId:id(7),leaseId:null,why:'not_found',searched:['合成的词'],note:'合成的说明'}),'PUT_BACK_KIND_UNSUPPORTED',501);
   await refused(handIn(),'CAPABILITY_FORBIDDEN',403,context(agent,{actions:['sources:features']}));
   await refused(handIn(),'CAPABILITY_FORBIDDEN',403,{...context(),scope:{...scope,spaceId:'synthetic-elsewhere'}});
   await refused(handIn(),'SOURCE_RIGHTS_FORBIDDEN',403,context(agent,{adapterIds:[]}));await refused(handIn(),'SOURCE_RIGHTS_FORBIDDEN',403,context(agent,{rightsPolicyIds:[]}));
