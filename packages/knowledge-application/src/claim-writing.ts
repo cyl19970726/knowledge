@@ -242,16 +242,37 @@ function onceMore(old:Claim,supports:readonly Cite[],opposes:readonly Cite[],{de
     // A forecast keeps whoever made it, or its record would name the wrong one.
     proposedBy:old.kind==='forecast'?old.proposedBy:proposedBy};
 }
+type Beside=Pick<ProposedClaim,'kind'|'scope'|'happened'|'due'|'number'|'forecast'>&{drives:{from:string;to:string;direction:string}|null;view:{saidBy:string}|null};
+/** What a claim says beside its sentence, by the names a person reads. An empty cell says nothing. How much an arrow weighs is a guess that comes out differently each time. */
+const cellsOf=({kind,scope,happened,due,drives,number,forecast,view}:Beside):Record<string,string>=>Object.fromEntries(Object.entries({
+  范围:scope,哪天起:happened?.from,到哪天:happened?.to,哪天见分晓:due,
+  ...kind==='drives'?{从谁:drives?.from,到谁:drives?.to,是推是拦:drives?.direction}:{},
+  ...kind==='number'?{单位:number&&bareUnit(number.unit),数的是什么:number?.of,数的哪天起:number?.period?.from,数到哪天:number?.period?.to,怎么数的:number?.howCounted}:{},
+  ...kind==='forecast'?{看什么:forecast?.lookAt,去哪看:forecast?.where,怎样算对:forecast?.countsAsTrue,怎样算错:forecast?.countsAsFalse,谁说的:forecast?.saidBy,说有几成:forecast?.saidOdds?.toString()}:{},
+  ...kind==='view'?{谁说的:view?.saidBy}:{},
+}).flatMap(([name,value])=>{const said=sentenceOf(value??'');return said?[[name,said]]:[];}));
+/** 5 万箱 and 50,000 箱 are one amount: noughts that went into the unit make no other number. */
+const sameAmount=(a:ProposedClaim['number']|undefined,b:ProposedClaim['number']|undefined)=>!a||!b||a.value===b.value||plain(a.unit)!==plain(b.unit)&&Number.isInteger(Number(Math.log10(a.value/b.value).toPrecision(9)));
 /**
- * The claim of the library that says this already, in the same words and on the same passages: a part that is worked through again brings the same
- * sentences back. Another kind says more than the words do, but for a plain fact. One that speaks against a claim is only said already if that one knows.
+ * The claim of the library that says this already: the same words, no passage it does not rest on, and nothing said otherwise beside them, for one sentence can be
+ * true of two places or two years. A part that is worked through again brings the same sentences back. `more` names what this one says beside the words and that one
+ * does not. Another kind says more than the words do, but for a plain fact. Without a passage it is told by what it leans on, so its labels have to be those of the
+ * library where that has them. One that speaks against a claim is only said already if that one knows.
  */
-export function saidAlready({text,kind,supports,drives,view,old}:ProposedClaim,library:readonly Claim[],desk:Pick<Desk,'cite'|'claim'>):Claim|undefined{
-  if(old&&old.how!=='against')return undefined;
-  const on=(cites:readonly Cite[])=>cites.map(cite=>`${refKey(cite.sourceRef)}#${cite.passage}`),same=(one:Set<string>,other:Set<string>)=>one.size===other.size&&[...one].every(item=>other.has(item));
-  const grounds=new Set(on([...supports,...kind==='drives'?drives?.statedIn??[]:[],...kind==='view'&&view?[view.saidIn]:[]].flatMap(at=>desk.cite(at)??[]))),words=sentenceOf(text);
-  const known=new Set(on(old?desk.claim(old.claim)?.opposes??[]:[]));if(old&&![...grounds].every(item=>known.has(item)))return undefined;
-  return library.find(claim=>(claim.kind===kind||kind==='fact')&&sentenceOf(claim.text)===words&&same(new Set(on(groundsOf(claim))),grounds));
+export function saidAlready(proposed:ProposedClaim,library:readonly Claim[],desk:Pick<Desk,'cite'|'claim'>):{claim:Claim;more:string[]}|undefined{
+  const {text,kind,supports,drives,view,old,because,number}=proposed;if(old&&old.how!=='against')return undefined;
+  const on=(cites:readonly Cite[])=>cites.map(cite=>`${refKey(cite.sourceRef)}#${cite.passage}`),within=(few:Iterable<string>,all:Iterable<string>)=>{const held=new Set(all);return [...few].every(item=>held.has(item));};
+  const grounds=on([...supports,...kind==='drives'?drives?.statedIn??[]:[],...kind==='view'&&view?[view.saidIn]:[]].flatMap(at=>desk.cite(at)??[])),words=sentenceOf(text);
+  if(old&&!within(grounds,on(desk.claim(old.claim)?.opposes??[])))return undefined;
+  const bases=because.map(label=>desk.claim(label)?.id??label),here=cellsOf(proposed);
+  const alike=library.flatMap(claim=>{
+    if(claim.kind!==kind&&kind!=='fact'||sentenceOf(claim.text)!==words||!within(grounds,on(groundsOf(claim))))return [];
+    const under=claim.because.map(item=>item.id),there=cellsOf({kind:claim.kind,scope:claim.scope,happened:claim.times.happened,due:claim.times.due,number:claim.number??null,forecast:claim.forecast??null,view:claim.view??null,
+      drives:claim.drives?{from:claim.drives.from.name,to:claim.drives.to.name,direction:claim.drives.direction}:null});
+    if(!grounds.length&&!within(bases,under)||Object.entries(here).some(([name,said])=>there[name]!==undefined&&there[name]!==said)||kind==='number'&&!sameAmount(number,claim.number))return [];
+    return [{claim,more:[...Object.keys(here).filter(name=>there[name]===undefined),...within(bases,under)?[]:['靠哪几条']]}];
+  });
+  return alike.find(item=>!item.more.length)??alike[0];
 }
 /** Turns the labels back and holds the proposal against every rule a program can check. What fails here never costs a review. */
 export function draftClaim(proposed:ProposedClaim,{desk,proposedBy,made}:DraftMaking):Made{
@@ -326,14 +347,16 @@ export const heldAgainst=(checked:CheckedDraft,passages:readonly Cite[]):Checked
 export const notHeldAgainst=(checked:CheckedDraft,passages:readonly Cite[],old:Claim|undefined):CheckedDraft=>moved(checked,draft=>withoutOpposition(draft,passages,old));
 
 type Counted=Pick<WrittenClaim,'number'|'scope'>;
-/** The cells a model named in which two numbers really are not counted alike. An empty cell, one that only says more than the other, and more or fewer noughts to the same unit are no difference. */
 const MONEY='(?:(?:us|hk|nt|[acs])?\\p{Sc}|\\b(?:usd|eur|gbp|cny|rmb|jpy|hkd))',
   SIZE=new RegExp(`[十百千万萬亿億兆吉]|thousands?|[mbt]r?illions?|\\b(?:hundreds?|mn|mln|bn|bln|tn|trn)\\b|(?<=${MONEY}\\s*)[kmbt]n?(?![a-z])|(?<![a-z])[kmbt]n?(?=\\s*${MONEY})|(?<![a-z])[kmgtp]i?(?=(?:wh?|hz|b(?:ps|its?|ytes?)?)(?![a-z]))`,'giu');
+/** What is counted, without how many of them go into one. */
+const bareUnit=(text:string)=>plain(text.normalize('NFKC').trim().replace(SIZE,''));
+/** The cells a model named in which two numbers really are not counted alike. An empty cell, one that only says more than the other, and more or fewer noughts to the same unit are no difference. */
 export function countedApart(a:Counted,b:Counted,{same,differsIn}:Comparison):Comparison['differsIn']{
   if(same!=='no'||!a.number||!b.number)return [];
   const [one,other]=[a.number,b.number],apart=(first:string|null,second:string|null)=>{const [x,y]=[plain(first??''),plain(second??'')];return !x.includes(y)&&!y.includes(x);};
-  const unit=(text:string)=>plain(text.normalize('NFKC').trim().replace(SIZE,'')),day=(end:'from'|'to')=>apart(one.period?.[end]??null,other.period?.[end]??null);
-  const differs={of:()=>apart(one.of,other.of),unit:()=>apart(unit(one.unit),unit(other.unit)),scope:()=>apart(a.scope,b.scope),period:()=>day('from')||day('to'),
+  const day=(end:'from'|'to')=>apart(one.period?.[end]??null,other.period?.[end]??null);
+  const differs={of:()=>apart(one.of,other.of),unit:()=>apart(bareUnit(one.unit),bareUnit(other.unit)),scope:()=>apart(a.scope,b.scope),period:()=>day('from')||day('to'),
     howCounted:()=>apart(one.howCounted,other.howCounted),revised:()=>false};
   return [...new Set(differsIn)].filter(name=>differs[name]());
 }

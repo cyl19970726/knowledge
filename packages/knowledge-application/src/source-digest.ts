@@ -233,7 +233,7 @@ export function createSourceDigest(options:SourceDigestOptions){
       // Claims that are not what was looked at before, or lean on such a one, and the passages over which those that changed had been sent back.
       const ready:Item[]=[],renewed=new Map<string,ReadonlySet<string>>();
       for(const given of inOrder(claims)){
-        const twice=saidAlready(given,library,desk),proposed:ProposedClaim=twice?{...given,old:{claim:desk.know(twice),how:'same'}}:pointed(given);
+        const twice=saidAlready(pointed(given),library,desk),proposed:ProposedClaim=twice?{...given,old:{claim:desk.know(twice.claim),how:'same'}}:pointed(given);
         const said=heard.get(proposed.id),asItWas=said!==undefined&&wholeOf(said.as)===wholeOf(proposed),beneath=leaningOn({old:proposed.old,because:given.because}).flatMap(base=>renewed.get(base)??[]);
         if(!asItWas||beneath.length)renewed.set(proposed.id,new Set([...asItWas?[]:said?.problems.flatMap(({at})=>at??[])??[],...beneath.flatMap(passages=>[...passages])]));
         // Told what is wrong with it, the writer sent it back as it was: neither of the two gets the last word. Only where a claim beneath it was sent back over
@@ -244,10 +244,12 @@ export function createSourceDigest(options:SourceDigestOptions){
         const made=new Map([...drafts].map(([id,item])=>[id,{ref:refs.get(id)!,claim:item.draft}] as const));
         const {draft,problems}=draftClaim(proposed,{desk,proposedBy:proposedBy(proposed.id),made});
         if(!draft){sendBack(proposed,problems);continue;}
+        const known=twice&&{claim:given,there:{id:twice.claim.id,version:twice.claim.version}};
+        if(twice?.more.length)notes.push({kind:'said_already',text:'库里已经有这一句，这回多填了几格，那几格没有收，记在这里',detail:{...known,more:twice.more}});
         // Nothing the library does not have. Whatever leans on it leans on that one.
         if(draft.replaces?.why==='more_support'&&draft.supports.length===desk.claim(proposed.old!.claim)!.supports.length){
           there.set(proposed.id,proposed.old!.claim);
-          if(twice)notes.push({kind:'said_already',text:'库里已经有这一句，话一样，靠的段也一样，没有再收',detail:{claim:given,there:{id:twice.id,version:twice.version}}});
+          if(twice&&!twice.more.length)notes.push({kind:'said_already',text:'库里已经有这一句，话、出处和各格都对得上，没有再收',detail:known});
           continue;}
         const knot=tangled(proposed,[...drafts.values()].map(item=>item.proposed)).join('、');
         if(knot){sendBack(proposed,[{what:`排不出先后：这几条里，有的还靠着 ${knot}，有的要把 ${knot} 换掉`,changeTo:'because 只留一边',at:null,quote:null}]);continue;}

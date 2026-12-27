@@ -18,6 +18,8 @@ const ENGLISH:Readonly<Record<string,number>>={two:2,three:3,four:4,five:5,six:6
   eighteen:18,nineteen:19,twenty:20,thirty:30,forty:40,fifty:50,sixty:60,seventy:70,eighty:80,ninety:90,dozen:12};
 /** What is counted. A single Chinese numeral says a number only before one of these: 四处 and 三思 are words. */
 const COUNTED='[个個家条條份年月日天周週号號点點秒倍座栋棟台臺辆輛艘次位名人元块塊吨噸斤米里度瓦兆吉平立层層间間期届屆代项項笔筆件单單股票张張页頁种種类類级級小公千美欧歐英港韩韓季折岁歲所只隻头頭段批套组組箱]';
+/** Of a range the first number is counted as the last one is: 三至五年. */
+const UP_TO=`(?:到|至|[-–—~～])\\s*(?:\\d+|[〇零一二两兩三四五六七八九十百千万萬亿億]+)\\s*`;
 const NOT_COUNTED=/^(?:十分(?!之)|万一|千万(?!\s*[个個元吨噸人美瓦箱])|三三两两|七七八八)/u;
 const MONEY='(?:[$€£¥₩]|\\b(?:usd|eur|gbp|cny|rmb|jpy|hkd)\\s?)',DECIMAL='(?<![\\d.])(\\d+(?:\\.\\d+)?)';
 /** 千瓦 and 兆瓦 are units of their own, as kW and MW are. */
@@ -69,14 +71,14 @@ const WAYS:readonly [way:RegExp,read:(match:RegExpMatchArray)=>[value:number|nul
     [/\d+(?:\.\d+)?/gu,match=>[Number(match[0])]],
     // 三点五亿, then every other numeral that counts something. A lone 一 is mostly no number, and is left to whoever reads.
     [new RegExp(`${start}(${RUN})点([〇零一二三四五六七八九]+)((?:(?!${MEGA})[万萬亿億兆])*)(?!\\s*[钟鐘分])`,'gu'),match=>{const whole=chineseNumber(match[1]!),bare=whole===null?NaN:Number(`${whole}.${digits(match[2]!)}`);return [bare*sizeOf(match[3]!),bare];}],
-    [new RegExp(`${start}(?!一(?![${NUMERAL}]))(?:(?!${KILO}|${MEGA})[${NUMERAL}](?=\\s*${COUNTED})(?![${NUMERAL}])|(?=[${NUMERAL}]{2})${RUN})`,'gu'),match=>[NOT_COUNTED.test(match.input!.slice(match.index))?null:chineseNumber(new RegExp(`^${RUN}`,'u').exec(match[0])?.[0]??'')]],
+    [new RegExp(`${start}(?!一(?![${NUMERAL}]))(?:(?!${KILO}|${MEGA})[${NUMERAL}](?=\\s*(?:${UP_TO})?${COUNTED})(?![${NUMERAL}])|(?=[${NUMERAL}]{2})${RUN})`,'gu'),match=>[NOT_COUNTED.test(match.input!.slice(match.index))?null:chineseNumber(new RegExp(`^${RUN}`,'u').exec(match[0])?.[0]??'')]],
     [new RegExp(`\\b(${names})(?:-(${ones}|one))?(?:\\s+(hundred|thousand|million|billion|trillion))?\\b`,'giu'),match=>{const [one,size]=[match[2]?.toLowerCase(),match[3]?.toLowerCase()];
       return [(ENGLISH[match[1]!.toLowerCase()]!+(one?one==='one'?1:ENGLISH[one]!:0))*(size?size==='hundred'?100:WORDS[size]!:1)];}],
   ];
 })();
 const LENGTHS=['hour','year','day','week','month','quarter'] as const;
 const LENGTH=/^[\s-]*[个個]?(?:多|半|工作|交易|自然)?\s*(?:(小时|小時|钟头|(?:hour|hr)s?\b)|(周?年|(?:year|yr)s?\b)|(天|日(?![元圆円本])|days?\b)|(周|週|星期|礼拜|weeks?\b)|(月|months?\b)|(季|quarters?\b))/iu;
-const THING=new RegExp(`^\\s*(?:${KILO}|${MEGA})?${COUNTED}`,'u'),NAME=/^\s*[号號期届屆代]/u,NAMED=new RegExp(`(?:第\\s*|(?<=[a-z])(?<!${MONEY}))$`,'iu');
+const THING=new RegExp(`^\\s*(?:${KILO}|${MEGA})?${COUNTED}`,'u'),RANGE=new RegExp(`^\\s*${UP_TO}${COUNTED}`,'u'),NAME=/^\s*[号號期届屆代]/u,NAMED=new RegExp(`(?:第\\s*|(?<=[a-z])(?<!${MONEY}))$`,'iu');
 /** What a number counts, by what stands around it, and the words that say so. */
 function countedBy(before:string,after:string):[Quantity['of'],string]{
   const length=LENGTH.exec(after),[thing='']=THING.exec(after)??[];
@@ -96,8 +98,8 @@ function scan(plain:string,{free,take}=pages(plain.length)):{numbers:Quantity[];
     const at=match.index,end=at+match[0].length;if(!free(at,end))continue;
     const [value,bare=value]=read(match);if(value===null||bare===null||!Number.isFinite(value))continue;
     // One sign alone, 两, would be no number to whoever is asked for it.
-    const [of,by]=part?[null,'']:countedBy(plain.slice(Math.max(0,at-8),at),plain.slice(end,end+16)),lone=!part&&/^\D$/u.test(match[0]);
-    take(at,end);found.push({said:`${match[0]}${lone||of!==null&&of!=='thing'&&of!=='name'?by:''}`.trim(),value:near(value),bare:near(bare),of,at});}
+    const [of,by]=part?[null,'']:countedBy(plain.slice(Math.max(0,at-8),at),plain.slice(end,end+16)),lone=!part&&/^\D$/u.test(match[0]),range=lone&&!by?RANGE.exec(plain.slice(end,end+16))?.[0]??'':'';
+    take(at,end);found.push({said:`${match[0]}${range||(lone||of!==null&&of!=='thing'&&of!=='name'?by:'')}`.trim(),value:near(value),bare:near(bare),of,at});}
   return {numbers:found.sort((a,b)=>a.at-b.at).map(({at:_at,...number})=>number),rough};
 }
 /** Everything a text says in numbers, in the order it stands there, those of its days as well. */
@@ -214,20 +216,29 @@ const squeeze=(text:string)=>legible(text).replace(/\s+/gu,'');
 /** Three days ago, another two years, last Wednesday: what day that is has to be worked out, and the number in it is not the day. */
 const LEADS_THERE=(()=>{
   const numeral=`(?:(?<!\\d)\\d{1,3}|[${NUMERAL}半几]+)`,length=`${numeral}\\s*(?:天|周|个?星期|个?礼拜|个月|年|个?季度|小时)`,english=`(?:\\d{1,3}|an?|${Object.keys(ENGLISH).join('|')})(?:\\s+more)?\\s+(?:hour|day|week|month|quarter|year)s?`;
-  return new RegExp(`${length}(?:之|以)?[前后內内]|(?:再|还|還|要|等|过|過|未来|今后)\\s*${length}|[昨今明前后]天|[上下本这]个?(?:周|月|季度|星期|礼拜)|\\b${english}\\s+(?:ago|later|earlier|after|before|from now)\\b|\\b(?:in|within|for|another|next|take|takes|wait)\\s+${english}\\b|\\b(?:yesterday|today|tomorrow)\\b|\\b(?:last|next|this)\\s+(?:week|month|quarter|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\\b`,'iu');
+  return new RegExp(`${length}(?:之|以)?[前后內内]|(?<!之|以)[前头頭]\\s*${length}|(?:再|还|還|要|等|过|過|未来|今后)\\s*${length}|[昨今明前后]天|[上下本这]个?(?:周|月|季度|星期|礼拜)|\\b${english}\\s+(?:ago|later|earlier|after|before|from now)\\b|\\b(?:in|within|for|another|next|take|takes|wait)\\s+${english}\\b|\\b(?:yesterday|today|tomorrow)\\b|\\b(?:last|next|this)\\s+(?:week|month|quarter|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\\b`,'iu');
 })();
 const ABOUT_WHEN=/[初底末旬中]|\b(?:end|early|late|mid|beginning)\b/iu;
+const digitsOf=(value:number)=>value.toExponential().split('e')[0]!.replace(/\D/gu,'').length;
+const isLength=(of:Quantity['of'])=>(LENGTHS as readonly unknown[]).includes(of);
+/** Whether a number that is not the same can still be it, told more exactly or in another measure: 49,870 for 5 万, 24 个月 for 两年, 0.1 GW for 100 MW, 20% more for 1.2 倍, 33% for 三分之一. A number told more exactly than there is not. */
+function canBe(asked:Quantity,there:Quantity,quote:readonly Quantity[]):boolean{
+  const {value,said}=asked,plain=value===asked.bare&&there.value===there.bare;
+  return near(Number(there.value.toPrecision(digitsOf(value))))===value||plain&&[1e3,1e6].some(size=>near(value*size)===there.value||near(there.value*size)===value)
+    ||there.value<there.bare&&([1+there.value,1-there.value].some(rest=>near(rest)===value)||/分之|[a-z]/iu.test(said)&&near(Number(value.toPrecision(digitsOf(there.value))))===there.value)||isLength(asked.of)&&isLength(there.of)&&!quote.some(({of})=>of===asked.of);
+}
 /**
- * Whether these words from a passage can be what says it. A quote in which a program reads other numbers and not this one says something else. One in which it
- * reads none, 翻了一番 or 上周三, only a reader can judge, and one has.
+ * Whether these words from a passage can be what says it. A quote in which a program reads other numbers and none that can be this one says something else. One
+ * in which it reads none, 翻了一番 or 上周三, only a reader can judge, and one has.
  */
 export function maySay(said:string,{text:quote,publishedAt}:Ground):boolean{
   const [as,words]=[squeeze(said),squeeze(quote)],numeral=`[\\d.${NUMERAL}]`;
   if(!/^[a-z-]*$/iu.test(as)&&new RegExp(`(?<!${numeral})${as.replace(/[^\p{L}\p{N}]/gu,sign=>`\\u{${sign.codePointAt(0)!.toString(16)}}`)}(?!${numeral})`,'u').test(words))return true;
   const asked=readText(said),values=numbersIn(quote),[day]=asked.days,amounts=[...asked.numbers,...asked.days.flatMap(({count})=>count===null?[]:[{value:count,bare:count}])];
   if(amounts.some(({value,bare})=>values.some(item=>item.value===value||item.value===item.bare&&item.bare===bare)))return true;
-  // Of what no program reads, no program can say that the quote speaks of another number.
-  if(!day)return !values.length||!amounts.length;
+  const told=readText(quote).numbers;if(asked.numbers.some(number=>told.some(there=>canBe(number,there,told))))return true;
+  // Of what no program reads, no program can say that the quote speaks of another number. A year is no other number: 三家 may be three names after it.
+  if(!day)return !told.length||!amounts.length;
   if(LEADS_THERE.test(quote))return true;
   const {days}=readText(quote,publishedAt,false);
   return days.length?days.some(item=>UNITS.every(cell=>day[cell]===null||item[cell]===null||day[cell]===item[cell])&&(item.elsewhere||item[day.unit]!==null||ABOUT_WHEN.test(quote))):!values.length;

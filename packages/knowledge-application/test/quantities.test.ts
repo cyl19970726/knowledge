@@ -83,8 +83,14 @@ test('of a cell the number counts with the size in its unit, and a claim to lean
   const base=claim('扩建要等',{amounts:['80万箱'],spans:[{from:'2026-04-01',to:'2026-06-30'},{from:'2026-03-05',to:null}],due:'2028-05-02'});
   assert.deepEqual(notFound({...base,words:'扩建要等，二季度 80 万箱'},[{text:inOneText(base),publishedAt:null}]),[]);assert.deepEqual(missing(claim('4 月 1 日起扩建要等三年'),inOneText(base)),['三年','4 月 1 日'],'a quarter names none of its days');
 });
+test('of a range both numbers count, though only the last one stands before what is counted',()=>{
+  for(const [text,...said] of [['要三至五年','三至五年','五年'],['两到三家','两到三家','三家'],['三—五 台','三—五 台','五 台'],['三至 10 年','三至 10 年','10 年'],['3 至五年','3','五年'],['三到处','三到处']] as const)assert.deepEqual(missing(text,'别的'),text==='三到处'?[]:said,text);
+  assert.deepEqual([missing('要 3—5 年','三至五年'),missing('要三至五年','3—5 年'),missing('要三至五年','四到五年'),missing('要三至五年','三到四年')],[[],[],['三至五年'],['五年']]);
+});
 test('a quote with other numbers in it says something else, and one with none is for the reader to judge',()=>{
-  for(const [said,quote,may] of [['两年','要等 2 年才到货',true],['两年','要等三年才到货',false],['两年','要等很久',true],['5 万','少了 5 箱',true],['5 万','少了 5 亿箱',false],['5 万','少了 50,000 箱',true],['50%','少了一半',true],['50%','从 40 到 20',false],['200','用的是 H200',true],['200','用的是 1200 台',false],['5','15 台',false],['5','5.5 台',false],
+  for(const [said,quote,may] of [['两年','要等 2 年才到货',true],['两年','要等三年才到货',false],['两年','要等很久',true],['两年','2024 年签的，等了 24 个月',true],['24 个月','两年',true],['48 小时','两天',true],['两年','等了三年，每 6 个月查一次',false],['两年','等了三个月',true],['近 5 万','49,870 箱',true],['5 万','56,000 箱',false],['5 万','52,000 箱',true],['47','停了五天',false],['两年','来了五台',false],['12%','12.3%',true],['12%','12.7%',false],['12.3%','12%',false],
+    ['100','0.1 GW',true],['0.1','100 MW',true],['100','1 GW',false],['5','5 千箱',false],['1.2','多了 20%',true],['0.8','少了 20%',true],['1.3','多了 20%',false],['三分之一','33%',true],['one-third','33%',true],['三分之一','30%',true],['三分之一','40%',false],['三家','2024 年甲、乙、丙签了',true],['三家','2024 年四家签了',false],
+    ['2026 年第一季度','前三个月',true],['3','三至五年',true],['5 万','少了 5 箱',true],['5 万','少了 5 亿箱',false],['5 万','少了 50,000 箱',true],['50%','少了一半',true],['50%','从 40 到 20',false],['200','用的是 H200',true],['200','用的是 1200 台',false],['5','15 台',false],['5','5.5 台',false],
     ['五台','五十台',false],['30','30 多家，5 条线',true],['十几家','12 家',true],['年底','12 月完工',true],['一半','50%',true],['三思','三思而行，等了 5 天',true],['two','the network lost 5',false],['two','2 plants',true],
     ['2026-05-02','上周三停的',true],['2026-05-02','三天前停的 5 台',true],['2028-05-02','再等两年',true],['2028-05-02','will take two years',true],['2026-05-02','停了两天',false],['2026-05-02','停了',true],['2026-05-02','5 月 2 日停的',true],['2026-05-02','5 月 3 日停的',false],['2026-05-02','5 月停的',false],['2026-05-02','5 月初停的',true],['2026-05-02','4 月底停的',false],
     ['2026 年','去年停的',false],['2025 年','去年停的',true],['2026 年第二季度','二季度停的',true],['2026 年第二季度','2025 年二季度停的',false],['2026 年第二季度','三季度停的',false],['5 日','停了 5 天',true]] as const)
