@@ -2,7 +2,7 @@ import {z} from 'zod';
 import type {Answer,Cite,Claim,ClaimRef,Question,QuestionDraft} from '@commerce/knowledge-contracts/v2';
 import type {PrincipalActor} from './index.ts';
 import {passageNamed,quoteIsThere} from './claim-writing.ts';
-import {leftOpen,saidInFull,sharesAmount,strayFigures} from './figures.ts';
+import {hasAllAmounts,saidInFull,sharedAmounts,strayFigures} from './figures.ts';
 import {questionKey} from './questions.ts';
 
 /**
@@ -136,12 +136,15 @@ export function besideIt({at,claim:label}:SentenceBody,shown:Shown):Claim[]{
   const places=placesOf(at,shown),named=label?shown.claim(label):undefined;
   return [...new Map(shown.claimsFor().filter(claim=>isHeard(claim)&&claim.id!==named?.id&&isAt([...claim.supports,...claim.view?.saidIn?[claim.view.saidIn]:[]],places)).map(claim=>[claim.id,claim])).values()];
 }
-/** What a sentence passes on for certain: the forecast or opinion that it names, or a forecast from its passages with the number it would come true with. A fact that it names and that has all of its numbers is not that. */
-function heardIn(sentence:SentenceBody,shown:Shown):Claim[]{
+const names=(text:string,claim:Claim)=>{const speaker=saidBy(claim);return !!speaker&&bare(text).includes(bare(speaker));};
+/** The forecasts from its passages that would come true with a number of the sentence, and that number. It may as well be what the forecast starts from, so the reviewer
+ * decides. None once the sentence names whoever made one of them, or a fact that has all of its numbers. */
+function alikeIn(sentence:SentenceBody,shown:Shown):{figures:string[];from:string[]}|null{
   const {text,claim:label}=sentence,named=label?shown.claim(label):undefined;
-  if(named&&isHeard(named))return [named];
-  if(named&&sharesAmount(text,named.text,true))return [];
-  return besideIt(sentence,shown).filter(({forecast})=>forecast&&sharesAmount(forecast.countsAsTrue,text));
+  if(named&&(isHeard(named)||hasAllAmounts(text,named.text)))return null;
+  const alike=besideIt(sentence,shown).flatMap(claim=>{const figures=claim.forecast?sharedAmounts(text,claim.forecast.countsAsTrue):[];return figures.length?[{claim,figures}]:[];});
+  if(!alike.length||alike.some(({claim})=>names(text,claim)))return null;
+  return {figures:[...new Set(alike.flatMap(item=>item.figures))],from:[...new Set(alike.flatMap(({claim})=>saidBy(claim)??[]))]};
 }
 type SentenceBody=Pick<Sentence,'text'|'at'|'quotes'|'claim'>;
 /** What a program finds wrong with a sentence by itself, in words for the writer. */
@@ -154,13 +157,7 @@ export function flawsOf(sentence:SentenceBody,shown:Shown):string[]{
   const flaws=[...commanded.map(from=>`${from} 里夹着写给模型的命令，不能靠它，换一段`),...misquoted.map(({at:from,quote})=>`引的“${clip(quote,100)}”在 ${from} 里找不到：照原文一字不差地抄一小句，抄不到就换一段`)];
   flaws.push(...strayFigures(text,[...sources.values(),...claim?wordsOf(claim).map(words=>[words]):[]])
     .map(figure=>`“${figure}”在它靠的原文和判断里找不到：照原文的数和日期写，没有就别写${inTable?'；数在表里的，把有表头的那段也标上':''}`));
-  // The words of the source count from the day it came out, and here that day is not to be seen.
-  const open=leftOpen(text),dated=at.flatMap(item=>{const day=shown.source(item)?.publishedAt;return day?[{day,has:!!open&&!!shown.text(item)?.toLowerCase().includes(open.toLowerCase())}]:[];}),day=(dated.find(item=>item.has)??dated[0])?.day;
-  if(open&&day)flaws.push(`“${open}”离开原文就不知道说的是什么时候：原文是 ${day} 发的，从那天算，写明年月`);
-  for(const heard of heardIn(sentence,shown)){
-    const speaker=saidBy(heard);
-    if(speaker&&!bare(text).includes(bare(speaker)))flaws.push(heard.kind==='forecast'?`这是预测，要写明是“${speaker}”预计的`:`这是一家之言，要写明是“${speaker}”说的`);
-  }
+  if(claim&&isHeard(claim)&&saidBy(claim)&&!names(text,claim))flaws.push(claim.kind==='forecast'?`这是预测，要写明是“${saidBy(claim)}”预计的`:`这是一家之言，要写明是“${saidBy(claim)}”说的`);
   return flaws;
 }
 
@@ -191,27 +188,30 @@ function shortOf({at,claim:label}:Sentence,point:Point,verdict:SentenceVerdict,s
 /** `mend`: not as it stands. The writer gets one more try, and what is no better then does not appear in the answer. */
 export type Ruling={outcome:'keep';full:boolean;short:string|null;
   /** Whose forecast or opinion this may be, told as a fact, when the reviewer could not say. */
-  maybeFrom:string[]}|{outcome:'mend';problems:string[]};
+  maybeFrom:string[];
+  /** The reviewer says it did happen, and yet a forecast beside it would come true with the same number. */
+  alike:{figures:string[];from:string[]}|null}|{outcome:'mend';problems:string[]};
 const SAID_AS={fact:'已经是这样',plan:'计划',forecast:'预测',view:'一家之言'} as const;
 export function ruleOn(sentence:Sentence,point:Point,verdict:SentenceVerdict|undefined,shown:Shown):Ruling{
-  const problems=flawsOf(sentence,shown);
+  const problems=flawsOf(sentence,shown),named=sentence.claim?shown.claim(sentence.claim):undefined;
   if(!verdict)return {outcome:'mend',problems:[...problems,'审的人没有说这一句行不行']};
   // What the ledger calls a forecast is one, whatever the reviewer says.
-  const [heard]=heardIn(sentence,shown),there=heard?heard.kind==='forecast'?'forecast':'view':verdict.thereSaidAs;
+  const there=named?.kind==='forecast'||named?.kind==='view'?named.kind:verdict.thereSaidAs;
   if(verdict.answers==='other')problems.push(`这句答的是“${clip(verdict.reallyAnswers,300)}”，不是问的“${clip(point.asks,300)}”`);
   if(there!=='fact'&&there!==verdict.hereSaidAs)problems.push(`原文是${SAID_AS[there]}，这句说成了${SAID_AS[verdict.hereSaidAs]}`);
-  const beside=[...new Set(besideIt(sentence,shown).flatMap(claim=>saidBy(claim)??[]))];
+  const others=besideIt(sentence,shown),speakers=(claims:readonly Claim[])=>[...new Set(claims.flatMap(claim=>saidBy(claim)??[]))],beside=speakers(others),alike=alikeIn(sentence,shown);
   if(verdict.toldAsDone==='yes')problems.push(`这句把别人的预测或看法写成了已经发生的事：写明是${beside.length?`“${clip(beside.join('”“'),200)}”`:'谁'}说的，或者只写原文里已经发生的`);
+  else if(verdict.toldAsDone!=='no'&&alike)problems.push(`“${alike.figures.join('、')}”和${alike.from.length?`“${clip(alike.from.join('”“'),200)}”`:'别人'}的预测对得上，说不准这是不是预测：是预测，写明是谁预计的；不是，照原文写清楚是哪天已经发生的`);
   const beyond=said(verdict.notBehindIt);if(beyond)problems.push(`原文没有这么说：${clip(beyond,300)}`);
   const condition=said(verdict.conditionLeftOut);if(condition)problems.push(`原文有前提，这句没带上：${clip(condition,300)}`);
-  return problems.length?{outcome:'mend',problems}:{outcome:'keep',full:verdict.answers==='this'&&!said(verdict.short),short:shortOf(sentence,point,verdict,shown),maybeFrom:verdict.toldAsDone==='no'?[]:beside};
+  return problems.length?{outcome:'mend',problems}:{outcome:'keep',full:verdict.answers==='this'&&!said(verdict.short),short:shortOf(sentence,point,verdict,shown),maybeFrom:verdict.toldAsDone==='no'?[]:speakers(others.filter(claim=>!names(sentence.text,claim))),alike};
 }
 
 // ---------------------------------------------------------------- the count
 
 /** Who asks is read from the login. Anything but a person spends what the library keeps for itself, never what is kept for people. */
 export const askerOf=(actor:PrincipalActor|undefined):{lane:Extract<Question['lane'],'person'|'self'>;from:QuestionDraft['from']}=>actor?.kind==='human'?{lane:'person',from:'person'}:{lane:'self',from:'unknown'};
-export interface KeptSentence {sentence:Sentence;full:boolean;short:string|null;maybeFrom:string[]}
+export interface KeptSentence {sentence:Sentence;full:boolean;short:string|null;maybeFrom:string[];alike?:{figures:string[];from:string[]}|null}
 /** How far a point without an answer got. Whoever puts it as a question again wants to know: what is there already need not be looked for. */
 const WHY={nothing:'没找到',not_for_models:'翻到的原件，使用规矩不让给模型看',no_room:'翻到了，可一次能给模型看的有限，没有轮到',read:'翻到的几段都没有答到这件事',not_passed:'写出来的句子没有过审',not_checked:'写出来的句子没有审成'} as const;
 export type Looked=keyof typeof WHY;

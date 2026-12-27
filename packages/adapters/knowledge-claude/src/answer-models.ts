@@ -19,7 +19,13 @@ const pointOf=(desk:Desk)=>({point,passages,claims}:PointMaterial)=>[`<点 id="$
 const laidOut=(desk:Desk)=>`## 翻到的原文\n${lay(desk,()=>true)}\n\n## 库里已有的判断\n${desk.claims().map(({label,claim})=>[`${label}${claim.state==='contested'?'（还争着）':''} ${escape(claim.text)}`,...cells(claim),
   `撑它的：${LIST(groundsOf(claim).flatMap(cite=>desk.at(cite)??[]))}`,`说反话的：${LIST(claim.opposes.flatMap(cite=>desk.at(cite)??[]))}`].join('｜')).join('\n')||'（没有）'}`;
 const sentenceOf=({id,point,text,quotes,claim}:Sentence,beside:readonly string[]=[])=>[`<句子 id="${id}">`,escape(text),`答的是：${point}`,`靠着的段：${quotes.map(({at,quote})=>`${at}“${escape(quote)}”`).join('、')||'没有'}`,`靠着的判断：${claim??'没有'}`,...beside.length?['同一段里别人的预测或看法：',...beside]:[],'</句子>'].join('\n');
-const others=({beside}:SentenceToReview)=>beside.map(({text,kind,view,forecast})=>`- “${escape(text)}”，${escape(view?.saidBy??forecast?.saidBy??'不知道谁')}${kind==='forecast'?'预计的':'说的'}`);
+/** With the passage they share once more, so that all of it is read together. */
+function others({beside,at}:SentenceToReview,desk:Desk):string[]{
+  if(!beside.length)return [];
+  const stands=new Set(beside.flatMap(({supports,view})=>[...supports,...view?.saidIn?[view.saidIn]:[]].flatMap(cite=>desk.at(cite)??[])));
+  return [...beside.map(({text,kind,view,forecast})=>`- “${escape(text)}”，${escape(view?.saidBy??forecast?.saidBy??'不知道谁')}${kind==='forecast'?'预计的':'说的'}${forecast?`；算对：“${escape(forecast.countsAsTrue)}”`:''}`),
+    '那一段的原文：',...at.filter(label=>stands.has(label)).map(label=>`[${label}] ${escape(desk.text(label)??'')}`)];
+}
 const asked=(question:string,today:string)=>`今天是 ${today}。\n<问题>\n${escape(question)}\n</问题>`;
 
 /** `portFor` gives each job its model. Every call goes out under the lane of whoever asks. */
@@ -35,6 +41,6 @@ export function createClaudeAnswerModels(portFor:(role:AnswerRole)=>ClaudeModelP
     split:({question,today},call)=>ask('split',SPLIT_PROMPT,SplitSchema,undefined,asked(question,today),call),
     write:({question,today,desk,points,returned},call)=>ask('write',returned.length?ANSWER_MEND_PROMPT:ANSWER_PROMPT,WrittenSchema,laidOut(desk),
       `${task(question,today,desk,points)}${returned.length?`\n\n退回来的：\n${returned.map(({sentence,problems})=>`${sentenceOf(sentence)}\n${problems.map(problem=>`- ${escape(problem)}`).join('\n')}`).join('\n\n')}`:''}`,call),
-    review:({question,today,desk,points,sentences,left},call)=>ask('review',ANSWER_REVIEW_PROMPT,AnswerReviewSchema,laidOut(desk),`${task(question,today,desk,points)}${left.length?`\n\n已经记下、这次不答的几点：\n${left.map(asks=>`- ${escape(asks)}`).join('\n')}`:''}\n\n要审的句子：\n${sentences.map(item=>sentenceOf(item,others(item))).join('\n\n')}`,call),
+    review:({question,today,desk,points,sentences,left},call)=>ask('review',ANSWER_REVIEW_PROMPT,AnswerReviewSchema,laidOut(desk),`${task(question,today,desk,points)}${left.length?`\n\n已经记下、这次不答的几点：\n${left.map(asks=>`- ${escape(asks)}`).join('\n')}`:''}\n\n要审的句子：\n${sentences.map(item=>sentenceOf(item,others(item,desk))).join('\n\n')}`,call),
   };
 }

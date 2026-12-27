@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {figuresIn,leftOpen,saidInFull,sharesAmount,strayFigures} from '../src/figures.ts';
+import {figuresIn,hasAllAmounts,saidInFull,sharedAmounts,strayFigures} from '../src/figures.ts';
 
 /** Every number and every sentence here is made up. */
 const read=(text:string)=>figuresIn(text).filter(figure=>!figure.soft).map(({values,unit})=>`${values.join('/')}${unit??''}`).join(' ');
@@ -27,7 +27,7 @@ const HARBOUR='2026 年 5 月，东港的渡轮停了 12 天，票价涨了 3.5%
 test('a number has to be there with what it counts',()=>{
   const cases:[string,string,string[]][]=[
     ['东港停了 5 天',HARBOUR,['5']],['东港停了 2026 天',HARBOUR,['2026']],['票价涨了 12%',HARBOUR,['12%']],['停了 12 亿天',HARBOUR,['12 亿']],['停了十三天',HARBOUR,['十三']],['票价涨了五成',HARBOUR,['五成']],['停了十二天',HARBOUR,[]],['3月停了 12 天',HARBOUR,['3月']],
-    ['2026 的 5 月停了 12 天',HARBOUR,[]],['计划花 40 亿元','计划增加到 40 艘。',['40 亿']],['2026年有 12 艘','In 2026 the harbour had 12 boats.',[]],['12 日停航','停了 12 天。',['12 日']],['用了 40 年','有 40 艘。',['40 年']],
+    ['2026 的 5 月停了 12 天',HARBOUR,[]],['计划花 40 亿元','计划增加到 40 艘。',['40 亿']],['一季度出货 2050 万台','Q1 2050 万台，Q2 2080 万台',[]],['三季度营收 2000 万元','3季度 2000 万元',[]],['一季度卖了 2030 艘','Q1 2030艘',[]],['一季度收入 20.5 亿元','Q1 2050 million',[]],['2026 年一季度成本涨了','Q1 2026 成本涨了',[]],['2026年有 12 艘','In 2026 the harbour had 12 boats.',[]],['12 日停航','停了 12 天。',['12 日']],['用了 40 年','有 40 艘。',['40 年']],
     ['收入 5 亿美元','Revenue was $500M.',[]],['收入 500 亿美元','Revenue was $500M.',['500 亿']],['收入 12 亿美元','It made $1.2B.',[]],['有 70 亿个参数','A 7B model.',[]],
     ['收入 12.5 亿元，增长 8.1%',TABLE,[]],['收入 12.5 万元',TABLE,['12.5 万']],['2025 年 9.9 亿元',TABLE,[]],['12.5 月',TABLE,['12.5 月']],['8.1%','| 码头 | 艘 |\n| 东港 | 8.1 |',['8.1%']],
     ['收入 440.62 亿美元','($ in millions)\n| Total | 44,062 |',[]],['收入 44,062 亿美元','($ in millions)\n| Total | 44,062 |',['44,062 亿']],['收入 4.4 亿元','单位：百万元\n东港 440 西港 12',[]],['收入 440 亿元','| 东港 | 440 |',['440 亿']],
@@ -55,12 +55,11 @@ test('words that say when come out as the day, month or year they mean',()=>{
   const on='2026-01-31';
   for(const [text,full] of [['去年',['2025年']],['上年同期',['2025年']],['a year ago',['2025年']],['前年',['2024年']],['明年',['2027年']],['来年',['2027年']],['后年',['2028年']],['next year',['2027年']],['上个月',['2025年12月']],['last month',['2025年12月']],['下月',['2026年2月']],
     ['上季度',['2025年4季度']],['本季度',['2026年1季度']],['下个季度',['2026年2季度']],['昨天',['2026年1月30日']],['前天',['2026年1月29日']],['明日',['2026年2月1日']],['后天',['2026年2月2日']],['Yesterday',['2026年1月30日']],['去年年底',['12月','2025年']],['年初',['1月']],['by the end of the year',['12月']]] as const)assert.deepEqual(saidInFull(text,on),full,text);
-  for(const text of ['以上年份','三年以上年限','过去年均','目前年产','此前年份','说明年份','以后年度','说明天气','以前日期','目前天气','今后天气','先天后天','以上月份','以下月份','基本季节','未来年景','yesteryear'])assert.deepEqual([saidInFull(text,on),leftOpen(text)],[[],null],text);
-  assert.deepEqual(saidInFull('去年',null),[]);assert.deepEqual(saidInFull('去年底',null),['12月']);assert.deepEqual([leftOpen('今年涨了'),leftOpen('2026 年涨了')],['今年',null]);
+  for(const text of ['以上年份','三年以上年限','过去年均','目前年产','此前年份','说明年份','以后年度','说明天气','以前日期','目前天气','今后天气','先天后天','以上月份','以下月份','基本季节','未来年景','yesteryear'])assert.deepEqual(saidInFull(text,on),[],text);
+  assert.deepEqual(saidInFull('去年',null),[]);assert.deepEqual(saidInFull('去年底',null),['12月']);
 });
 
 test('two texts share an amount, and never by a day or a year alone',()=>{
-  assert.equal(sharesAmount('40 艘以上','到了 40 艘'),true);assert.equal(sharesAmount('增长 12%','涨了百分之十二'),true);assert.equal(sharesAmount('12%','停了 12 天'),false);
-  assert.equal(sharesAmount('30 艘，40 艘','40 艘'),true);assert.equal(sharesAmount('30 艘，40 艘','40 艘',true),false);assert.equal(sharesAmount('40 艘','30 艘，40 艘',true),true);assert.equal(sharesAmount('没有数','40 艘',true),null);
-  assert.equal(sharesAmount('2026 年 12 月 31 日以前，两个港口','2026 年 12 月 31 日'),null,'nothing to go by');assert.equal(sharesAmount('40 艘','2026 年 40 日'),false);assert.equal(sharesAmount('截至 2026，40 艘','写于 2026'),false);
+  for(const [text,other,shared,all] of [['到了 40 艘','40 艘以上',['40'],true],['涨了百分之十二','增长 12%',['十二'],true],['停了 12 天','12%',[],false],['30 艘，40 艘','40 艘',['40'],false],['40 艘','30 艘，40 艘',['40'],true],['涨了五成，又涨了 50%','50%',['五成','50%'],true],
+    ['没有数','40 艘',[],true],['两个港口停了','两个港口',[],true],['2026 年 12 月 31 日','2026 年 12 月 31 日以前，两个港口',[],true],['2026 年 40 日','40 艘',[],true],['写于 2026','截至 2026，40 艘',[],true]] as const)assert.deepEqual([sharedAmounts(text,other),hasAllAmounts(text,other)],[shared,all],`${text} ⟂ ${other}`);
 });

@@ -33,12 +33,12 @@ test('each job goes to its own model, under the lane and the limits of whoever a
 });
 
 test('what others wrote stays inside its fence, and disputes and forecasts are marked as such',async()=>{
-  const {models,seen}=fake();await models.review({...asked,left:['票价 <呢>？'],sentences:[{...sentence,beside:[desk.claim('C2')!,claim(23,'停得<太久>',{kind:'view',view:{saidBy:'船东 <会>',saidIn:{sourceRef:ref,passage:'p2'}}})]},{...sentence,id:'a2',beside:[]}]},call);await models.split(asked,call);const {cachedPrefix,prompt}=seen[0]!;
+  const {models,seen}=fake();await models.review({...asked,left:['票价 <呢>？'],sentences:[{...sentence,at:['S1 p1','S1 p2'],beside:[desk.claim('C2')!,claim(23,'停得<太久>',{kind:'view',view:{saidBy:'船东 <会>',saidIn:{sourceRef:ref,passage:'p2'}}})]},{...sentence,id:'a2',beside:[]}]},call);await models.split(asked,call);const {cachedPrefix,prompt}=seen[0]!;
   assert.equal(cachedPrefix!.split('</资料>').length,2);assert.equal(/^\[S9 p9\]/mu.test(cachedPrefix!),false,'nor does it start a passage of its own');assert.equal(prompt.split('</问题>').length,2);assert.equal(seen[1]!.prompt.split('</问题>').length,2);
   assert.ok(cachedPrefix!.includes('C1（还争着） 青石港停航 &lt;12&gt; 天'));assert.match(cachedPrefix!,/C1.*撑它的：S1 p2｜说反话的：S1 p1/);assert.match(cachedPrefix!,/C2 青石港下半年再停 3 天.*港务局说的/);
   assert.ok(prompt.includes('今天是 2026-07-05。'));for(const words of ['问：青石港停了 &lt;几天&gt;？','要的是：一个数','说的是：青石港','哪段时间：2026 年','翻到的段：S1 p2','翻到的判断：C1、C2','其中还争着的：C1\n','停了 &lt;12&gt; 天。','靠着的段：S1 p2“停航 12 天”','靠着的判断：C1'])assert.ok(prompt.includes(words),words);
   assert.equal(prompt.includes('哪里：'),false);assert.ok(prompt.includes('已经记下、这次不答的几点：\n- 票价 &lt;呢&gt;？\n\n要审的句子：'));
-  assert.ok(prompt.includes('靠着的判断：C1\n同一段里别人的预测或看法：\n- “青石港下半年再停 3 天”，港务局预计的\n- “停得&lt;太久&gt;”，船东 &lt;会&gt;说的\n</句子>'));assert.ok(prompt.endsWith('靠着的判断：C1\n</句子>'),'nothing is said where there is nobody');
+  assert.ok(prompt.includes('靠着的判断：C1\n同一段里别人的预测或看法：\n- “青石港下半年再停 3 天”，港务局预计的；算对：“3 天以上”\n- “停得&lt;太久&gt;”，船东 &lt;会&gt;说的\n那一段的原文：\n[S1 p2] 青石港停航 12 天。\n</句子>'));assert.ok(prompt.endsWith('靠着的判断：C1\n</句子>'),'nothing is said where there is nobody');
 });
 
 test('a sign that we had escaped comes back as it was, and an answer in no shape is refused with what it cost',async()=>{

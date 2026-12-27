@@ -19,7 +19,9 @@ const PERCENT='%|percent(?!age)|per cent|pct',TENTHS='成(?![不为本功立交�
 const FIGURE=new RegExp(`(?:(?<![a-z0-9.])(?<arabic>${NUM}(?:\\s?${HAN_SCALE}+(?:(?:${NUM}|${DIGIT})${HAN_SCALE}+)*)?)|(?<han>(?:${DIGIT}|${HAN_SCALE})+(?:点${DIGIT}+[十百千万亿]*)?))`+
   `(?:\\s?(?<western>${WESTERN})|(?<letter>${LETTER}))?(?:\\s?(?<unit>年|月|日(?![元本均])|号|季度?|‰|${PERCENT}|${TENTHS}))?`,'gu');
 /** Behind a lone character that may be a word like any other. */
-const COUNTED=/^\s?(?:[年月日号天周成倍艘人次名条元块吨座位台辆份部间所支只张套层代期季档线批轮岁股]|星期(?![待望间])|个(?:多?月|季|小时|星期(?![待望间])|百分点|基点|点|人(?![工才造类])))/u;
+const COUNTS=String.raw`(?:[年月日号天周成倍艘人次名条元块吨座位台辆份部间所支只张套层代期季档线批轮岁股]|星期(?![待望间])|个(?:多?月|季|小时|星期(?![待望间])|百分点|基点|点|人(?![工才造类])))`,COUNTED=new RegExp(`^\\s?${COUNTS}`,'u');
+/** 2026 behind a quarter is its year, unless it counts something itself. */
+const QUARTER_FIRST=new RegExp(String.raw`([1-4])季度[\s']*(20[0-4]\d|(?<=')\d{2})(?![\d年]|[.,]\d|\s?(?:[十百千万亿%‰]|(?:thousand|million|billion|trillion|mn|bn|tn|[kmbt])(?![a-z])|(?!成)${COUNTS}))`,'gu');
 const SUMS_UP=/^\s?(?:[个家种款项处类位所件样方边头]|大)/u;
 const GLUE='的了和与或及在是到至起前后初末底以比由被把对从为有';
 
@@ -50,8 +52,8 @@ function plainOf(text:string):string{
     .replace(/(?<=\d)[\s-]years?(?![a-z]|[\s-]old)/gu,'年 ').replace(/(?<!\d)((?:19|20)\d{2})\s?(?=财年|财政年度|[上下]半年)/gu,' $1年 ')
     .replace(/(?<![a-z0-9.])(?:20(\d{2})\s?|(\d{2}))q([1-4])(?![a-z0-9])/gu,(_,full,short,quarter)=>` 20${full??short}年${quarter}季度 `).replace(/(?<![a-z0-9])q([1-4])(?![a-z0-9])/gu,' $1季度 ').replace(/(?<![a-z0-9.])([1-4])q(\d{2})(?![a-z0-9])/gu,' 20$2年$1季度 ')
     .replace(/(?<![a-z0-9])(?:[fc]y\s?(?:20)?|[12]h(?:20)?)(\d{2})e?(?![a-z0-9])/gu,' 20$1年 ');
-  // Q1 2026 comes out as 2026Q1 does.
-  plain=plain.replace(/([1-4])季度[\s']*(20\d{2}|(?<=')\d{2})(?![\d年]|[.,]\d)/gu,(_,quarter,year)=>` 20${year.slice(-2)}年${quarter}季度 `);
+  // Q1 2026 comes out as 2026Q1 does; Q1 2050 万台 speaks of no year.
+  plain=plain.replace(QUARTER_FIRST,(_,quarter,year)=>` 20${year.slice(-2)}年${quarter}季度 `);
   MONTHS.forEach(({dayFirst,dayLast,alone},index)=>{plain=plain.replace(dayFirst,` ${index+1}月$1日 `).replace(dayLast,(_,from,to)=>` ${index+1}月${from}日 ${to?`${to}日 `:''}`).replace(alone,` ${index+1}月 `);});
   plain=plain.replace(/(?<![\d.])(\d{4})([-/.])(\d{1,2})\2(\d{1,2})(?!\d)/gu,'$1年$3月$4日').replace(/(?<![\d.])((?:19|20)\d{2})[-/.](0[1-9]|1[0-2])(?!\d|\s?[十百千万亿%$]|\s?(?:thousand|million|billion|trillion))/gu,'$1年$2月');
   // 5-6月 speaks of two months, 1、2、3日 of three days, and $90-95 billion twice of billions.
@@ -102,7 +104,7 @@ const FROM_THERE:[RegExp,number,number,number,number][]=[
   [/(?<![以目之此当从])前年/u,-2,0,0,0],[/(?<!过)去年|(?<!以)上年|(?<![a-z])(?:last year|a year (?:ago|earlier)|year-earlier)/iu,-1,0,0,0],[/(?<![说声证表])明年|(?<![未近历将从本原以往])来年|(?<![a-z])next year/iu,1,0,0,0],[/(?<![以之今最])后年/u,2,0,0,0],
   [/(?<!以)上个?月|(?<![a-z])last month/iu,0,-1,0,0],[/(?<!以)下个?月|(?<![a-z])next month/iu,0,1,0,0],[/(?<!以)上个?季|(?<![a-z])last quarter/iu,0,0,-1,0],[/(?<!基)本季|这个?季|(?<![a-z])this quarter/iu,0,0,0,0],[/(?<!以)下个?季|(?<![a-z])next quarter/iu,0,0,1,0],
   [/(?<![以目之此当从])前[天日]/u,0,0,0,-2],[/昨[天日晚夜]|(?<![a-z])yesterday/iu,0,0,0,-1],[/(?<![说声证表])明[天日]|(?<![a-z])tomorrow/iu,0,0,0,1],[/(?<![以之今天最])后天/u,0,0,0,2]];
-/** The same said in full, so that 去年 in a text of June 2026 bears out 2025 年. */
+/** The same said in full, so that 去年 in a text of June 2026 bears out 2025 年. It may find one too many, as in 投产后年产能: that only lets a year pass which the reviewer still has to find in the source. */
 export function saidInFull(text:string,publishedAt:string|null):string[]{
   const found=/^(\d{4})-(\d{2})-(\d{2})/.exec(publishedAt??''),ends=[...(/年[底末]|(?<![a-z])(?:year[- ]end|end of (?:the|this|last|next) year)/iu.test(text)?['12月']:[]),.../年初/u.test(text)?['1月']:[]];
   if(!found)return ends;
@@ -113,8 +115,6 @@ export function saidInFull(text:string,publishedAt:string|null):string[]{
     const at=new Date(Date.UTC(year,months||quarters?month-1+months+quarters*3:month-1,months||quarters?1:day+days)),y=at.getUTCFullYear(),m=at.getUTCMonth()+1;
     return [months?`${y}年${m}月`:days?`${y}年${m}月${at.getUTCDate()}日`:`${y}年${Math.ceil(m/3)}季度`];})];
 }
-/** The word in a sentence that leaves open when it was, once it no longer stands beside its source. */
-export const leftOpen=(text:string):string|null=>/今年/u.exec(text)?.[0]??FROM_THERE.flatMap(([words])=>words.exec(text)?.[0]??[])[0]??null;
 
 const same=(a:number,b:number)=>Math.abs(a-b)<=Math.abs(a)*1e-9;
 const meet=(there:readonly number[],here:readonly number[])=>there.some(a=>here.some(b=>same(a,b)));
@@ -145,9 +145,12 @@ export function strayFigures(text:string,behind:readonly (readonly string[])[]):
   });
   return [...new Set(figuresIn(text).filter(here=>!here.soft&&!grounds.some(ground=>ground.figures.some(there=>bears(ground,there,here)))).map(figure=>figure.shown.replace(SPELT,'')))];
 }
-/** Whether both speak of the same amount, or with `all` whether the other has every one of them; null if `text` has none. A day is none, and neither is a year: everything in a report shares them. */
-export function sharesAmount(text:string,other:string,all=false):boolean|null{
-  const amounts=(words:string)=>figuresIn(words).filter(figure=>!figure.soft&&(figure.unit===null&&!mayBeYear(figure)||figure.unit==='%')),own=amounts(text),there=amounts(other);
-  const isThere=(here:Figure)=>there.some(figure=>figure.unit===here.unit&&meet(figure.values,here.values));
-  return own.length?all?own.every(isThere):own.some(isThere):null;
+/** A day is no amount, and neither is a year: everything in a report shares them. */
+const amountsIn=(text:string)=>figuresIn(text).filter(figure=>!figure.soft&&(figure.unit===null&&!mayBeYear(figure)||figure.unit==='%'));
+/** The amounts of `text` that the other has as well, as they are written in `text`. */
+export function sharedAmounts(text:string,other:string):string[]{
+  const there=amountsIn(other);
+  return [...new Set(amountsIn(text).filter(here=>there.some(figure=>figure.unit===here.unit&&meet(figure.values,here.values))).map(figure=>figure.shown.replace(SPELT,'')))];
 }
+/** Whether the other has every amount of `text`. */
+export const hasAllAmounts=(text:string,other:string):boolean=>new Set(amountsIn(text).map(figure=>figure.shown.replace(SPELT,''))).size===sharedAmounts(text,other).length;

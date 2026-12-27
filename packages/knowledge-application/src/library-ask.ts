@@ -153,11 +153,12 @@ export function createLibraryAsk(options:LibraryAskOptions){
         if(isOpen)taken.push(item);else otherwise(item);}
       return taken;
     }
+    // A claim that only shares a few words is no find: had its source spoken of the point, the search would have brought that up. For a past day there is no search.
     const looked=[],untold=new Set<string>(),reached=new Map<string,Looked>();
     for(const point of points){
-      const all=asOf?[]:await look(context,point,note),hits=await firstOpen(all,PASSAGES_PER_POINT,cite=>[cite]);
+      const all=asOf?[]:await look(context,point,note),hits=await firstOpen(all,PASSAGES_PER_POINT,cite=>[cite]),isBarred=(cites:readonly Cite[]|null)=>!!cites?.some(cite=>closed.has(refKey(cite.sourceRef)));
       const about=claimsNear(point,library,new Set(hits.map(placeOf))),near=await firstOpen(about,CLAIMS_PER_POINT,basis,claim=>void untold.add(claim.id));
-      looked.push({point,hits,near});reached.set(point.id,hits.length||near.length?'no_room':all.length||about.length?'not_for_models':'nothing');}
+      looked.push({point,hits,near});reached.set(point.id,hits.length||near.length?'no_room':isBarred(all)||asOf&&about.some(claim=>isBarred(basis(claim)))?'not_for_models':'nothing');}
     // In turn, so that a first point with a lot to read does not crowd out the last. What somebody has checked already goes ahead of what was only found.
     for(let turn=0;turn<Math.max(PASSAGES_PER_POINT,CLAIMS_PER_POINT);turn++)for(const {hits,near} of looked){
       const claim=near[turn];if(claim)for(const cite of [...basis(claim)??[],...claim.opposes])await place(cite);
@@ -219,7 +220,7 @@ export function createLibraryAsk(options:LibraryAskOptions){
       for(const sentence of sentences){
         const verdict=verdicts.get(sentence.id);if(verdict)reached.set(sentence.point,'not_passed');
         const ruling=ruleOn(sentence,byId.get(sentence.point)!,verdict,shown);
-        if(ruling.outcome==='keep')kept.push({sentence,full:ruling.full,short:ruling.short,maybeFrom:ruling.maybeFrom});
+        if(ruling.outcome==='keep')kept.push({sentence,full:ruling.full,short:ruling.short,maybeFrom:ruling.maybeFrom,alike:ruling.alike});
         // Nothing is wrong with it, only nobody looked: the writer need not touch it.
         else if(!verdict&&!flawsOf(sentence,shown).length)again.push(sentence);
         else returned.push({sentence,problems:ruling.problems});}
@@ -257,7 +258,7 @@ export function createLibraryAsk(options:LibraryAskOptions){
     // Found to hold commands only after a sentence had passed.
     const standing=kept.filter(({sentence})=>!sentence.at.some(desk.distrusted));gone+=kept.length-standing.length;
     if(gone)note(`有 ${gone} 句没有出处，或者没有过审，都删掉了。`);
-    const unsure=standing.flatMap(({sentence,maybeFrom})=>maybeFrom.length?[`“${clip(sentence.text,80)}”引的那一段里有别人的预测或看法（${clip(maybeFrom.join('、'),100)}），审的人说不准这句是不是把它写成了事实。`]:[]);
+    const unsure=standing.flatMap(({sentence,maybeFrom,alike})=>alike?[`“${clip(sentence.text,80)}”里的“${clip(alike.figures.join('、'),60)}”，和${clip(alike.from.join('、')||'别人',100)}的预测算对的数对上了。审的人说这句写的是已经发生的，所以留着；要紧的话点开出处看一眼。`]:maybeFrom.length?[`“${clip(sentence.text,80)}”引的那一段里有别人的预测或看法（${clip(maybeFrom.join('、'),100)}），审的人说不准这句是不是把它写成了事实。`]:[]);
     const counted=countAnswer({question,points,left,missed:review.missed,unread:unread+review.unread,looked:reached,apart:review.apart,kept:standing,shown,from});
     await stillOpen();
     return {answer:AnswerSchema.parse({id,question,asOf:asOf??null,...counted,cost:together([...before?[before]:[],...costs])}),warnings:[...unsure,...warnings].slice(0,25).map(text=>clip(text,500)),read,models:{split:[...answeredBy.split],write:[...answeredBy.write],review:[...answeredBy.review]}};
