@@ -1,7 +1,7 @@
 import {z} from 'zod';
 import type {Answer,Cite,Claim,ClaimRef,Question,QuestionDraft} from '@commerce/knowledge-contracts/v2';
 import type {PrincipalActor} from './index.ts';
-import {shareAmount,strayFigures} from './figures.ts';
+import {sharesAmount,strayFigures} from './figures.ts';
 import {questionKey} from './questions.ts';
 
 /**
@@ -42,6 +42,8 @@ const Outer={split:z.object({points:z.array(z.unknown())}),written:z.object({sen
 
 const clip=(text:string,max:number)=>{const chars=Array.from(text.trim());return chars.length>max?`${chars.slice(0,max-1).join('')}…`:chars.join('');};
 const tidy=(text:unknown)=>typeof text==='string'&&text.trim()||null;
+/** A model that has nothing to say often says so. */
+const said=(text:unknown)=>{const words=tidy(text);return words&&/^(?:暂?无|没有?|none|null|nil|n\/a|nothing|[-—/]+)[。.]?$/iu.test(words)?null:words;};
 
 // ---------------------------------------------------------------- the points
 
@@ -54,14 +56,15 @@ export function pointsOf(question:string,raw:unknown):{points:Point[];left:strin
     // One bad cell does not cost the point.
     const cells=(item??{}) as Partial<Record<keyof z.infer<typeof SplitPointSchema>,unknown>>,asks=tidy(cells.asks);
     if(!asks){unread++;continue;}
-    const point={asks:clip(asks,500),about:tidy(cells.about),when:tidy(cells.when),where:tidy(cells.where),wants:SplitPointSchema.shape.wants.safeParse(cells.wants).data??'fact',
+    const point={asks:clip(asks,500),about:said(cells.about),when:said(cells.when),where:said(cells.where),wants:SplitPointSchema.shape.wants.safeParse(cells.wants).data??'fact',
       words:[...new Set((Array.isArray(cells.words)?cells.words:[]).flatMap(word=>tidy(word)??[]).map(word=>clip(word,50)))].slice(0,MAX_WORDS)};
     const wording=questionKey(point.asks),key=JSON.stringify([wording,point.about,point.when,point.where]);
     if(!distinct.has(key)){distinct.set(key,point);wordings.set(wording,(wordings.get(wording)??0)+1);}
   }
   const usable=[...distinct.values()],[only]=usable;
   // One point is the question itself, and the words of whoever asked are the better ones: put back, they meet the same question again.
-  if(usable.length<2)return {points:[{id:'q1',...only??whole,asks:question}],left:[],unread:0};
+  // With others lost, its place and time are not those of the whole question.
+  if(usable.length<2)return {points:[{id:'q1',...unread||!only?{...whole,words:only?.words??[]}:only,asks:question}],left:[],unread:0};
   // The same words about two years are two points. Each then says which it is.
   const points=usable.map(point=>{
     const apart=wordings.get(questionKey(point.asks))!>1?[point.about,point.when,point.where].filter(cell=>cell&&!point.asks.includes(cell)):[];
@@ -75,8 +78,8 @@ export function pointsOf(question:string,raw:unknown):{points:Point[];left:strin
 /** What the models of one answer were shown. A label that is not on it points nowhere. */
 export interface Shown {
   text(at:string):string|undefined;source(at:string):{title:string|null;publishedAt:string|null}|undefined;cite(at:string):Cite|undefined;claim(label:string):Claim|undefined;
-  /** Every claim that was shown for a point, whether or not a sentence names it. */
-  claimsFor(point:string):readonly Claim[];
+  /** Every claim that was shown for a point, or for any of them, whether or not a sentence names it. */
+  claimsFor(point?:string):readonly Claim[];
 }
 export interface Sentence {id:string;point:string;text:string;at:string[];claim:string|null}
 export interface DroppedSentence {text:string;why:'nothing_behind_it'|'no_such_point'|'unreadable'|'too_many'}
@@ -106,25 +109,33 @@ function wordsOf({text,scope,number,forecast,view,times}:Claim):string[]{
 }
 const bare=(text:string)=>text.normalize('NFKC').toLowerCase().replace(/\s+/gu,'');
 const placeOf=({sourceRef:{objectId,versionId},passage}:Cite)=>`${objectId} ${versionId} ${passage}`;
-const pairsOf=(text:string)=>{const chars=Array.from(bare(text).replace(/[\p{P}\p{S}]/gu,''));return new Set(chars.slice(1).map((char,at)=>chars[at]+char));};
-/** Whether the text says what the claim says: the same amount, or without one most of its words. */
-function tells(text:string,claim:Claim):boolean{
-  if(shareAmount(claim.text,claim.text))return shareAmount(text,claim.text);
-  const there=pairsOf(claim.text),here=pairsOf(text),shared=[...there].filter(pair=>here.has(pair)).length;
-  return shared>0&&shared>=Math.min(there.size,here.size)*0.6;
+const PLAIN_WORDS=new Set(['the','an','of','in','on','at','to','by','as','and','or','is','are','was','were','be','been','it','its','that','this','for','from','with','has','have','had','will']);
+/** The words of a text without its numbers: pairs of characters, and Latin words whole. */
+function wordsIn(text:string):Set<string>{
+  return new Set([...text.normalize('NFKC').toLowerCase().matchAll(/\p{Script=Han}+|[a-z]{2,}/gu)].flatMap(([run])=>/^[a-z]/.test(run)?PLAIN_WORDS.has(run)?[]:[run]:Array.from(run).flatMap((char,at,chars)=>at?[chars[at-1]!+char]:[])));
 }
-/** The forecasts and opinions that a sentence passes on: the one it names, and any that it tells from the very passage without naming it. */
-function heardIn({text,at,claim:label,point}:SentenceBody,shown:Shown):Claim[]{
-  const named=label?shown.claim(label):undefined,places=new Set(at.flatMap(item=>{const cite=shown.cite(item);return cite?[placeOf(cite)]:[];}));
-  const told=shown.claimsFor(point).filter(claim=>[...claim.supports,...claim.view?.saidIn?[claim.view.saidIn]:[]].some(cite=>places.has(placeOf(cite)))&&tells(text,claim));
-  return [...new Map([...named?[named]:[],...told].map(claim=>[claim.id,claim])).values()].filter(claim=>claim.kind==='forecast'||claim.kind==='view');
+/** How much of what the claim says is in the text, by its words. */
+function overlap(claim:Claim,text:string):number{const own=[...wordsIn(claim.text)],there=wordsIn(text);return own.length?own.filter(word=>there.has(word)).length/own.length:0;}
+/** Whether the text says what the claim says. A forecast is known by the number it would come true with: the one it starts from may be a fact. */
+const tells=(text:string,claim:Claim)=>(claim.forecast?sharesAmount(claim.forecast.countsAsTrue,text):null)??overlap(claim,text)>=0.6;
+const isAt=(cites:readonly Cite[],places:ReadonlySet<string>)=>cites.some(cite=>places.has(placeOf(cite)));
+const placesOf=(at:readonly string[],shown:Shown)=>new Set(at.flatMap(item=>{const cite=shown.cite(item);return cite?[placeOf(cite)]:[];}));
+const isHeard=({kind}:Claim)=>kind==='forecast'||kind==='view';
+/** The forecasts and opinions that a sentence passes on: the one it names, or those that it tells from the very passage without naming them. */
+function heardIn({text,at,claim:label}:SentenceBody,shown:Shown):Claim[]{
+  const named=label?shown.claim(label):undefined,places=placesOf(at,shown);
+  if(named&&(isHeard(named)||tells(text,named)))return isHeard(named)?[named]:[];
+  return [...new Map(shown.claimsFor().filter(claim=>isHeard(claim)&&isAt([...claim.supports,...claim.view?.saidIn?[claim.view.saidIn]:[]],places)&&tells(text,claim)).map(claim=>[claim.id,claim])).values()];
 }
-type SentenceBody=Pick<Sentence,'point'|'text'|'at'|'claim'>;
+type SentenceBody=Pick<Sentence,'text'|'at'|'claim'>;
 /** What a program finds wrong with a sentence by itself, in words for the writer. */
 export function flawsOf(sentence:SentenceBody,shown:Shown):string[]{
   const {text,at,claim:label}=sentence,claim=label?shown.claim(label):undefined;
-  const behind=[...at.flatMap(item=>[shown.text(item),shown.source(item)?.title,shown.source(item)?.publishedAt]),...claim?wordsOf(claim):[]].flatMap(words=>words??[]);
-  const flaws=strayFigures(text,behind).map(figure=>`“${figure}”在它靠的原文和判断里找不到：照原文的数和日期写，没有就别写`);
+  const sources=new Map<string,string[]>();
+  for(const item of at){const {objectId}=shown.cite(item)?.sourceRef??{},from=shown.source(item);if(objectId)sources.set(objectId,[...sources.get(objectId)??[],...[shown.text(item),from?.title,from?.publishedAt].flatMap(words=>words??[])]);}
+  const inTable=[...sources.values()].flat().some(words=>/\|[^\n]*\|/u.test(words));
+  const flaws=strayFigures(text,[...sources.values(),...claim?wordsOf(claim).map(words=>[words]):[]])
+    .map(figure=>`“${figure}”在它靠的原文和判断里找不到：照原文的数和日期写，没有就别写${inTable?'；数在表里的，把有表头的那段也标上':''}`);
   for(const {kind,view,forecast} of heardIn(sentence,shown)){
     const speaker=view?.saidBy??forecast?.saidBy;
     if(speaker&&!bare(text).includes(bare(speaker)))flaws.push(kind==='forecast'?`这是预测，要写明是“${speaker}”预计的`:`这是一家之言，要写明是“${speaker}”说的`);
@@ -136,15 +147,15 @@ export function flawsOf(sentence:SentenceBody,shown:Shown):string[]{
 
 /** The verdict on each sentence. One that cannot be read, and two on the same sentence, leave it as if nobody had looked at it. `unread`: things the question asks for and nobody looked for, of which only the number is known. */
 export function readReview(raw:unknown):{verdicts:Map<string,SentenceVerdict>;missed:string[];unread:number}{
-  const {verdicts:items=[],missed:said}=Outer.review.safeParse(raw).data??{},verdicts=new Map<string,SentenceVerdict>(),spoilt=new Set<string>();
+  const {verdicts:items=[],missed:named}=Outer.review.safeParse(raw).data??{},verdicts=new Map<string,SentenceVerdict>(),spoilt=new Set<string>();
   for(const item of items){
     const {data}=SentenceVerdictSchema.safeParse(item),id=tidy((item as {sentence?:unknown}|null)?.sentence);
     if(id===null)continue;
-    if(!data?.reallyAnswers.trim()||verdicts.has(id))spoilt.add(id);else verdicts.set(id,data);
+    if(!said(data?.reallyAnswers)||!data||verdicts.has(id))spoilt.add(id);else verdicts.set(id,data);
   }
   for(const id of spoilt)verdicts.delete(id);
   const missed:string[]=[];let unread=0;
-  for(const item of Array.isArray(said)?said:[said]){const text=tidy(item);if(text)missed.push(clip(text,500));else if(typeof item!=='string'&&item!==null)unread++;}
+  for(const item of Array.isArray(named)?named:[named]){const text=said(item);if(text)missed.push(clip(text,500));else if(typeof item!=='string'&&item!==null)unread++;}
   return {verdicts,missed,unread};
 }
 /** `mend`: not as it stands. The writer gets one more try, and what is no better then does not appear in the answer. */
@@ -153,12 +164,13 @@ const SAID_AS={fact:'已经是这样',plan:'计划',forecast:'预测',view:'一�
 export function ruleOn(sentence:Sentence,point:Point,verdict:SentenceVerdict|undefined,shown:Shown):Ruling{
   const problems=flawsOf(sentence,shown);
   if(!verdict)return {outcome:'mend',problems:[...problems,'审的人没有说这一句行不行']};
-  const heard=heardIn(sentence,shown).map(claim=>claim.kind),there=heard.includes('forecast')?'forecast':heard.includes('view')?'view':verdict.thereSaidAs;
+  // What the ledger calls a forecast is one, whatever the reviewer says.
+  const heard=heardIn(sentence,shown).map(claim=>claim.kind==='forecast'?'forecast':'view'),there=heard.length?heard:[verdict.thereSaidAs];
   if(verdict.answers==='other')problems.push(`这句答的是“${clip(verdict.reallyAnswers,300)}”，不是问的“${clip(point.asks,300)}”`);
-  if(there!=='fact'&&verdict.hereSaidAs!==there)problems.push(`原文是${SAID_AS[there]}，这句说成了${SAID_AS[verdict.hereSaidAs]}`);
-  const beyond=tidy(verdict.notBehindIt);if(beyond)problems.push(`原文没有这么说：${clip(beyond,300)}`);
-  const condition=tidy(verdict.conditionLeftOut);if(condition)problems.push(`原文有前提，这句没带上：${clip(condition,300)}`);
-  return problems.length?{outcome:'mend',problems}:{outcome:'keep',full:verdict.answers==='this'&&!tidy(verdict.short),short:tidy(verdict.short)};
+  if(there[0]!=='fact'&&!there.includes(verdict.hereSaidAs))problems.push(`原文是${SAID_AS[there[0]!]}，这句说成了${SAID_AS[verdict.hereSaidAs]}`);
+  const beyond=said(verdict.notBehindIt);if(beyond)problems.push(`原文没有这么说：${clip(beyond,300)}`);
+  const condition=said(verdict.conditionLeftOut);if(condition)problems.push(`原文有前提，这句没带上：${clip(condition,300)}`);
+  return problems.length?{outcome:'mend',problems}:{outcome:'keep',full:verdict.answers==='this'&&!said(verdict.short),short:said(verdict.short)};
 }
 
 // ---------------------------------------------------------------- the count
@@ -184,8 +196,9 @@ export function countAnswer({question,points,left,missed,unread,found,kept,shown
       if(!twin)statements.push({text,cites,claim:ref});
       else{twin.claim??=ref;twin.cites=[...new Map([...twin.cites,...cites].map(cite=>[placeOf(cite),cite])).values()].slice(0,MAX_CITES);}
     }
-    // The writer may well tell one side and not name the claim.
-    const contested=[...named,...shown.claimsFor(point.id)].find(claim=>claim.state==='contested'),short=own.flatMap(item=>item.short??[]);
+    // The writer may well tell one side and not name the claim. The search brings up others as well, and a dispute about something else leaves this point alone.
+    const places=placesOf(own.flatMap(item=>item.sentence.at),shown),near=[point.asks,...point.words,...own.map(item=>item.sentence.text)].join('\n');
+    const contested=[...named,...shown.claimsFor(point.id).filter(claim=>isAt([...claim.supports,...claim.opposes],places)||overlap(claim,near)>=0.4)].find(claim=>claim.state==='contested'),short=own.flatMap(item=>item.short??[]);
     if(!own.length)gaps.push({asks:point.asks,why:found.has(point.id)?'翻到的几段都没有答到这件事':'没找到'});
     else if(contested)gaps.push({asks:point.asks,why:`“${clip(contested.text,300)}”两边说法对不上，哪边对还没定`});
     else if(!own.some(item=>item.full))gaps.push({asks:point.asks,why:short.length?`只答到一截，还差：${clip(short.join('；'),300)}`:'只答到一截'});
