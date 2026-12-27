@@ -29,6 +29,7 @@ export default defineConfig({
     rolldownOptions: {
       input: {
         main: resolve(import.meta.dirname, 'index.html'),
+        home: resolve(import.meta.dirname, 'home.html'),
         stress: resolve(import.meta.dirname, 'stress.html'),
       },
     },

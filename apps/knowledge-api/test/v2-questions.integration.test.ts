@@ -71,12 +71,18 @@ dbTest('v2 routes: nothing without a grant, contract shapes, idempotent writes, 
 
       for(const from of ['person','chat'])assert.equal((await send('worker','putQuestion',draft(`合成：冒充 ${from}`,from),{key:key()})).body.code,'QUESTION_ORIGIN_FORBIDDEN');
       assert.equal((await send('deputy','putQuestion',draft('合成：替人问的','chat'),{key:key()})).body.data.question.lane,'person');
-      const asked=(await send('person','putQuestion',draft('合成 轻土够吗？','person'),{key:key()})).body.data;
+      const asked=(await send('person','putQuestion',draft(' 合成： 轻土够吗？','person'),{key:key()})).body.data;
       assert.equal(asked.merged,true);assert.deepEqual(asked.question,{...made.question,from:'person',lane:'person'});
 
       assert.deepEqual((await send('worker','questions',list,{space:'synthetic-other-space'})).body.data,{questions:[],nextCursor:null});
       assert.deepEqual((await send('worker','takeQuestion',want(),{key:key(),space:'synthetic-other-space'})).body.data,{assignment:null});
       assert.equal((await send('worker','putQuestion',draft('合成：轻土够吗'),{key:key(),space:'synthetic-other-space'})).body.data.merged,false,'only questions of one space merge');
+      const wrongClaim={id:randomUUID(),version:randomUUID()},wrong=async(from:string,claim=wrongClaim)=>send('person','putQuestion',{...draft('合成：这句不对',from),wrongClaim:claim},{key:key(),space:'synthetic-other-space'});
+      const said=EnvelopeV2Schema(V2_PORTS.putQuestion.result).parse((await wrong('person')).body).data;
+      assert.deepEqual([said.merged,said.question.lane,said.question.from,said.question.wrongClaim],[false,'fix','person',wrongClaim]);
+      assert.deepEqual((await wrong('chat')).body.data,{merged:true,question:said.question},'said again of the same claim');
+      assert.equal((await wrong('person',{...wrongClaim,version:randomUUID()})).body.data.merged,false,'the same words about another version are another question');
+      assert.equal((await wrong('unknown')).status,400,'the library does not call a claim wrong this way');
       assert.equal((await send('worker','questions',list,{space:'synthetic-third-space'})).body.code,'SCOPE_FORBIDDEN');
       assert.equal((await send('worker','questions',{...list,purpose:'synthetic-other-purpose'})).body.code,'SCOPE_FORBIDDEN');
 
@@ -191,8 +197,8 @@ dbTest('a lease holds until it runs out, moves only with its own id, and an ende
     assert.equal((await internal.answered(context,question.id,hold)).state,'answered');
     await assert.rejects(internal.park(context,question.id,hold),code('QUESTION_LEASE_INVALID'));
 
-    assert.deepEqual([(await internal.put(context,seedOf('合成 租约'))).question.state,await take()],['answered',null],'the library asking again does not reopen it');
-    const reopened=await questions.putQuestion({...context,principal:{...context.principal,actor:{kind:'human',model:null}}},{...seedOf('合成 租约'),from:'person',wrongClaim:null},randomUUID());
+    assert.deepEqual([(await internal.put(context,seedOf('合成： 租约？'))).question.state,await take()],['answered',null],'the library asking again does not reopen it');
+    const reopened=await questions.putQuestion({...context,principal:{...context.principal,actor:{kind:'human',model:null}}},{...seedOf('合成： 租约？'),from:'person',wrongClaim:null},randomUUID());
     assert.deepEqual(reopened,{merged:true,question:{...question,from:'person',lane:'person'}});
     const fifth=(await take())!;assert.equal((await internal.park(context,question.id,fifth.lease.id)).state,'parked');
     assert.equal(await take(),null);
@@ -294,7 +300,7 @@ dbTest('the ledger leaves the epoch and every page alone, keeps its history, and
       invalidities:(await pool.query('SELECT count(*)::int AS n FROM ccl_knowledge_invalidities')).rows[0].n,valid:(await store.get(seed.projectId,seed.root))!.validity.valid});
     const before=await standing();assert.equal(before.valid,true);
     const {question}=await internal.put(context,seedOf('合成：不碰计数'));
-    await internal.put(context,seedOf('合成 不碰计数',{from:'person'}));
+    await internal.put(context,seedOf(' 合成: 不碰计数！',{from:'person'}));
     await internal.take(context,want());clock.at+=MINUTE;await questions.questions(context,{purpose:context.purpose,limit:10});
     const {assignment}=await internal.take(context,want());await internal.handBack(context,question.id,assignment!.lease.id);await internal.answered(context,question.id,assignment!.lease.id);
     assert.equal((await historyOf(pool,question.id)).length,7);

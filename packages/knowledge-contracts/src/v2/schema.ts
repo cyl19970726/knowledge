@@ -65,6 +65,10 @@ export const SourceFeaturesSchema = z.strictObject({
   /** What the publisher stands to gain. */
   side: Text(500).nullable(),
   mentions: List(EndpointSchema, 100),
+  /**
+   * Who filled each cell. A person has no entry: a cell that is missing here was settled by one, and nobody else touches it. The model name
+   * `undeclared` is no model: the cell came from someone whose kind or model was never written down.
+   */
   by: z.partialRecord(FeatureNameSchema, FilledBySchema),
 });
 export type SourceFeatures = z.infer<typeof SourceFeaturesSchema>;
@@ -293,8 +297,8 @@ export const QuestionSchema = z.strictObject({
   id: IdSchema, text: Text(), parent: IdSchema.nullable(), pageRef: PageRefSchema.nullable(),
   /** The things this question is about; the driver map hangs an unanswered question next to the first one it shows. */
   about: List(EndpointSchema, 10),
-  /** The claim a person pointed at and called wrong. */
-  wrongClaim: ClaimRefSchema.nullable(),
+  /** The claim a person pointed at and called wrong. Left out in questions stored before this cell existed. */
+  wrongClaim: ClaimRefSchema.nullable().default(null),
   from: QuestionOriginSchema, lane: LaneSchema,
   /** Proposed by a model. */
   impact: WeightSchema,
@@ -458,7 +462,7 @@ export const PutBackResultSchema = z.discriminatedUnion('what', [
 ]);
 export type PutBackResult = z.infer<typeof PutBackResultSchema>;
 
-/** `merged` means the library already had this question, and `question` is that one. */
+/** `merged` means the library already had this question, and `question` is that one. The words are the same but for full or half width, spaces, and `?`, `.` or `!` at the end. */
 export const PutQuestionResultSchema = z.strictObject({ question: QuestionSchema, merged: z.boolean() });
 export const TakeQuestionRequestSchema = z.strictObject({ taker: Text(200), can: z.array(z.enum(['find_sources', 'write_report', 'try_it'])).min(1).max(3), leaseSeconds: z.int().min(60).max(86_400) });
 export const AssignmentSchema = z.strictObject({
@@ -497,7 +501,10 @@ export const RoundsRequestSchema = z.strictObject({ questionId: IdSchema, limit:
  */
 export const RoundsResultSchema = z.strictObject({ rounds: List(RoundSchema, 100), limits: RulesSchema.shape.limits });
 
-/** Everything in the space that the caller may read, a part at a time. */
+/**
+ * Everything in the space that the caller may read, a part at a time: whatever came in first is listed first. Claims are listed
+ * version by version; for pages, sources and questions there is one line, and a newer version keeps the place of the first.
+ */
 export const ListRequestSchema = z.strictObject({ purpose: Purpose, asOf: TimestampSchema.optional(), cursor: Text(500).optional(), limit: z.int().min(1).max(200) });
 const nextCursor = Text(500).nullable();
 export const ClaimsResultSchema = z.strictObject({ claims: List(ClaimSchema, 200), nextCursor });
