@@ -193,6 +193,18 @@ dbTest('without a model to place them the claims are in all the same, and the ar
     const seen=(await send('person','map',{questionId:topic})).data as DriverMap;assert.equal(seen.edges.filter(edge=>edge.to==='place:南湾').length,3);
   });
 });
+dbTest('an arrow that no model ever answers about does not keep the ones beside it waiting, and models that are out of order cost none its chance',{timeout:90_000},async()=>{
+  let away=false;const script=scripted((step,text)=>{if(step==='place'&&(away||text.includes('冰雹')))throw new ProviderOutputError('MODEL_CALL_STOPPED','synthetic',{cost:COST,modelReturned:null,requestId:null});});
+  await withLibrary(script,async({hand,ask,api,pool,clock})=>{
+    const topic=await ask('什么在拖慢青石国的新码头？',{about:[{name:'青石国的新码头',pageRef:null}]});Object.assign(script.spots,{涨潮:{},退潮:{},起雾:{}});
+    const silent=async()=>(await pool.query<{from:string}>(`SELECT c.draft#>>'{drives,from,name}' AS from FROM ccl_knowledge_digest_notes n JOIN ccl_knowledge_claims c ON c.id=n.note#>>'{detail,claim,id}' WHERE n.note->>'text'='问了，没等到答话' ORDER BY n.seq`)).rows.map(row=>row.from);
+    const placed=async()=>(await pool.query<{from:string}>(`SELECT c.draft#>>'{drives,from,name}' AS from FROM ccl_knowledge_placements p JOIN ccl_knowledge_claims c ON c.id=p.claim_id AND c.version=p.claim_version`)).rows.map(row=>row.from).sort();
+    const settle=async(text:string)=>{const begun=script.seen.length;await hand(text,{questionId:topic});await api.rounds!.idle();clock.at+=1000;return script.seen.slice(begun).filter(({step})=>step==='place').length;};
+    away=true;assert.deepEqual([await settle('箭头：涨潮→南湾靠泊。\n\n箭头：退潮→南湾离泊。\n\n箭头：冰雹→南湾装船。\n\n箭头：起雾→南湾调度。'),await silent(),await placed()],[2,[],[]],'nobody is to blame');away=false;
+    const calls:number[]=[];for(let index=0;index<8;index++)calls.push(await settle(`事实：合成的第 ${index} 句闲话。`));
+    assert.deepEqual(await placed(),['涨潮','退潮','起雾'].sort());assert.equal((await silent()).filter(name=>name==='冰雹').length,2,'asked about alone at the end, and given up');assert.ok(calls.every(count=>count<=2)&&calls.at(-1)===0,String(calls));
+  });
+});
 dbTest('only the attempt that has the placing now writes it down, no kind of model checks itself, and no row is seen from another space',{timeout:90_000},async()=>{
   await withLibrary(null,async({port,keep,context,pool,writerGrant,clock})=>{
     const store=port(),here={person:context('person'),writer:context('writer')},there={person:elsewhere(here.person),writer:elsewhere(here.writer)},questions=createPgQuestions(pool,{writerGrant,now:()=>new Date(clock.at)}),end=(name:string)=>({name,pageRef:null});let sources=0;
@@ -222,6 +234,10 @@ dbTest('only the attempt that has the placing now writes it down, no kind of mod
     let count=0;for(const [reason,spoiled] of [['PROVIDER_OUTPUT_INVALID: synthetic',true],['PROVIDER_OUTPUT_TRUNCATED: synthetic',true],['MODEL_COMMAND_FAILED: synthetic',false],[null,false]] as const){const {task,left}=await begun(here,`合成的 ${++count} 号缘故`);assert.equal(left.again,false);
       if(reason)await store.giveBack(here.writer,task,'again',reason);const next=async()=>{const task=(await store.next(here.writer))!;assert.equal((await store.finish(here.writer,task,DONE))!.again,spoiled,reason??'the process ended');await store.place(here.writer,task,{rows:[],notes:[]});};
       if(reason)await next();else await store.alone(here.person.scope,next);}
+    // After no answer at all the sources of a space take turns at which half they ask about, whatever is handed in next door in between.
+    const halves:unknown[]=[];for(const reason of ['MODEL_CALL_STOPPED','MODEL_COMMAND_FAILED','MODEL_CALL_STOPPED','MODEL_RATE_LIMITED','PROVIDER_OUTPUT_INVALID'] as const){const {task}=await begun(here,`没等到的 ${++count} 号缘故`);await begun(there,`隔壁的 ${count} 号缘故`);await store.giveBack(here.writer,task,'again',`${reason}: synthetic`);
+      const again=(await store.next(here.writer))!,left=(await store.finish(here.writer,again,DONE))!;halves.push([left.again,left.unanswered??null]);await store.place(here.writer,again,{rows:[],notes:[]});}
+    assert.deepEqual(halves.map(item=>(item as unknown[])[0]),[false,false,false,false,true]);const [first1,second1,third1,...none]=halves.map(item=>(item as unknown[])[1]);assert.deepEqual([[first1,second1].sort(),third1,none],[['back','front'],first1,[null,null]]);
     const read=await keep('合成的坏答话',here.person);await store.enqueue(here.person,{sourceRef:read,questionId:null,leaseId:null});await store.giveBack(here.writer,(await store.next(here.writer))!,'again','PROVIDER_OUTPUT_INVALID: synthetic');assert.equal((await store.finish(here.writer,(await store.next(here.writer))!,DONE))!.again,false);
     assert.deepEqual(last.left.known.map(({where})=>where),['东湾','东湾','东湾']);
   });

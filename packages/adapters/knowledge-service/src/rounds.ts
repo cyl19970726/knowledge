@@ -2,7 +2,7 @@ import {randomUUID} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
 import type {Cost,Scope} from '@commerce/knowledge-contracts';
 import {DEFAULT_RULES,type Claim,type ClaimRef,type Question,type Round,type Rules,type StateChange,type Unfinished,type UnfinishedItem} from '@commerce/knowledge-contracts/v2';
-import {CALLS_PER_PART,LANE_ORDER,ProviderOutputError,areTwoFamilies,doubtSeed,isOfNoUse,lanesOpen,limitReached,rulesIn,sumCost,wondered,type CallsByLane,type DigestTask,type Lane,type ReadContext,type RoundPort} from '@commerce/knowledge-application';
+import {CALLS_PER_PART,LANE_ORDER,ProviderOutputError,areTwoFamilies,doubtSeed,isNoAnswer,isOfNoUse,lanesOpen,limitReached,rulesIn,sumCost,wondered,type CallsByLane,type DigestTask,type Half,type Lane,type ReadContext,type RoundPort} from '@commerce/knowledge-application';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {assertKnowledgeWriterAuthority,type KnowledgeWriterGrant} from '@commerce/knowledge-core/writer-authority';
 import {asReader,hiddenFromSome,publishInto,restateInto} from './claims.ts';
@@ -212,8 +212,9 @@ export function createPgRounds(pool:Pool,options:{writerGrant:KnowledgeWriterGra
         [...args,name,was,cite.sourceRef.objectId,cite.sourceRef.versionId,cite.passage]);
     }),
     finish:(context,task,{last,submissions,notes,unfinished})=>write(context.scope,async(client,args,now)=>{
-      // Asked before this forgets it. A placing that ended because the process did, or no model was to be had, had no answer that could be of no use.
-      const [before]=(await client.query<{to_place:boolean;reason:string|null}>(`SELECT to_place,reason FROM ccl_knowledge_digest_jobs WHERE ${here} AND id=$3`,[...args,task.job])).rows,spoiled=before!==undefined&&before.to_place&&isOfNoUse(codeOf(before.reason)??'');
+      // Asked before this forgets it. A placing that ended because the process did, or no model was to be had, had no answer that could be of no use, and asked nobody in vain. The sources of a space take turns at which half they ask about.
+      const [before]=(await client.query<{to_place:boolean;reason:string|null;half:Half}>(`SELECT to_place,reason,CASE WHEN (SELECT count(*) FROM ccl_knowledge_digest_jobs b WHERE b.project_id=$1 AND b.space_id=$2 AND b.seq<=j.seq)%2=1 THEN 'front' ELSE 'back' END AS half
+        FROM ccl_knowledge_digest_jobs j WHERE ${here} AND id=$3`,[...args,task.job])).rows,came=before?.to_place?codeOf(before.reason)??'':'',spoiled={again:isOfNoUse(came),unanswered:isNoAnswer(came)?before!.half:null};
       const job=(await client.query<{question_id:string|null;state:JobRow['state']}>(unfinished?`UPDATE ccl_knowledge_digest_jobs SET state=CASE WHEN unfinished+1>=$7 THEN 'failed' ELSE 'queued' END,
           unfinished=unfinished+1,after_round=$8,failures=0,stopped_at=$6,reason='PART_UNFINISHED: Some of what the writer said could not be used' WHERE ${here} AND id=$3 AND state='running' AND done_parts=$4 AND tries=$5 RETURNING question_id,state`:
         `UPDATE ccl_knowledge_digest_jobs SET state=$7,done_parts=done_parts+CASE WHEN to_place THEN 0 ELSE 1 END,to_place=false,unfinished=0,after_round=NULL,failures=CASE WHEN to_place THEN failures ELSE 0 END,stopped_at=$6,reason=NULL

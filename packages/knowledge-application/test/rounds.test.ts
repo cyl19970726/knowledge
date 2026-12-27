@@ -187,9 +187,13 @@ test('once a source is in, its arrows are placed by one model and checked by ano
   // The last time an answer is of no use, that is written down and the source is through. A command that failed and a model that cannot be reached gave none.
   for(const [code,log] of [...['PROVIDER_OUTPUT_INVALID','PROVIDER_OUTPUT_TRUNCATED','MODEL_ADDED_ADDRESS'].map(code=>[code,['place j0/0#1 not_placed','done']] as const),...['MODEL_COMMAND_FAILED','MODEL_CALL_STOPPED'].map(code=>[code,['again j0/0#1','finish j0/0 last','again j0/0#2','done']] as const),['MODEL_RATE_LIMITED',['later j0/0#1 end']] as const]){down=code;
     const last=runner([{}],source as never,{toFill:{...toFill,again:true},models});await last.round.tick();await last.round.idle();assert.deepEqual(last.log.slice(3),log);}
+  // An arrow that was noted before and gets no answer when it is asked about alone is written down as well.
+  const alone={...toFill,arrows:[{...toFill.arrows[0]!,doubted:true}],unanswered:'back' as const};
+  for(const [code,log] of [...['MODEL_COMMAND_FAILED','MODEL_CALL_STOPPED','PROVIDER_OUTPUT_INVALID'].map(code=>[code,['place j0/0#1 not_placed','done']] as const),['MODEL_RATE_LIMITED',['later j0/0#1 end']] as const]){down=code;
+    const last=runner([{}],source as never,{toFill:alone,models});await last.round.tick();await last.round.idle();assert.deepEqual(last.log.slice(3),log);}
   // A service that is told to stop has no bad answer to write down.
-  down=null;const cut:ReturnType<typeof runner>=runner([{}],source as never,{toFill:{...toFill,again:true},models:begin=>({place:async()=>{await begin({step:'place',model:'small'});void cut.round.stop();throw failed('MODEL_CALL_STOPPED');}})});
-  await cut.round.tick();await cut.round.idle();assert.deepEqual(cut.log.slice(3),['later j0/0#1']);
+  for(const left of [{...toFill,again:true},alone]){down=null;const cut:ReturnType<typeof runner>=runner([{}],source as never,{toFill:left,models:begin=>({place:async()=>{await begin({step:'place',model:'small'});void cut.round.stop();throw failed('MODEL_CALL_STOPPED');}})});
+  await cut.round.tick();await cut.round.idle();assert.deepEqual(cut.log.slice(3),['later j0/0#1']);}
 });
 test('a round that cannot hold one part is refused at the start',()=>{
   assert.throws(()=>runner([],undefined,{perRound:CALLS_PER_PART-1}),/at least 14 model calls/);runner([],undefined,{perRound:CALLS_PER_PART});
