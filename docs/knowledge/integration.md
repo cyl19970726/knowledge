@@ -330,6 +330,24 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 - **名字原文里要有**：“听谁说的”填了原文里找不到的名字，当作追不到头。后面的段更正了前面，听更正的。改名要两个名字都在那一段里。
 - **交出去的次序就是进账的次序**：先是被靠着的，再是靠着它的；换掉旧判断的，排在还靠着旧判断的后面。绕成圈、怎么排都不行的，退回去改。
 
+### 看图：谁在推着这道题（合同第二版，开发工作树候选）
+
+路径和认证同上，只在配了写入权限的服务上开。
+
+| 口 | 做什么 | 权限动作 | 要幂等键 |
+| --- | --- | --- | --- |
+| `/map` | 给一道题的图：什么在推它、什么在拦它、哪里还没人答得上 | `claims:read` 加 `questions:read` | 不要 |
+
+- **图不存**。每次从判断、题、圈三本账现算，算法就是合同里的 `buildDriverMap`。拿 `/claims`、`/questions` 翻出来的全部自己算，得到的是同一张图。
+- **两样权限都要有**，因为图上既有判断也有题。少一样退 `CAPABILITY_FORBIDDEN`。
+- **读不到的不上图**：引了他看不到的原件的判断，和靠着它的，都没有。只有这些在动的那一圈，也不会出现在 `goBackTo` 里。
+- **回到以前**：`asOf` 填 `goBackTo` 里的一个时刻，就是那时候的图。每一圈结束算一张，和上一张看着一样的不列。上一圈结束以后又变了的，按最后一次变动的时刻再列一张。圈号是那一刻走到的那一圈，拿它回去，图上写的也是这一圈。
+- **`round`** 是那一刻走到第几圈，还没有圈就是 0。一圈结束、下一圈同时开的那一刻，算结束的那一圈。
+- **`changed`** 跟上一圈结束时比。第一圈没有可比的，都不标。
+- **图上的东西没有自己的页**。`pageRef` 是判断里写着的，没写就空着，服务不造。点开要看的是撑着它的判断和原文，用 `claims`、`readSource` 取。
+- 题不在这个分库，或者那时还没有这道题，退 `QUESTION_UNKNOWN`。
+- 请求里没有 `purpose` 这一格，要写在网址参数里，不写按 `exploration_reading` 算。
+
 ### 接入维护任务、周期 Lint 与判断端口
 
 宿主显式启用维护能力和 active writer grant，并授予 `maintenance:write` 才可调用 SDK 的 `collectMaintenance`、`lintWiki`、`cancelMaintenance`；`maintenance:read` 用于 `maintenanceTasks`、`maintenanceTask`、`maintenanceFindings`。收集按来源/知识事件流推进独立游标；Lint 按 `cycleKey`、`shardCount`、`shard`、`methodVersion` 与当前页头 UUID 游标推进。对下一页继续使用相同周期与分片输入，检查 collect 的 `hasMore` 或 pass 的 `complete`；不要把每页当成新 SDK 幂等写请求用同一个 header 键重放。HTTP/SDK 的字段与限额以共享 schema 为准。

@@ -76,3 +76,4 @@ export {migrateSemanticSweeps,createPgSemanticSweep} from './semantic-sweep.ts';
 export * from './questions.ts';
 export * from './claims.ts';
 export * from './rounds.ts';
+export {createPgMap} from './driver-map.ts';
