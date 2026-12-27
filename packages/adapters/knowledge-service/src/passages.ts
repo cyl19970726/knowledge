@@ -1,6 +1,6 @@
 import type {Pool,PoolClient} from 'pg';
 import type {KnowledgeRef,SourceUpsert} from '@commerce/knowledge-contracts';
-import type {ReadContext,SourcePassagePort} from '@commerce/knowledge-application';
+import type {PassageHit,ReadContext,SourcePassagePort,SourceTitlePort} from '@commerce/knowledge-application';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {cutPassages,sourceTitle,type SourcePassage} from '@commerce/knowledge-core/passages';
 import {planPassageQuery} from '@commerce/knowledge-core/passage-query';
@@ -16,6 +16,16 @@ const cutOf='COALESCE(v.passage_cut,1)';
 const readable=(which:string)=>`FROM ccl_knowledge_source_versions v JOIN ccl_knowledge_source_heads h USING(project_id,space_id,object_id)
       WHERE v.project_id=$1 AND v.space_id=$2 AND ${which} AND NOT h.revoked AND h.readers ? $5 AND ${cuttable}`;
 const readableVersion=readable('v.object_id=$3 AND v.version_id=$4');
+/** How much of a query a text has. $4..$6 are its terms, their patterns and what each weighs. */
+const scored=(text:string)=>`CROSS JOIN LATERAL (SELECT lower(normalize(${text},NFKC)) AS body OFFSET 0) n
+        CROSS JOIN LATERAL (SELECT sum(t.weight)::int AS score FROM unnest($4::text[],$5::text[],$6::int[]) AS t(term,pattern,weight)
+          WHERE CASE WHEN t.pattern IS NULL THEN position(t.term in n.body)>0 ELSE n.body ~ t.pattern END) lex`;
+interface HitRow {object_id:string;version_id:string;passage:number;text:string;score:number;digest:string;title:string|null}
+const hitOf=({scope}:ReadContext,row:HitRow):PassageHit=>({sourceRef:{...scope,domain:'source',objectId:row.object_id,versionId:row.version_id,contentDigest:row.digest},title:row.title,passage:`p${row.passage}`,text:row.text,score:row.score});
+function assertQuery(query:string,limit:number):void{
+  if(!query.trim()||query.length>MAX_QUERY||!Number.isInteger(limit)||limit<1||limit>MAX_HITS)
+    throw new KnowledgeError('PASSAGE_SEARCH_INPUT',`A query of 1..${MAX_QUERY} characters and a limit of 1..${MAX_HITS} are required`,422);
+}
 
 /** Derived rows: they can be deleted and cut again. What makes that repeatable, `passage_cut`, lives with the source version. */
 export async function migrateSourcePassages(pool:Pool):Promise<void>{await pool.query(`
@@ -70,7 +80,7 @@ const isOwnFault=(error:unknown):boolean=>{const code=(error as {code?:unknown}|
 /** Somebody else held what this needed. The same again usually goes through. */
 const BUSY=new Set<unknown>(['40001','40P01','55P03']),MAX_BUSY=3;
 export interface SkippedSource {spaceId:string;objectId:string;versionId:string;reason:string}
-export interface PgSourcePassages extends SourcePassagePort {
+export interface PgSourcePassages extends SourcePassagePort,SourceTitlePort {
   /**
    * Cuts sources that have no passages yet, a small transaction at a time. Stopping loses nothing; the next run goes on.
    * A source that cannot be cut is named in `skipped` and does not hold up the others; the next run tries it again.
@@ -104,9 +114,7 @@ export function createPgSourcePassages(pool:Pool,options:{writerGrant?:Knowledge
     [projectId,limit,skipped.map(item=>item.spaceId),skipped.map(item=>item.objectId),skipped.map(item=>item.versionId)])).rows;
   return {
     async search(context,query,limit=20){
-      assertSourceContext(context);
-      if(!query.trim()||query.length>MAX_QUERY||!Number.isInteger(limit)||limit<1||limit>MAX_HITS)
-        throw new KnowledgeError('PASSAGE_SEARCH_INPUT',`A query of 1..${MAX_QUERY} characters and a limit of 1..${MAX_HITS} are required`,422);
+      assertSourceContext(context);assertQuery(query,limit);
       const {terms,termsDropped}=planPassageQuery(query),reader=[context.scope.projectId,context.scope.spaceId,context.principal.id];
       const [{uncut:waiting}]=(await pool.query<{uncut:number}>(`WITH missing AS MATERIALIZED (SELECT h.object_id,h.head_version FROM ccl_knowledge_source_heads h
           WHERE h.project_id=$1 AND h.space_id=$2 AND NOT h.revoked AND h.readers ? $3 AND NOT EXISTS(
@@ -115,13 +123,11 @@ export function createPgSourcePassages(pool:Pool,options:{writerGrant?:Knowledge
         WHERE ${cuttable}`,reader)).rows;
       if(!terms.length)return {hits:[],uncut:waiting,termsDropped};
       // Grams only narrow the candidates down; the score decides what matches.
-      const rows=(await pool.query<{object_id:string;version_id:string;passage:number;text:string;score:number;digest:string;given:string|null;opening:string}>(`WITH hits AS (
+      const rows=(await pool.query<Omit<HitRow,'title'>&{given:string|null;opening:string}>(`WITH hits AS (
         SELECT p.object_id,p.version_id,p.passage,p.text,lex.score
         FROM ccl_knowledge_source_heads h JOIN ccl_knowledge_source_passages p
           ON p.project_id=h.project_id AND p.space_id=h.space_id AND p.object_id=h.object_id AND p.version_id=h.head_version
-        CROSS JOIN LATERAL (SELECT lower(normalize(p.text,NFKC)) AS body OFFSET 0) n
-        CROSS JOIN LATERAL (SELECT sum(t.weight)::int AS score FROM unnest($4::text[],$5::text[],$6::int[]) AS t(term,pattern,weight)
-          WHERE CASE WHEN t.pattern IS NULL THEN position(t.term in n.body)>0 ELSE n.body ~ t.pattern END) lex
+        ${scored('p.text')}
         WHERE h.project_id=$1 AND h.space_id=$2 AND NOT h.revoked AND h.readers ? $3 AND lex.score>0
           AND ccl_source_passage_grams(p.text) && ARRAY(SELECT unnest(ccl_source_passage_grams(t.spelling)) FROM unnest($7::text[]) AS t(spelling))
         ORDER BY lex.score DESC,p.object_id,p.passage LIMIT $8)
@@ -131,8 +137,20 @@ export function createPgSourcePassages(pool:Pool,options:{writerGrant?:Knowledge
           LEFT JOIN ccl_knowledge_source_features f ON f.project_id=$1 AND f.space_id=$2 AND f.object_id=hits.object_id AND f.version_id=hits.version_id
         ORDER BY hits.score DESC,hits.object_id,hits.passage`,
         [...reader,terms.map(term=>term.spellings[0]),terms.map(term=>term.pattern),terms.map(term=>term.weight),terms.flatMap(term=>term.spellings),limit])).rows;
-      return {uncut:waiting,termsDropped,hits:rows.map(row=>({sourceRef:{...context.scope,domain:'source',objectId:row.object_id,versionId:row.version_id,contentDigest:row.digest},
-        title:row.given??sourceTitle(row.opening),passage:`p${row.passage}`,text:row.text,score:row.score}))};
+      return {uncut:waiting,termsDropped,hits:rows.map(row=>hitOf(context,{...row,title:row.given??sourceTitle(row.opening)}))};
+    },
+    async searchTitles(context,query,limit,except){
+      assertSourceContext(context);assertQuery(query,limit);
+      const {terms}=planPassageQuery(query);if(!terms.length)return [];
+      return (await pool.query<HitRow>(`SELECT p.object_id,p.version_id,p.passage,p.text,lex.score,v.payload->>'contentDigest' AS digest,f.title
+        FROM ccl_knowledge_source_heads h
+          JOIN ccl_knowledge_source_features f ON f.project_id=h.project_id AND f.space_id=h.space_id AND f.object_id=h.object_id AND f.version_id=h.head_version
+          JOIN ccl_knowledge_source_passages p ON p.project_id=h.project_id AND p.space_id=h.space_id AND p.object_id=h.object_id AND p.version_id=h.head_version AND p.passage=1
+          JOIN ccl_knowledge_source_versions v ON v.project_id=h.project_id AND v.space_id=h.space_id AND v.object_id=h.object_id AND v.version_id=h.head_version
+        ${scored('f.title')}
+        WHERE h.project_id=$1 AND h.space_id=$2 AND NOT h.revoked AND h.readers ? $3 AND f.title IS NOT NULL AND lex.score>0 AND h.object_id<>ALL($7::text[])
+        ORDER BY lex.score DESC,p.object_id LIMIT $8`,
+        [context.scope.projectId,context.scope.spaceId,context.principal.id,terms.map(term=>term.spellings[0]),terms.map(term=>term.pattern),terms.map(term=>term.weight),except.map(ref=>ref.objectId),limit])).rows.map(row=>hitOf(context,row));
     },
     async passage(context,ref,id){
       if(!/^p[1-9]\d{0,4}$/.test(id))throw new KnowledgeError('PASSAGE_ID_INVALID','Expected a passage id such as p3',422);
