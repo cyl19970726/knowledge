@@ -15,7 +15,7 @@ import { COMMANDS, run, USAGE, type Outcome } from '../src/command.js';
 /** Synthetic throughout: the data is the invented rooftop garden of the contract's own demo, and the library is a server in this file. */
 const demo = createDemo(), TOKEN = `synthetic-${randomUUID()}`, purpose = 'exploration_reading', page = demo.pages[0]!, source = demo.sources[0]!, question = demo.questions.find(item => item.state === 'waiting') ?? demo.question;
 const text = '屋顶上的水，由顶楼的住户轮流接。\n\n上一次漏水以后，物业加了一层防水。';
-const lease = { id: randomUUID(), takenBy: 'finder', expiresAt: '2026-12-28T09:00:00+08:00' };
+const lease = { id: randomUUID(), takenBy: 'finder', expiresAt: '2099-12-28T09:00:00+08:00' };
 const putSource = { what: 'source', title: '楼顶接水的告示', questionId: question.id, leaseId: lease.id, features: { publisher: '合成物业', publishedAt: '2026-12-01' }, source: {
   externalIdentity: { adapterId: 'manual', externalObjectId: 'notice-1', externalVersion: '1' }, expectedSourceHead: null, sourceSchemaVersion: 'document-text@1', custody: { mode: 'managed_copy', text }, sourceKind: 'document',
   author: null, publisher: '合成物业', acquirer: 'finder', publishedAt: null, obtainedAt: '2026-12-27T09:00:00+08:00', assertionKind: 'source_claim', sourceGroups: [], anchors: [], actualCoverage: [], limitations: ['Synthetic'], rightsPolicyRef: 'synthetic-local-only' } };
@@ -132,7 +132,8 @@ test('what is done already is not sent anew, and its answer is not wiped out; wh
     const out = `${command}.json`, first = await bench.go(command, undefined, { out }), sent = bench.heard.length;
     const again = await bench.go(command, undefined, { out });
     assert.deepEqual([again.code, again.result, bench.heard.length], [0, first.result, sent], command);
-    assert.match(bench.said.at(-1)!, /already done.* name another result file/);
+    assert.match(bench.said.at(-1)!, command.startsWith('put') ? /already done.* would only get the same answer/ : /already done.* name another result file/);
+    assert.doesNotMatch(bench.said.at(-1)!, /lease/);
     for (const [name, wrong] of [['KNOWLEDGE_API_TOKEN', ''], ['KNOWLEDGE_API_URL', 'http://example.com']] as const) {
       const { code, result } = await bench.go(command, undefined, { out, env: { [name]: wrong } });
       assert.deepEqual([code, result], [1, first.result], 'whoever has no token does not lose the answer');
@@ -144,6 +145,34 @@ test('what is done already is not sent anew, and its answer is not wiped out; wh
     }
   }
   for (const command of ['search', 'read-page', 'read-source']) { const sent = bench.heard.length; await bench.go(command); await bench.go(command); assert.equal(bench.heard.length, sent + 2); }
+}));
+
+test('"no question now" is asked again, and a lease that has ended is not passed off as good', () => atBench(async bench => {
+  const taken = (assignment: unknown): Answer => (_heard, reply) => void reply.writeHead(200, { 'content-type': 'application/json' }).end(enveloped({ assignment }));
+  bench.answer = taken(null);
+  assert.deepEqual((await bench.go('take-question')).result.data, { assignment: null });
+  const { assignment } = GOOD['take-question']!.data as any;
+  bench.answer = taken({ ...assignment, lease: { ...lease, expiresAt: '2020-01-01T09:00:00+08:00' } });
+  const { result } = await bench.go('take-question');
+  assert.deepEqual([bench.heard.length, result.data.assignment.lease.id], [2, lease.id], 'a question that came later is found');
+  assert.notEqual(bench.heard[0]!.headers['idempotency-key'], bench.heard[1]!.headers['idempotency-key'], 'with the old key it would hear the old answer');
+  assert.equal((await bench.go('take-question')).code, 0);
+  assert.equal(bench.heard.length, 2);
+  assert.match(bench.said.at(-1)!, /The lease in it has ended.* name another result file/);
+}));
+
+test('an answer or a key from one library is not taken for one from another', () => atBench(async bench => {
+  const other = { KNOWLEDGE_API_URL: 'http://127.0.0.1:1' };
+  const done = (await bench.go('put-back')).result;
+  bench.answer = (_heard, reply) => void reply.destroy();
+  const open = (await bench.go('take-question', undefined, { out: 'lost.json' })).result;
+  for (const [command, out, before] of [['put-back', 'out.json', done], ['take-question', 'lost.json', open]] as const) {
+    const { code, result } = await bench.go(command, undefined, { out, env: other });
+    assert.notEqual(code, 0);
+    assert.deepEqual(result, before);
+    assert.match(bench.said.at(-1)!, new RegExp(`ANOTHER_LIBRARY[^]*${bench.env.KNOWLEDGE_API_URL}`));
+  }
+  assert.equal(bench.heard.length, 2);
 }));
 
 test('an answer that cannot be written is not lost: the same command gets it again', { skip: process.getuid?.() === 0 }, () => atBench(async bench => {
@@ -158,6 +187,10 @@ test('an answer that cannot be written is not lost: the same command gets it aga
   assert.equal(await run(args, bench.env, say), 0);
   assert.equal(new Set(bench.heard.map(({ headers }) => headers['idempotency-key'])).size, 1);
   assert.equal(JSON.parse(readFileSync(bench.out, 'utf8')).data.assignment.lease.id, lease.id);
+  writeFileSync(from, JSON.stringify(GOOD['ask']!.request)); chmodSync(bench.folder, 0o300);
+  const asked = await run(['ask', '--in', from, '--out', join(bench.folder, 'ask.json')], bench.env, say);
+  chmodSync(bench.folder, 0o700);
+  assert.equal(asked, 0, 'a folder that cannot be opened for the last step is still written to');
 }));
 
 test('after a lost answer the same command goes on with the same key, however often it takes', () => atBench(async bench => {
@@ -173,7 +206,7 @@ test('after a lost answer the same command goes on with the same key, however of
     assert.equal((await bench.go('take-question', undefined, { env })).code, 2, 'not getting through settles nothing');
     assert.deepEqual(held(), [key, 'unknown']);
   }
-  for (const answer of [refuse(401, 'UNAUTHORIZED', 'Authenticated token required'), refuse(409, 'KNOWLEDGE_WRITER_REVOKED', 'This writer is shut out'), refuse(503, 'BUSY', 'Come back later', { retryable: true })]) {
+  for (const answer of [refuse(401, 'UNAUTHORIZED', 'Authenticated token required'), refuse(409, 'KNOWLEDGE_WRITER_REVOKED', 'This writer is shut out'), refuse(409, 'IDEMPOTENCY_CONFLICT', 'Same key has different input'), refuse(503, 'BUSY', 'Come back later', { retryable: true })]) {
     bench.answer = answer;
     const { code, result } = await bench.go('take-question');
     assert.deepEqual([code, held()], [2, [key, 'unknown']]);
@@ -198,7 +231,7 @@ test('after a lost answer the same command goes on with the same key, however of
   bench.answer = refuse(409, 'QUESTION_LEASE_INVALID', 'This lease has ended; take again with a new key', { retryable: true });
   const ended = await bench.go('take-question', undefined, { out: 'slept.json' });
   assert.deepEqual([ended.code, ended.result.key], [1, slept.result.key]);
-  assert.match(ended.result.error.next, /^The question was taken, but the lease has ended .* Run the same command again to take the next one/);
+  assert.match(ended.result.error.next, /^A question was taken, but its lease has ended .* Run the same command again to take the next one/);
   bench.answer = good;
   assert.notEqual((await bench.go('take-question', undefined, { out: 'slept.json' })).result.key, slept.result.key);
 
@@ -257,6 +290,9 @@ test('the token is never repeated: not from the command line, not from its file,
   bench.answer = refuse(401, 'UNAUTHORIZED', `Who is Bearer ${TOKEN}?`);
   const echoed = await bench.go('search');
   assert.equal(echoed.result.error.message, 'Who is Bearer [token]?');
+  bench.answer = (_heard, reply) => void reply.writeHead(400, { 'content-type': 'text/html' }).end(`${'x'.repeat(980)}${TOKEN}`);
+  await bench.go('search');
+  assert.ok(!written().includes(TOKEN.slice(0, 15)), 'nor half of it, where a long answer is cut short');
   assert.equal(await run(['search', '--token', TOKEN, '--in', 'a', '--out', bench.out], bench.env, line => bench.said.push(line)), 1);
   assert.ok(bench.said.at(-1)!.includes(USAGE));
   writeFileSync(file, `${TOKEN}\n`); chmodSync(file, 0o644);
@@ -292,7 +328,7 @@ test('what it is not told clearly, it does not guess', () => atBench(async bench
   writeFileSync(from, JSON.stringify(GOOD['search']!.request));
   for (const args of [[], ['search'], ['search', '--in', from]]) assert.equal(await run(args, bench.env, say), 1, args.join(' '));
   for (const args of [['map', '--in', from], ['search', 'ask', '--in', from], ['search', '--in', from, '--wait'], ['search']]) {
-    writeFileSync(bench.out, JSON.stringify({ command: 'search', key: null, request: 'older', ok: true, data: {} }));
+    writeFileSync(bench.out, JSON.stringify({ command: 'search', library: null, key: null, request: 'older', ok: true, data: {} }));
     assert.equal(await run([...args, '--out', bench.out], bench.env, say), 1, args.join(' '));
     assert.equal(JSON.parse(readFileSync(bench.out, 'utf8')).error.code, 'ARGUMENTS_WRONG', 'the older result is gone');
   }

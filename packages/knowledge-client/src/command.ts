@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, fsyncSync, openSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, fsyncSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -40,10 +40,10 @@ export interface Refusal {
   reply?: unknown;
 }
 /**
- * What `--out` holds. It is written before the request goes out and again when it is over, so an older result is never taken for this one.
- * `command` is null when none was named, `key` for what only reads, `request` as long as there is no request to speak of.
+ * What `--out` holds. It is written before the request goes out and again when it is over.
+ * `command` is null when none was named, `library` as long as no address was read, `key` for what only reads, `request` as long as there is no request to speak of.
  */
-export type Outcome = { command: string | null; key: string | null; request: string | null } & ({ ok: true; observedAt: string; warnings: string[]; data: unknown } | { ok: false; error: Refusal });
+export type Outcome = { command: string | null; library: string | null; key: string | null; request: string | null } & ({ ok: true; observedAt: string; warnings: string[]; data: unknown } | { ok: false; error: Refusal });
 
 class Refused extends Error {
   constructor(readonly refusal: Refusal) { super(refusal.message); }
@@ -115,10 +115,12 @@ const post = (url: URL, headers: Record<string, string>, body: string, waitMs: n
 
 /** The library marks every clash as worth another try, but a lease that has ended or a version that has moved on stays that way. */
 const CLASH = 'Nothing was stored. This clashes with what the library holds now, such as a lease that has ended or a newer version: get that first, then send a corrected request.';
-/** Asked again with its old key, the library no longer hands out a lease that has ended. The question is back in line. */
-const EXPIRED = 'The question was taken, but the lease has ended since and the question is back in line. Run the same command again to take the next one.';
+/** Asked again with its old key, the library no longer hands out a lease that has ended. By then someone else may hold the question. */
+const EXPIRED = 'A question was taken, but its lease has ended since and it went back in line. Run the same command again to take the next one.';
 /** The library's own right to write is gone. It says so before it looks at the key or at the request. */
 const SHUT_OUT = 'KNOWLEDGE_WRITER_REVOKED';
+/** Neither of these tells that an earlier try was not done. The second is only said of a key under which something was done. */
+const SETTLES_NOTHING: ReadonlySet<string> = new Set([SHUT_OUT, 'IDEMPOTENCY_CONFLICT']);
 const AGAIN = 'Run the same command again: it is never done twice.';
 function whatNext(commitStatus: ApiError['commitStatus'], retryable: boolean): string {
   if (commitStatus === 'unknown') return `Nobody knows whether it was done. ${AGAIN} If it goes on failing, tell whoever runs the library.`;
@@ -147,7 +149,8 @@ async function send(name: PortName, settings: { url: URL; scope: Scope; token: s
     const commitStatus = key === null ? 'not_committed' as const : 'unknown' as const;
     throw new Refused({ code: 'REPLY_LOST', message: error.code === 'ABORT_ERR' ? `No reply within ${waitMs / 1000} seconds` : `The connection broke before the reply was in (${error.code ?? error.name})`, cells: [], commitStatus, next: whatNext(commitStatus, true) });
   });
-  if (reply.status !== 200) throw new Refused(refusalOf(name, reply.status, reply.text));
+  // Hidden before anything is cut short, or half of it could stay.
+  if (reply.status !== 200) throw new Refused(refusalOf(name, reply.status, reply.text.replaceAll(token, '[token]')));
   const heard = parseJson(reply.text), read = EnvelopeV2Schema<z.ZodTypeAny>(V2_PORTS[name].result).safeParse(heard), theirs = read.data?.effectiveScope;
   if (!read.success || theirs?.projectId !== scope.projectId || theirs.spaceId !== scope.spaceId)
     throw new Refused({ code: 'REPLY_NOT_UNDERSTOOD', message: read.success ? 'The reply is about another project or space' : 'The reply does not keep to the contract this command was built with',
@@ -163,17 +166,24 @@ function readArguments(argv: readonly string[]) {
   return { name: positionals.length === 1 ? COMMANDS.get(positionals[0]!) ?? null : null, from: given(values.in), out: given(values.out), clear: Object.entries(values).every(([option, value]) => Object.hasOwn(OPTIONS, option) && given(value)) };
 }
 
-const HeldSchema = z.looseObject({ ok: z.boolean(), command: z.string().nullable(), key: z.string().regex(/^[\x21-\x7e]{1,200}$/).nullable(), request: z.string().nullable(), error: z.looseObject({ commitStatus: CommitStatusSchema }).optional() });
+const HeldSchema = z.looseObject({ ok: z.boolean(), command: z.string().nullable(), library: z.string().nullable(), key: z.string().regex(/^[\x21-\x7e]{1,200}$/).nullable(), request: z.string().nullable(),
+  data: z.unknown().optional(), error: z.looseObject({ commitStatus: CommitStatusSchema }).optional() });
+const TakenSchema = z.looseObject({ assignment: z.looseObject({ lease: z.looseObject({ expiresAt: z.string() }) }).nullable() });
+interface Kept { key: string; request: string; library: string | null; done: boolean; leaseEnded: boolean }
 /**
  * What the file named by `--out` holds already. `free`: nothing, or a result of this command; anything else, such as the request or the token, is never written over.
- * `kept`: a request with a key that was done, or that went out and was never settled. It is not sent anew, and no other one may wipe it out:
- * with it would go the key, or the only lease on a question.
+ * `kept`: a request with a key that was done, or that went out and was never settled. The first is not sent again, the second goes on with its key, and
+ * no other request may wipe either out: with it would go the key, or the only lease on a question. "There is no question now" is not kept: it holds
+ * nothing to lose, and it has to be asked again.
  */
-function readHeld(out: string | null): { free: boolean; kept: { key: string; request: string; done: boolean } | null } {
+function readHeld(out: string | null): { free: boolean; kept: Kept | null } {
   let text = '';
   try { text = out ? readFileSync(out, 'utf8') : ''; } catch (error) { return { free: (error as NodeJS.ErrnoException).code === 'ENOENT', kept: null }; }
-  const held = HeldSchema.safeParse(parseJson(text)).data, { key, request, ok: done = false, error } = held ?? {};
-  return { free: !text.trim() || held !== undefined, kept: key && request && (done || error && error.commitStatus !== 'not_committed') ? { key, request, done } : null };
+  const held = HeldSchema.safeParse(parseJson(text)).data, free = !text.trim() || held !== undefined;
+  if (!held?.key || !held.request) return { free, kept: null };
+  const { key, request, library, ok: done, error, data, command } = held, taken = done && command === 'take-question' ? TakenSchema.safeParse(data).data : undefined;
+  if (done ? taken?.assignment === null : !error || error.commitStatus === 'not_committed') return { free, kept: null };
+  return { free, kept: { key, request, library, done, leaseEnded: Date.parse(taken?.assignment?.lease.expiresAt ?? '') <= Date.now() } };
 }
 /**
  * What is put back is known by what it says, so the same file is the same sending even when the result file is gone; the contract has already put
@@ -181,21 +191,24 @@ function readHeld(out: string | null): { free: boolean; kept: { key: string; req
  */
 const newKey = (name: PortName, request: string) => !KEYED.has(name) ? null : name === 'putBack' ? `put-back-${request}` : `${V2_PORTS[name].path.slice(1)}-${randomUUID()}`;
 
+/** What is put back or proposed twice stays one, whatever file it is sent from. */
+const ONCE_MORE: Partial<Record<PortName, string>> = { ask: 'To ask once more, name another result file.', takeQuestion: 'To take another question, name another result file.' };
+
 /** 0: done. 1: not done, and nothing was stored. 2: it may have been done, or only half. After 1 and 2 the result says what to do next. */
 export async function run(argv: readonly string[], env: NodeJS.ProcessEnv, say: (line: string) => void, waitMs = WAIT_MS): Promise<0 | 1 | 2> {
   const { name, from, out, clear } = readArguments(argv), command = name && V2_PORTS[name].path.slice(1), { free, kept } = readHeld(out), open = kept && !kept.done;
-  let token: string | null = null, key: string | null = null, request: string | null = null;
+  let token: string | null = null, library: string | null = null, key: string | null = null, request: string | null = null;
   const hide = (text: string) => token === null ? text : text.replaceAll(token, '[token]');
   const write = (outcome: { ok: true; observedAt: string; warnings: string[]; data: unknown } | { ok: false; error: Refusal }) => {
     if (!out || !free) return;
     const part = `${out}.${process.pid}.part`;
-    writeFileSync(part, hide(`${JSON.stringify({ command, key, request, ...outcome } satisfies Outcome, null, 2)}\n`), { flush: true }); renameSync(part, out);
-    // The key has to outlive a power cut as well, and so does the name of the file that holds it.
-    const folder = openSync(dirname(out), 'r'); try { fsyncSync(folder); } finally { closeSync(folder); }
+    try { writeFileSync(part, hide(`${JSON.stringify({ command, library, key, request, ...outcome } satisfies Outcome, null, 2)}\n`), { flush: true }); renameSync(part, out); } catch (error) { rmSync(part, { force: true }); throw error; }
+    // The key has to outlive a power cut as well, and so does the name of the file that holds it. Not every system lets a folder be opened for that; the file is written all the same.
+    try { const folder = openSync(dirname(out), 'r'); try { fsyncSync(folder); } finally { closeSync(folder); } } catch { /* as good as it gets here */ }
   };
   const refuse = ({ ...error }: Refusal): 1 | 2 => {
     // Only a library that looked the key up settles an earlier try. It does so before it finds a clash or a cell it cannot follow, but not before it finds its own writer shut out.
-    if (open && error.commitStatus === 'not_committed' && !([409, 422].includes(error.httpStatus ?? 0) && error.code !== SHUT_OUT)) Object.assign(error, { commitStatus: 'unknown', next: key === null
+    if (open && error.commitStatus === 'not_committed' && !([409, 422].includes(error.httpStatus ?? 0) && !SETTLES_NOTHING.has(error.code))) Object.assign(error, { commitStatus: 'unknown', next: key === null
       ? 'Nothing was sent. The file named by --out holds a request that went out before and is not settled: put right what is named here and run that one again, or name another file.'
       : 'This request went out before, and this answer does not settle whether it was done. Leave the request as it is, put right what is named here, and run the same command again. If it goes on failing, tell whoever runs the library.' });
     if (kept?.done) error.next = 'Nothing was sent. The file named by --out keeps the answer it already holds: put right what is named here, or name another file.';
@@ -205,14 +218,16 @@ export async function run(argv: readonly string[], env: NodeJS.ProcessEnv, say: 
     return error.commitStatus === 'not_committed' ? 1 : 2;
   };
   if (!name || !from || !out || !clear) return refuse(notSent('ARGUMENTS_WRONG', USAGE).refusal);
-  if (!free) return refuse(notSent('RESULT_UNWRITABLE', 'The file named by --out holds something that is not a result of this command, and is left as it is').refusal);
+  if (!free) return refuse(notSent('RESULT_UNWRITABLE', 'The file named by --out cannot be read, or holds something that is not a result of this command. It is left as it is').refusal);
   try {
     token = readToken(env);
     const url = readAddress(env), scope = readScope(env), input = V2_PORTS[name].request.safeParse(withDigest(readRequest(from)));
     if (!input.success) throw notSent('REQUEST_WRONG', 'The request does not keep to the contract', cellsOf(input.error.issues as Issue[]));
     const wanted = sha256(JSON.stringify({ command, scope, input: input.data }));
+    library = url.origin;
+    if (kept && kept.library !== library) throw notSent('ANOTHER_LIBRARY', `The file named by --out is about the library at ${kept.library}, and KNOWLEDGE_API_URL names another one`);
     if (kept && kept.request !== wanted) throw notSent(kept.done ? 'EARLIER_ANSWER_KEPT' : 'EARLIER_STILL_OPEN', 'The file named by --out holds another request');
-    if (kept?.done) { say(`${command}: already done, and nothing was sent. The answer is in the file named by --out. To do it once more, name another result file.`); return 0; }
+    if (kept?.done) { say(`${command}: already done, and nothing was sent. The answer is in the file named by --out.${kept.leaseEnded ? ' The lease in it has ended.' : ''} ${ONCE_MORE[name] ?? 'The same request would only get the same answer.'}`); return 0; }
     request = wanted; key = kept?.key ?? newKey(name, wanted);
     const commitStatus = key === null ? 'not_committed' as const : 'unknown' as const;
     try { write({ ok: false, error: { code: 'NO_REPLY_YET', message: 'The request went out and no reply has come in yet', cells: [], commitStatus, next: whatNext(commitStatus, true) } });
