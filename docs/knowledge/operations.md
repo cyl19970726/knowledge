@@ -91,10 +91,10 @@ Worker 的维护模式须显式开启，并提供确定的项目、空间、用�
 | --- | --- |
 | `KNOWLEDGE_CLAUDE_LOCAL_ENABLED` | `1` 时启用。 |
 | `KNOWLEDGE_CLAUDE_LOCAL_LEDGER_FILE` | 必填，绝对路径。每次调用记一笔：角色、模型、用时、字数、按标价折合的美元（只作参考）。不记资料内容。API 和审阅 agent 要填同一个文件，上限才是合起来算的。 |
-| `KNOWLEDGE_CLAUDE_LOCAL_CALLS_PER_ROUND` / `..._CALLS_PER_DAY` / `..._SECONDS_PER_CALL` | 一圈最多几次、一天最多几次（按 UTC 日）、一次最长几秒。默认 40、200、180。做一截原件要先留出 14 次，40 次一圈能做两截。 |
-| `KNOWLEDGE_CLAUDE_LOCAL_MODELS` | 按角色换模型，只收全名 `claude-haiku-5-5` 和 `claude-sonnet-5-6`，例如 `ask=claude-sonnet-5-6`；写简称启动就报错，错误里有该填的全名。审稿 `review_agent`、提判断 `claim_write`、画箭头的再审一道 `arrow_review`、审归位 `place_review`，答问题时拆问题的 `ask_split`、审句子的 `ask_review`，默认用 `claude-sonnet-5-6`；其余用 `claude-haiku-5-5`，填每段听谁说的 `source_read`、比数法 `number_compare`、审判断 `claim_review`、给箭头归位 `place_write`、答问题的 `ask_write` 也在里面。写页和审稿、提判断和审判断、归位和审归位，哪一对设成同一个，启动就报错，除非这个进程管的每个分库都写在下面的 `KNOWLEDGE_REVIEW_SAME_MODEL_SPACES` 里。审判断和画箭头的再审一道、答问题和审句子，这两对也不能是同一个，分库放开了也不行。 |
+| `KNOWLEDGE_CLAUDE_LOCAL_CALLS_PER_ROUND` / `..._CALLS_PER_DAY` / `..._SECONDS_PER_CALL` | 一圈最多几次、一天最多几次（按 UTC 日）、一次最长几秒。默认 40、200、180。做一截原件要先留出 14 次；一圈配到 22 次以上的，最后还留 8 次写答案。40 次一圈能做满两截。 |
+| `KNOWLEDGE_CLAUDE_LOCAL_MODELS` | 按角色换模型，只收全名 `claude-haiku-5-5` 和 `claude-sonnet-5-6`，例如 `ask=claude-sonnet-5-6`；写简称启动就报错，错误里有该填的全名。审稿 `review_agent`、提判断 `claim_write`、画箭头的再审一道 `arrow_review`、审归位 `place_review`、写一句答案 `conclude_write`，答问题时拆问题的 `ask_split`、审句子的 `ask_review`，默认用 `claude-sonnet-5-6`；其余用 `claude-haiku-5-5`，填每段听谁说的 `source_read`、比数法 `number_compare`、审判断 `claim_review`、给箭头归位 `place_write`、审一句答案 `conclude_review`、答问题的 `ask_write` 也在里面。写页和审稿、提判断和审判断、归位和审归位、写答案和审答案，哪一对设成同一个，启动就报错，除非这个进程管的每个分库都写在下面的 `KNOWLEDGE_REVIEW_SAME_MODEL_SPACES` 里。审判断和画箭头的再审一道、答问题和审句子，这两对也不能是同一个，分库放开了也不行。 |
 | `KNOWLEDGE_CLAUDE_LOCAL_COMMAND` | 命令的位置，默认 `claude`。 |
-| `KNOWLEDGE_CLAUDE_ROLES` | 同上表，但不含 `model_call`：通用模型调用只走 API。多出 `source_read,claim_write,number_compare,claim_review,arrow_review,place_write,place_review`，把原件变成判断、再接到图上用的，要就七个一起要，以前写了前五个的，升级时把后两个补上，不然不启动，见下面“谁写判断，谁审判断”；还有 `ask_split,ask_write,ask_review`，第二版的 `/ask` 用的，要就三个一起要，只写一两个启动就报错。这三个还没拿真模型考过，默认不开：这一格不填，别的都开，就是没有它们。填了就只开写出来的，要加这三个，把在用的也一起写上。 |
+| `KNOWLEDGE_CLAUDE_ROLES` | 同上表，但不含 `model_call`：通用模型调用只走 API。多出 `source_read,claim_write,number_compare,claim_review,arrow_review,place_write,place_review,conclude_write,conclude_review`，把原件变成判断、接到图上、再写成一句答案用的，要就九个一起要。以前写了前五个或前七个的，升级时把后面的补上，不然不启动；退回旧版以前，先把旧版没有的去掉。见下面“谁写判断，谁审判断”；还有 `ask_split,ask_write,ask_review`，第二版的 `/ask` 用的，要就三个一起要，只写一两个启动就报错。这三个还没拿真模型考过，默认不开：这一格不填，别的都开，就是没有它们。填了就只开写出来的，要加这三个，把在用的也一起写上。 |
 
 **从写简称的旧版升上来：**
 
@@ -164,7 +164,7 @@ KNOWLEDGE_TEST_CLAUDE_COMMAND="$(command -v claude)" node --import tsx --test pa
 
 这时原件只存着。要让它们自己变成判断，再加三样：
 
-- 本机的命令开着（见上面“改用本机的 `claude` 命令”），`source_read`、`claim_write`、`number_compare`、`claim_review`、`arrow_review`、`place_write`、`place_review` 七个角色都在。只去掉几个就不启动，报错里写明缺哪个；七个都去掉，原件只存着。走 API 的那条路只有一个模型，还做不了。
+- 本机的命令开着（见上面“改用本机的 `claude` 命令”），`source_read`、`claim_write`、`number_compare`、`claim_review`、`arrow_review`、`place_write`、`place_review`、`conclude_write`、`conclude_review` 九个角色都在。只去掉几个就不启动，报错里写明缺哪个；九个都去掉，原件只存着。走 API 的那条路只有一个模型，还做不了。
 - 两个主体登记的 `model`，和 `claim_write`、`claim_review` 实际用的一样，不一样就不启动。写的人要有 `sources:features`，也要在能读原件的名单里。
 - `KNOWLEDGE_MODEL_DISCLOSURE_RIGHTS_POLICY_IDS` 写明哪些使用规则的原件准给模型看。没写到的不送，那份活记成没做成。
 
