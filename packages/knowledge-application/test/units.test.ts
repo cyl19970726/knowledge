@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {MONEY_IN_FRONT,sameKind,unitAround,wayOf} from '../src/units.ts';
+import {MONEY_IN_FRONT,sameKind,sizesOf,unitAround,wayOf} from '../src/units.ts';
 
 const words=(row:string)=>row.split('|');
 test('what a number is measured in: every word for it, and how much of the plain unit it is',()=>{
@@ -37,4 +37,14 @@ test('whether something went up or down by a number: every word for it, before a
   for(const [before,way] of [['为 -',-2],['为 −',-2],['为 –',-2],['负',-2],['负 ',-2],['+',1],['3-',0],['5%-',0],['(a)-',0],['GPT-',0],['十-',0],['百-',0],['千-',0],['万-',0],['亿-',0],['年-',0],['月-',0],['日-',0],['号-',0],['台-',0],['个-',0],['家-',0],['元-',0],['',0],['有 ',0]] as const)assert.equal(wayOf(before,''),way,before);
   // The word that begins first says it, and what stands before counts before what comes after.
   for(const [before,after,way] of [['减亏','',1],['负增长','',-1],['下降',' 增长',-1],['增长',' 下降',1],['downfall ','',0],['update ','',0]] as const)assert.equal(wayOf(before,after),way,`${before} 5%${after}`);
+});
+test('what something costs for one of is read behind the number and before it, where it can be measured',()=>{
+  const per=(before:string,after:string)=>{const {unit,by,per}=unitAround(before,after);return [unit?.per?.kind??null,unit?.per?.size??null,by,per];};
+  for(const [before,after,...is] of [['','元/千瓦时','Wh',1e3,'元/千瓦时',''],['',' 元 / 兆瓦时，','Wh',1e6,' 元 / 兆瓦时',''],['$','/MWh','Wh',1e6,'/MWh',''],['$',' per MWh','Wh',1e6,' per MWh',''],['','美元每吨','g',1e6,'美元每吨',''],['','元/万吨','g',1e10,'元/万吨',''],['','元/萬噸','g',1e10,'元/萬噸',''],['','元/度','Wh',1e3,'元/度',''],['','元/度电','Wh',1e3,'元/度电',''],['',' cents per kWh','Wh',1e3,' cents per kWh',''],['',' MB/W','W',1,' MB/W',''],
+    ['每千瓦时','元','Wh',1e3,'元','/千瓦时'],['每度约 ','元','Wh',1e3,'元','/度'],['每万吨','元','g',1e10,'元','/万吨'],['每 千瓦造价 ','元','W',1e3,'元','/千瓦'],['每千瓦 $','','W',1e3,'','/千瓦'],['每吨用电 ','千瓦时','g',1e6,'千瓦时','/吨'],
+    ['每箱','元/吨','g',1e6,'元/吨',''],['每千瓦','元/吨','g',1e6,'元/吨','']] as const)assert.deepEqual(per(before,after),is,`${before}5${after}`);
+  for(const [before,after,by] of [['','元/箱','元'],['','元/天','元'],['','元','元'],['','元/100 千瓦时','元'],['','MW/200MWh','MW'],['每箱','元','元'],['每年','元','元'],['每千瓦 3 台，','元','元'],['每千瓦，','元','元'],['每一二三四五六七八九十千瓦','元','元'],['','元 permanent W','元'],['每千瓦每年','元','元'],['','度/吨',''],['每千瓦','台','']] as const)assert.deepEqual(per(before,after),[null,null,by,''],`${before}5${after}`);
+  const one=(kind:string,size=1,per?:{kind:string;size:number})=>({kind,size,...per?{per}:{}}),kWh={kind:'Wh',size:1e3},MWh={kind:'Wh',size:1e6},ton={kind:'g',size:1e6};
+  assert.deepEqual([sameKind(one('USD',1,kWh),one('USD',1,MWh)),sameKind(one('USD',1,kWh),one('USD',1,ton)),sameKind(one('USD',1,kWh),one('USD')),sameKind(one('USD'),one('USD',1,ton)),sameKind(one('USD',1,kWh),one('EUR',1,kWh))],[true,false,true,true,false]);
+  assert.deepEqual([sizesOf(one('W',1e6,kWh),one('W',1e3,MWh)),sizesOf(one('W',1e6,kWh),one('W',1e3)),sizesOf(one('W',1e6),one('W',1e3,MWh)),sizesOf(one('W',1e6),one('W',1e3))],[[1e3,1e-3],[1e6,1e3],[1e6,1e3],[1e6,1e3]]);
 });

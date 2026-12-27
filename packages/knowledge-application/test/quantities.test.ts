@@ -335,3 +335,7 @@ test('two ways to say it roughly are held against each other as well',()=>{
   const cell=(unit:string,text:string)=>missing({words:[],amounts:[unit],spans:[],due:null},text).length;
   assert.deepEqual([cell('2025 年','2025 年停的'),cell('2025 年','2024 年停的'),cell('2025 年','2025 财年停的'),cell('2025 年','2025 年 3 月停的'),cell('80 万箱（占全国 35%）','80 万箱，占 35%'),cell('80 万箱（占全国 35%）','80 万箱'),cell('80 万箱（占全国 35%）','占 35%')],[0,1,1,0,0,1,1]);
 });
+test('0.38 元 for a kWh are not 0.38 元 for a MWh, and whoever is asked hears for how much of it',()=>{
+  for(const [said,text,...asked] of [['0.38 元/千瓦时','0.38 元/兆瓦时','0.38 元/千瓦时'],['每千瓦时 0.38 元','每兆瓦时 0.38 元','0.38 元/千瓦时'],['$40/MWh','$40/kWh','$40/MWh'],['40 美元/兆瓦时','$40 per MWh'],['400 元/兆瓦时','0.4 元/千瓦时'],['0.38 元/度','每千瓦时 0.38 元'],['5 元/千克','5 元/克','5 元/千克'],['5 元/吨','5 元/千瓦','5 元/吨'],['5 元/吨','5 元/箱'],['5 元/吨','5 元'],['5 元','5 元/吨'],['30-40 美元/兆瓦时','30-40 美元/千瓦时','30 美元/兆瓦时','40 美元/兆瓦时']] as const)assert.deepEqual(missing(said,text),asked,`${said} in ${text}`);
+  for(const [said,quote,text,is] of [['0.38 元/千瓦时','0.38 元','每兆瓦时 0.38 元',false],['0.38 元/千瓦时','0.38','每千瓦时 0.38 元',true],['0.38 元/千瓦时','0.38','0.38 元/兆瓦时',false],['0.4 元/千瓦时','380 元','380 元/兆瓦时',true],['0.4 元/千瓦时','380 元','380 元/千瓦时',false]] as const)assert.equal(maySay(said,quote,{text,publishedAt:OUT}),is,`${said} by ${quote} in ${text}`);
+});

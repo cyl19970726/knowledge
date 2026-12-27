@@ -6,7 +6,9 @@ export interface Unit {
   /** What it measures: W, Wh, B, USD, % and so on. Two with a stroke between them may be either: ¥ is CNY/JPY. */
   kind:string;
   /** How much of the plain unit one of it is: a GW is 1e9 W. */
-  size:number}
+  size:number;
+  /** What it is said for one of: 元/千瓦时, $ per MWh. Only what can be measured, for a price per box may be one per day in other words. */
+  per?:Unit}
 
 const named=<T>(table:Readonly<Record<string,T>>)=>(word:string)=>table[word.toLowerCase().replace(/\s+/gu,' ')],anyOf=(table:object)=>Object.keys(table).sort((a,b)=>b.length-a.length).map(word=>word.replace(/[$.]/gu,'\\$&').replaceAll(' ','\\s+')).join('|');
 /** Whose dollar or whose 元 it is, a text of one country seldom says. */
@@ -34,18 +36,39 @@ function english(after:string):[Unit,string]|null{
   if(!before&&/^(?:b|bps|v|j|ops)$/u.test(word)||!before&&base==='w'||word==='v'&&!/^[km]$/iu.test(before)||word==='ops'&&base!=='OPS')return null;
   return [{kind,size:before==='m'&&/^[A-Z]/u.test(base)?1e-3:before?EN_SIZES[before.toLowerCase()]!:1},text];
 }
-/** What a number is measured in, by what stands before and after it, and the words that say so. */
-export function unitAround(before:string,after:string):{unit:Unit|null;lead:string;by:string}{
-  const money=MONEY_AFTER.exec(after),said=money&&(money[1]?named(MONEY_NAMES)(money[1]):named(MONEY_WORDS)(money[2]!));
-  if(said)return {unit:{kind:said,size:1},lead:'',by:money[0]};
-  const front=MONEY_BEFORE.exec(before),sign=front&&(front[1]?named(MONEY_NAMES)(front[1]):front[2]?named(MONEY_SIGNS)(front[2]):named(MONEY_WORDS)(front[3]!));
-  if(sign)return {unit:{kind:sign,size:1},lead:front[0],by:''};
+interface Around {unit:Unit|null;lead:string;by:string}
+/** What comes after a number, but for money. */
+function measured(after:string):Around{
   const whole=WHOLE_AFTER.exec(after);if(whole)return {unit:whole[1]?WHOLE[whole[1]]!:named(EN_WHOLE)(whole[2]!)!,lead:'',by:whole[0]};
   const zh=ZH.exec(after);if(zh)return {unit:{kind:ZH_BASES[zh[2]!]!,size:zh[1]?ZH_SIZES[zh[1]]!:1},lead:'',by:zh[0]};
   const small=SMALL.exec(after);if(small)return {unit:{kind:small[1]?'m':'g',size:SMALL_SIZES[small[1]??small[2]!]??1e-6},lead:'',by:small[0]};
   const found=english(after);return found?{unit:found[0],lead:'',by:found[1]}:{unit:null,lead:'',by:''};
 }
-export const sameKind=(a:Unit,b:Unit)=>a.kind.split('/').some(kind=>b.kind.split('/').includes(kind));
+function counted(before:string,after:string):Around{
+  const money=MONEY_AFTER.exec(after),said=money&&(money[1]?named(MONEY_NAMES)(money[1]):named(MONEY_WORDS)(money[2]!));
+  if(said)return {unit:{kind:said,size:1},lead:'',by:money[0]};
+  const front=MONEY_BEFORE.exec(before),sign=front&&(front[1]?named(MONEY_NAMES)(front[1]):front[2]?named(MONEY_SIGNS)(front[2]):named(MONEY_WORDS)(front[3]!));
+  if(sign)return {unit:{kind:sign,size:1},lead:front[0],by:''};
+  return measured(after);
+}
+const PER=/^\s*(?:\/|每|per\b)\s*/iu,PER_BEFORE=/每([^\d每，。、；：,;:]{1,12})$/u;
+/** 度 alone is one of electricity only where something costs so much for each. */
+function perOne(text:string):Around{
+  const [,many='',of='']=/^(万|萬)?(.*)$/su.exec(text)!,{unit,by}=/^度(?!电|電)/u.test(of)?{unit:{kind:'Wh',size:1e3},by:'度'}:measured(of);
+  return {unit:unit&&{...unit,size:unit.size*(many?1e4:1)},lead:'',by:many+by};
+}
+/** What a number is measured in, by what stands before and after it, and the words that say so. `per`: the words for what it is said for one of, where they stand before the number. */
+export function unitAround(before:string,after:string):Around&{per:string}{
+  const {unit,lead,by}=counted(before,after);if(!unit)return {unit,lead,by,per:''};
+  const rest=after.slice(by.length),[mark]=PER.exec(rest)??[],under=mark===undefined?null:perOne(rest.slice(mark.length));
+  if(under?.unit)return {unit:{...unit,per:under.unit},lead,by:`${by}${mark}${under.by}`,per:''};
+  const over=perOne((PER_BEFORE.exec(before.slice(0,before.length-lead.length))?.[1]??'').trimStart());
+  return over.unit?{unit:{...unit,per:over.unit},lead,by,per:`/${over.by.trim()}`}:{unit,lead,by,per:''};
+}
+/** Whether they measure the same; what one of the two does not say speaks against nothing. */
+export const sameKind=(a:Unit,b:Unit):boolean=>a.kind.split('/').some(kind=>b.kind.split('/').includes(kind))&&(!a.per||!b.per||sameKind(a.per,b.per));
+/** How large each of them is beside the other. */
+export const sizesOf=(a:Unit,b:Unit):[number,number]=>a.per&&b.per?[a.size/a.per.size,b.size/b.per.size]:[a.size,b.size];
 
 // ---------------------------------------------------------------- up or down
 

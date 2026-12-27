@@ -7,7 +7,7 @@ import type {ReadContext} from './index.ts';
 import type {CapabilityContext} from './sources.ts';
 import {MAX_QUERY_CHARS,type SourcePassagePort} from './source-reading.ts';
 import type {SourceFeaturePort} from './source-features.ts';
-import {addsNothing,asChecked,bothWays,checkedAs,countedApart,createDesk,deskSource,distinct,draftClaim,heldAgainst,judgeVerdict,notHeldAgainst,opposed,passageNamed,plain,quoteIsThere,saidAlready,sentenceOf,
+import {asChecked,bothWays,checkedAs,countedApart,createDesk,deskSource,distinct,draftClaim,heldAgainst,heldAsNew,judgeVerdict,notHeldAgainst,opposed,passageNamed,plain,quoteIsThere,saidAlready,sentenceOf,
   type Alike,type Checked,type CheckedDraft,type Comparison,type Desk,type DeskSource,type Judgement,type Misfit,type Problem,type Proposal,type ProposedClaim,type Reading,type Verdict} from './claim-writing.ts';
 
 /** What a reviewer gets for one claim: the words as they would be stored, and nothing about who wrote them or why. */
@@ -235,7 +235,7 @@ export function createSourceDigest(options:SourceDigestOptions){
       // Claims that are not what was looked at before, or lean on such a one, and the passages over which those that changed had been sent back.
       const ready:Item[]=[],renewed=new Map<string,ReadonlySet<string>>();
       for(const each of inOrder(claims)){
-        const given=addsNothing(each,desk)?{...each,old:null}:each;
+        const given=heldAsNew(each,desk);
         const {there:twice,alike}=saidAlready(pointed(given),library,desk),proposed:ProposedClaim=twice?{...given,old:{claim:desk.know(twice),how:'same'}}:pointed(given);
         const said=heard.get(proposed.id),asItWas=said!==undefined&&wholeOf(said.as)===wholeOf(proposed),beneath=leaningOn({old:proposed.old,because:given.because}).flatMap(base=>renewed.get(base)??[]);
         if(!asItWas||beneath.length)renewed.set(proposed.id,new Set([...asItWas?[]:said?.problems.flatMap(({at})=>at??[])??[],...beneath.flatMap(passages=>[...passages])]));

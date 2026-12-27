@@ -254,10 +254,16 @@ const cellsOf=({kind,scope,happened,due,drives,number,forecast,view}:Beside):Rec
   ...kind==='forecast'?{看什么:forecast?.lookAt,去哪看:forecast?.where,怎样算对:forecast?.countsAsTrue,怎样算错:forecast?.countsAsFalse,谁说的:forecast?.saidBy,说有几成:forecast?.saidOdds?.toString()}:{},
   ...kind==='view'?{谁说的:view?.saidBy}:{},
 }).flatMap(([name,value])=>{const said=sentenceOf(value??'');return said?[[name,said]]:[];}));
-/** Its writer calls it the same as an old one, copies the words and has no passage to add: all it can bring is what stands beside them. So it is held against the library like any other. */
-export function addsNothing({text,old,supports,opposes}:ProposedClaim,desk:Pick<Desk,'cite'|'claim'>):boolean{
-  const same=old?.how==='same'?desk.claim(old.claim):undefined;if(!same||sentenceOf(same.text)!==sentenceOf(text))return false;
-  return without([...supports,...opposes].flatMap(at=>desk.cite(at)??[]),[...groundsOf(same),...same.opposes]).length===0;
+/**
+ * Its writer calls it the same as an old one, copies the words and has no passage to add: all it can bring is what stands beside them. So it is held against
+ * the library like any other. Its writer was told to name new passages only, so where it names none it stands on those of the old one.
+ */
+export function heldAsNew(proposed:ProposedClaim,desk:Pick<Desk,'at'|'cite'|'claim'|'distrusted'>):ProposedClaim{
+  const {text,old,supports,opposes,drives}=proposed,same=old?.how==='same'?desk.claim(old.claim):undefined;
+  if(!same||sentenceOf(same.text)!==sentenceOf(text)||without([...supports,...opposes].flatMap(at=>desk.cite(at)??[]),[...groundsOf(same),...same.opposes]).length)return proposed;
+  const those=(own:readonly string[]|null|undefined,cites:readonly Cite[])=>own?.length?own:cites.flatMap(cite=>{const at=desk.at(cite);return at===undefined||desk.distrusted(at)?[]:[at];});
+  return {...proposed,old:null,supports:those(supports,same.supports) as ProposedClaim['supports'],
+    drives:drives&&same.drives?.statedIn?{...drives,statedIn:those(drives.statedIn,same.drives.statedIn) as typeof drives.statedIn}:drives};
 }
 /** A claim of the library in the same words that nothing here speaks against, and what this one says beside them that it does not. */
 export interface Alike {claim:Claim;more:string[]}
@@ -363,14 +369,15 @@ const MONEY='(?:(?:us|hk|nt|[acs])?\\p{Sc}|\\b(?:usd|eur|gbp|cny|rmb|jpy|hkd))',
 /** What is counted, without how many of them go into one. */
 const bareUnit=(text:string)=>plain(text.normalize('NFKC').trim().replace(SIZE,''));
 const TIMES:Readonly<Record<string,number>>={十:10,百:100,千:1e3,万:1e4,萬:1e4,亿:1e8,億:1e8,吉:1e9,hundred:100,thousand:1e3,million:1e6,mn:1e6,mln:1e6,m:1e6,billion:1e9,bn:1e9,bln:1e9,b:1e9,trillion:1e12,tn:1e12,trn:1e12,t:1e12,k:1e3,kn:1e3,g:1e9,p:1e15};
-/** How many of them there are, with the size that went into the unit: 5 万箱 and 50 千箱 are 50,000, and 100 MW is not 100 GW. */
+/** How many of them there are, with the size that went into the unit: 5 万箱 and 50 千箱 are 50,000, and 100 MW is not 100 GW. What stands under the stroke makes it smaller: 5 元/千克 are 0.005 元/克. */
 function allOf({value,unit}:{value:number;unit:string}):number{
-  const text=unit.normalize('NFKC').trim(),size=[...text.matchAll(SIZE)].reduce((size,{0:sign,index})=>{
+  const text=unit.normalize('NFKC').trim(),under=text.search(/[/每]|\bper\b/iu),size=[...text.matchAll(SIZE)].reduce((all,{0:sign,index})=>{
+    const times=(size:number)=>under>=0&&index>under?all/size:all*size;
     const rest=text.slice(index+sign.length),name=sign.toLowerCase().replace(/(?<=hundred|thousand|illion)s$/u,'');
     // 兆 is a million in 兆瓦, and a million millions of money. Ki and Mi go by 1,024, and mW is a thousandth.
-    if(sign==='兆')return size*(/^\p{Script=Han}{0,3}[元圆圓円币幣]/u.test(rest)?1e12:1e6);
-    if(/^[kmgtp]i$/u.test(name))return size*1024**('kmgtp'.indexOf(name[0]!)+1);
-    return size*(sign==='m'&&/^(?:wh?|hz)/iu.test(rest)?1e-3:TIMES[name]!);
+    if(sign==='兆')return times(/^\p{Script=Han}{0,3}[元圆圓円币幣]/u.test(rest)?1e12:1e6);
+    if(/^[kmgtp]i$/u.test(name))return times(1024**('kmgtp'.indexOf(name[0]!)+1));
+    return times(sign==='m'&&/^(?:wh?|hz)/iu.test(rest)?1e-3:TIMES[name]!);
   },1);
   return Number((value*size).toPrecision(12));
 }

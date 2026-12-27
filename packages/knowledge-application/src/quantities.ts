@@ -1,4 +1,4 @@
-import {MONEY_IN_FRONT,sameKind,unitAround,wayOf,type Unit,type Way} from './units.ts';
+import {MONEY_IN_FRONT,sameKind,sizesOf,unitAround,wayOf,type Unit,type Way} from './units.ts';
 
 /**
  * Which numbers and days a claim names, and whether the passages behind it name them too. Another way of writing the same number is the same number:
@@ -121,12 +121,12 @@ function scan(plain:string,{free,take}=pages(plain.length)):{numbers:Found[];rou
     const [value,bare=value]=read(match);if(value===null||bare===null||!Number.isFinite(value))continue;
     // 3 亿度 is said of electricity, 30 度 of many things.
     const before=plain.slice(Math.max(0,at-24),at),next=plain.slice(end,end+24),after=/[万亿]$/u.test(match[0])?next.replace(/^(\s*度)(?!电)/u,'$1电'):next;
-    const measured=part?{unit:PART,lead:'',by:''}:unitAround(before,after),counts=part?{of:null,lead:'',by:''}:countedBy(measured.lead?'':before,after),by=measured.by||counts.by;
+    const measured=part?{unit:PART,lead:'',by:'',per:''}:unitAround(before,after),counts=part?{of:null,lead:'',by:''}:countedBy(measured.lead?'':before,after),by=measured.by||counts.by;
     const way=wayOf(before.slice(0,before.length-measured.lead.length),after.slice(measured.by.length));
     // 五百台: what makes the five larger makes the three of 三至五百台 larger too.
     const grown=/^\D([百千万萬亿億]+)$/u.exec(match[0])?.[1]??'';
     // One sign alone, 两, would be no number to whoever is asked for it.
-    take(at,end);found.push({said:`${way===-2?'-':''}${measured.lead||counts.lead}${match[0]}${by}`.trim(),lead:measured.lead,size:near([...grown].reduce((size,sign)=>size*(TENS[sign]??SIZES[sign]!),value/bare)),tail:`${/^\d/.test(match[0])?match[0].replace(/^[\d.]+/u,''):grown}${by}`,value:near(value),bare:near(bare),of:counts.of,unit:measured.unit,way,at,end});}
+    take(at,end);found.push({said:`${way===-2?'-':''}${measured.lead||counts.lead}${match[0]}${by}${measured.per}`.trim(),lead:measured.lead,size:near([...grown].reduce((size,sign)=>size*(TENS[sign]??SIZES[sign]!),value/bare)),tail:`${/^\d/.test(match[0])?match[0].replace(/^[\d.]+/u,''):grown}${by}`,value:near(value),bare:near(bare),of:counts.of,unit:measured.unit,way,at,end});}
   found.sort((a,b)=>a.at-b.at);
   // Of 3 至 5 亿元 and 10-15% the first number is as large, and of the same thing, as the last one.
   for(let index=found.length-2;index>=0;index--){const [first,last]=[found[index]!,found[index+1]!];if(!TO.test(plain.slice(first.end,last.at)))continue;
@@ -283,7 +283,7 @@ const inDay=({count,unit}:Day):Counted[]=>count===null?[]:[{value:count,of:unit=
 /** Whether two numbers can be of one thing at all: by what they are measured in, by what they count, and by whether it went up or down. What one of them does not say speaks against nothing. */
 const comparable=(a:Counted,b:Counted)=>!(a.way>0&&b.way<0||a.way<0&&b.way>0)&&(a.unit&&b.unit?sameKind(a.unit,b.unit):a.unit?b.of===null:b.unit?a.of===null:a.of===null||b.of===null||a.of===b.of);
 /** In the plain unit where both have one, and else as they are written. */
-const inFull=(a:Counted,b:Counted):[number,number]=>a.unit&&b.unit?[near(a.value*a.unit.size),near(b.value*b.unit.size)]:[a.value,b.value];
+const inFull=(a:Counted,b:Counted):[number,number]=>{if(!a.unit||!b.unit)return [a.value,b.value];const [one,other]=sizesOf(a.unit,b.unit);return [near(a.value*one),near(b.value*other)];};
 const same=(a:Counted,b:Counted)=>{const [one,other]=inFull(a,b);return one===other&&comparable(a,b)&&!(a.way===-2&&b.way===0||b.way===-2&&a.way===0);};
 /** Those that none of these passages has, each once, by the words in which somebody will be asked for them. */
 export function notFound({words,amounts,spans,due}:Named,grounds:readonly Ground[]):string[]{
