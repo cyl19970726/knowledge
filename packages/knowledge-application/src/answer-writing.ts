@@ -138,12 +138,12 @@ export function besideIt({at,claim:label}:SentenceBody,shown:Shown):Claim[]{
 }
 const names=(text:string,claim:Claim)=>{const speaker=saidBy(claim);return !!speaker&&bare(text).includes(bare(speaker));};
 /** The forecasts from its passages that would come true with a number of the sentence, and that number. It may as well be what the forecast starts from, so the reviewer
- * decides. None once the sentence names whoever made one of them, or a fact that has all of its numbers. */
-function alikeIn(sentence:SentenceBody,shown:Shown):{figures:string[];from:string[]}|null{
+ * decides. None once the sentence tells it as what one of them expects, or names a fact that has all of its numbers. */
+function alikeIn(sentence:SentenceBody,shown:Shown,isTold:(claim:Claim)=>boolean):{figures:string[];from:string[]}|null{
   const {text,claim:label}=sentence,named=label?shown.claim(label):undefined;
   if(named&&(isHeard(named)||hasAllAmounts(text,named.text)))return null;
   const alike=besideIt(sentence,shown).flatMap(claim=>{const figures=claim.forecast?sharedAmounts(text,claim.forecast.countsAsTrue):[];return figures.length?[{claim,figures}]:[];});
-  if(!alike.length||alike.some(({claim})=>names(text,claim)))return null;
+  if(!alike.length||alike.some(({claim})=>isTold(claim)))return null;
   return {figures:[...new Set(alike.flatMap(item=>item.figures))],from:[...new Set(alike.flatMap(({claim})=>saidBy(claim)??[]))]};
 }
 type SentenceBody=Pick<Sentence,'text'|'at'|'quotes'|'claim'>;
@@ -199,12 +199,13 @@ export function ruleOn(sentence:Sentence,point:Point,verdict:SentenceVerdict|und
   const there=named?.kind==='forecast'||named?.kind==='view'?named.kind:verdict.thereSaidAs;
   if(verdict.answers==='other')problems.push(`这句答的是“${clip(verdict.reallyAnswers,300)}”，不是问的“${clip(point.asks,300)}”`);
   if(there!=='fact'&&there!==verdict.hereSaidAs)problems.push(`原文是${SAID_AS[there]}，这句说成了${SAID_AS[verdict.hereSaidAs]}`);
-  const others=besideIt(sentence,shown),speakers=(claims:readonly Claim[])=>[...new Set(claims.flatMap(claim=>saidBy(claim)??[]))],beside=speakers(others),alike=alikeIn(sentence,shown);
+  // A name in it is not enough: whoever expects something of itself is also what the sentence is about, as in 船东会明年收入 50 亿元.
+  const isTold=(claim:Claim)=>verdict.hereSaidAs!=='fact'&&names(sentence.text,claim),others=besideIt(sentence,shown),speakers=(claims:readonly Claim[])=>[...new Set(claims.flatMap(claim=>saidBy(claim)??[]))],beside=speakers(others),alike=alikeIn(sentence,shown,isTold);
   if(verdict.toldAsDone==='yes')problems.push(`这句把别人的预测或看法写成了已经发生的事：写明是${beside.length?`“${clip(beside.join('”“'),200)}”`:'谁'}说的，或者只写原文里已经发生的`);
   else if(verdict.toldAsDone!=='no'&&alike)problems.push(`“${alike.figures.join('、')}”和${alike.from.length?`“${clip(alike.from.join('”“'),200)}”`:'别人'}的预测对得上，说不准这是不是预测：是预测，写明是谁预计的；不是，照原文写清楚是哪天已经发生的`);
   const beyond=said(verdict.notBehindIt);if(beyond)problems.push(`原文没有这么说：${clip(beyond,300)}`);
   const condition=said(verdict.conditionLeftOut);if(condition)problems.push(`原文有前提，这句没带上：${clip(condition,300)}`);
-  return problems.length?{outcome:'mend',problems}:{outcome:'keep',full:verdict.answers==='this'&&!said(verdict.short),short:shortOf(sentence,point,verdict,shown),maybeFrom:verdict.toldAsDone==='no'?[]:speakers(others.filter(claim=>!names(sentence.text,claim))),alike};
+  return problems.length?{outcome:'mend',problems}:{outcome:'keep',full:verdict.answers==='this'&&!said(verdict.short),short:shortOf(sentence,point,verdict,shown),maybeFrom:verdict.toldAsDone==='no'?[]:speakers(others.filter(claim=>!isTold(claim))),alike};
 }
 
 // ---------------------------------------------------------------- the count

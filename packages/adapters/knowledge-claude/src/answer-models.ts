@@ -23,8 +23,8 @@ const sentenceOf=({id,point,text,quotes,claim}:Sentence,beside:readonly string[]
 function others({beside,at}:SentenceToReview,desk:Desk):string[]{
   if(!beside.length)return [];
   const stands=new Set(beside.flatMap(({supports,view})=>[...supports,...view?.saidIn?[view.saidIn]:[]].flatMap(cite=>desk.at(cite)??[])));
-  return [...beside.map(({text,kind,view,forecast})=>`- “${escape(text)}”，${escape(view?.saidBy??forecast?.saidBy??'不知道谁')}${kind==='forecast'?'预计的':'说的'}${forecast?`；算对：“${escape(forecast.countsAsTrue)}”`:''}`),
-    '那一段的原文：',...at.filter(label=>stands.has(label)).map(label=>`[${label}] ${escape(desk.text(label)??'')}`)];
+  return ['<资料>',...beside.map(({text,kind,view,forecast})=>`- “${escape(text)}”，${escape(view?.saidBy??forecast?.saidBy??'不知道谁')}${kind==='forecast'?'预计的':'说的'}${forecast?`；算对：“${escape(forecast.countsAsTrue)}”`:''}`),
+    '那一段的原文：',...at.filter(label=>stands.has(label)).map(label=>`[${label}] ${escape(desk.text(label)??'')}`),'</资料>'];
 }
 const asked=(question:string,today:string)=>`今天是 ${today}。\n<问题>\n${escape(question)}\n</问题>`;
 

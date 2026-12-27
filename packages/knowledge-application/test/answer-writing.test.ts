@@ -98,7 +98,7 @@ test('a forecast and an opinion are told as such, with whose they are',()=>{
 });
 
 test('a sentence with the number that a forecast beside it would come true with is for the reviewer to tell apart',()=>{
-  const seen=showing('C2','C3'),keep=(alike:object|null=null)=>({outcome:'keep',full:true,short:null,maybeFrom:[],alike}),rule=(text:string,at:string[],toldAsDone:SentenceVerdict['toldAsDone'],on:string|null=null,point='q1',from=seen)=>ruleOn(sentence(text,at,on,point),points[0]!,verdict({toldAsDone}),from);
+  const seen=showing('C2','C3'),keep=(alike:object|null=null)=>({outcome:'keep',full:true,short:null,maybeFrom:[],alike}),rule=(text:string,at:string[],toldAsDone:SentenceVerdict['toldAsDone'],on:string|null=null,point='q1',from=seen,hereSaidAs:SentenceVerdict['hereSaidAs']='fact')=>ruleOn(sentence(text,at,on,point),points[0]!,verdict({toldAsDone,hereSaidAs}),from);
   // It did rise, and the forecast only starts from there.
   PASSAGES['S6 p1']='青石港的票价 2025 年涨了 5%。船东会预计 2026 年涨得更多。';CLAIMS.F8={...grows('青石港的票价 2026 年会涨得更多','2026 年涨幅超过 5%'),supports:[cite('S6 p1')]};CLAIMS.F8.forecast={...CLAIMS.F8.forecast!,saidBy:'船东会'};
   assert.deepEqual(rule('青石港的票价 2025 年涨了 5%。',['S6 p1'],'no',null,'q1',showing('F8')),keep({figures:['5%'],from:['船东会']}));
@@ -107,9 +107,14 @@ test('a sentence with the number that a forecast beside it would come true with 
   assert.equal(rule('渡轮到了 40 艘',['S1 p2'],'unsure',null,'q2').outcome,'mend','wherever the sentence stands');
   // Whose it is stands in the sentence: nothing is left to say about it, and with two that share the number, one of them will do.
   CLAIMS.F9={...CLAIMS.F8,id:uuid(43),text:'青石港的客流 2026 年会降 5%',forecast:{...CLAIMS.F8.forecast!,saidBy:'港务局',countsAsTrue:'降了 5% 以上'}};
-  for(const told of ['no','unsure',null] as const)assert.deepEqual(rule('船东会预计青石港的票价 2026 年涨 5%',['S6 p1'],told,null,'q1',showing('F8')),keep(),String(told));assert.deepEqual(rule('船东会预计青石港的票价 2026 年涨 5%',['S6 p1'],'no',null,'q1',showing('F8','F9')),keep());
+  for(const told of ['no','unsure',null] as const)assert.deepEqual(rule('船东会预计青石港的票价 2026 年涨 5%',['S6 p1'],told,null,'q1',showing('F8'),'forecast'),keep(),String(told));assert.deepEqual(rule('船东会预计青石港的票价 2026 年涨 5%',['S6 p1'],'no',null,'q1',showing('F8','F9'),'forecast'),keep());
   assert.deepEqual(rule('青石港的票价涨了 5%',['S6 p1'],'no',null,'q1',showing('F8','F9')),keep({figures:['5%'],from:['船东会','港务局']}));
-  assert.deepEqual(rule('船东会预计青石港的票价 2026 年涨 5%',['S6 p1'],'unsure',null,'q1',showing('F8','F9')),{...keep(),maybeFrom:['港务局']},'only the other one is still to be told');
+  assert.deepEqual(rule('船东会预计青石港的票价 2026 年涨 5%',['S6 p1'],'unsure',null,'q1',showing('F8','F9'),'forecast'),{...keep(),maybeFrom:['港务局']},'only the other one is still to be told');
+  assert.deepEqual(rule('船东会预计青石港的票价 2026 年涨 5%',['S6 p1'],'unsure','F8','q1',showing('F8','F9'),'forecast'),{...keep(),maybeFrom:['港务局']},'with the claim named as well');
+  // Whoever expects it of itself is what the sentence is about: its name tells nobody whose forecast it is.
+  PASSAGES['S7 p1']='船东会预计 2026 年收入 50 亿元，明年的船会变多。';CLAIMS.F10={...CLAIMS.F8,id:uuid(44),text:'船东会 2026 年会收入 50 亿元',supports:[cite('S7 p1')],forecast:{...CLAIMS.F8.forecast!,countsAsTrue:'2026 年收入 50 亿元以上'}};
+  for(const told of ['unsure',null] as const){assert.equal(rule('船东会 2026 年收入 50 亿元。',['S7 p1'],told,null,'q1',showing('F10')).outcome,'mend');assert.deepEqual(rule('船东会明年的船变多了。',['S7 p1'],told,null,'q1',showing('F10')),{...keep(),maybeFrom:['船东会']});}
+  assert.deepEqual(rule('船东会 2026 年收入 50 亿元。',['S7 p1'],'no',null,'q1',showing('F10')),keep({figures:['50 亿'],from:['船东会']}));assert.deepEqual(rule('船东会预计 2026 年收入 50 亿元。',['S7 p1'],'unsure',null,'q1',showing('F10'),'forecast'),keep());
   // Not the same number, not the same passage, not shown, or only what speaks against it.
   assert.deepEqual(rule('渡轮到了 40 艘',['S1 p2'],null,null,'q1',shown),keep());assert.deepEqual(rule('西港有 40 艘',['S3 p2'],null),keep());assert.deepEqual(rule('渡轮变多了',['S1 p2'],'no'),keep());assert.deepEqual(rule('渡轮有 41 艘',['S1 p2'],'no').outcome,'mend');
   const against=showing();against.claimsFor=()=>[{...CLAIMS.C2!,supports:[cite('S1 p2')],opposes:[cite('S3 p2')]}];assert.deepEqual(rule('西港有 40 艘',['S3 p2'],null,null,'q1',against),keep());
