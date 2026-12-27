@@ -7,8 +7,8 @@ import type {ReadContext} from './index.ts';
 import type {CapabilityContext} from './sources.ts';
 import {MAX_QUERY_CHARS,type SourcePassagePort} from './source-reading.ts';
 import type {SourceFeaturePort} from './source-features.ts';
-import {addsNothing,asChecked,bothWays,checkedAs,countedApart,createDesk,deskSource,distinct,draftClaim,heldAgainst,judgeVerdict,notHeldAgainst,opposed,passageNamed,plain,quoteIsThere,saidAlready,sentenceOf,
-  type Alike,type CheckedDraft,type Comparison,type Desk,type DeskSource,type Judgement,type Misfit,type Problem,type Proposal,type ProposedClaim,type Reading,type Verdict} from './claim-writing.ts';
+import {asChecked,bothWays,checkedAs,countedApart,createDesk,deskSource,distinct,draftClaim,heldAgainst,heldAsNew,judgeVerdict,notHeldAgainst,opposed,passageNamed,plain,quoteIsThere,saidAlready,sentenceOf,
+  type Alike,type Checked,type CheckedDraft,type Comparison,type Desk,type DeskSource,type Judgement,type Misfit,type Problem,type Proposal,type ProposedClaim,type Reading,type Verdict} from './claim-writing.ts';
 
 /** What a reviewer gets for one claim: the words as they would be stored, and nothing about who wrote them or why. */
 export interface ClaimForReview {id:string;draft:WrittenClaim;supports:string[];opposes:string[];because:string[];
@@ -17,7 +17,9 @@ export interface ClaimForReview {id:string;draft:WrittenClaim;supports:string[];
   /** What it says about a claim the library has: the same with more behind it, the opposite, or that it no longer holds. */
   old:{label:string;text:string;how:'same'|'against'|'has_changed'|'was_wrong'}|null;
   /** Passages found by searching for these words elsewhere in the library. */
-  found:string[]}
+  found:string[];
+  /** Its numbers and days that a program could not find, and the passages in which they have to be shown. */
+  unsaid:{said:string[];from:string[]}}
 /** What came back: what can be used of it, what had to be left out, and the model that really answered. */
 export interface Answer<T> {value:T;misfits:readonly Misfit[];model:string}
 interface ToCheck {desk:Desk;claims:readonly ClaimForReview[];show:readonly string[]}
@@ -151,6 +153,8 @@ export function createSourceDigest(options:SourceDigestOptions){
   }
 
   interface Item {readonly proposed:ProposedClaim;readonly draft:WrittenClaim;readonly clash:Set<string>;readonly searchedAgainst:Claim['searchedAgainst'];readonly found:readonly string[];
+    /** What the reviewers are held to. */
+    readonly checked:Checked;
     /** What the library has in the same words. */
     readonly alike:readonly Alike[]}
   type Passed=Item&CheckedDraft&{readonly reviewedBy:Actor};
@@ -204,8 +208,8 @@ export function createSourceDigest(options:SourceDigestOptions){
         // A line that cannot be read counts for the claim it names. One that names none of this batch may be about any of them.
         const torn=new Set(misfits.map(misfit=>misfit.id)),stray=[...torn,...value.map(item=>item.claimId)].some(name=>name===null||!drafts.has(name));
         for(const verdict of value)if(!open.some(item=>item.proposed.id===verdict.claimId))notes.push({kind:'void_finding',text:'说的是这一轮没问的那条，没有照着做',detail:{step,said:verdict}});
-        for(const {proposed:{id},draft} of open){
-          const judgement=judgeVerdict(checkedAs(draft,desk),value.filter(item=>item.claimId===id),desk,stray||torn.has(id));
+        for(const {proposed:{id},checked} of open){
+          const judgement=judgeVerdict(checked,value.filter(item=>item.claimId===id),desk,stray||torn.has(id));
           judged.set(id,{...judgement,against:[...judged.get(id)?.against??[],...judgement.against],model});
           for(const finding of judgement.void)notes.push({kind:'void_finding',text:'审的人这一条不算数',detail:{claim:id,step,...finding}});}
         open=open.filter(item=>judged.get(item.proposed.id)!.outcome==='again');
@@ -231,7 +235,7 @@ export function createSourceDigest(options:SourceDigestOptions){
       // Claims that are not what was looked at before, or lean on such a one, and the passages over which those that changed had been sent back.
       const ready:Item[]=[],renewed=new Map<string,ReadonlySet<string>>();
       for(const each of inOrder(claims)){
-        const given=addsNothing(each,desk)?{...each,old:null}:each;
+        const given=heldAsNew(each,desk);
         const {there:twice,alike}=saidAlready(pointed(given),library,desk),proposed:ProposedClaim=twice?{...given,old:{claim:desk.know(twice),how:'same'}}:pointed(given);
         const said=heard.get(proposed.id),asItWas=said!==undefined&&wholeOf(said.as)===wholeOf(proposed),beneath=leaningOn({old:proposed.old,because:given.because}).flatMap(base=>renewed.get(base)??[]);
         if(!asItWas||beneath.length)renewed.set(proposed.id,new Set([...asItWas?[]:said?.problems.flatMap(({at})=>at??[])??[],...beneath.flatMap(passages=>[...passages])]));
@@ -258,14 +262,14 @@ export function createSourceDigest(options:SourceDigestOptions){
         const found=await show(writer,desk,other);
         // Whoever has not looked everywhere cannot say that nothing speaks against it.
         const searchedAgainst=uncut?null:{queries:[draft.text.slice(0,500)],passages:found.map(at=>desk.cite(at)!),on:now.toISOString().slice(0,10)};
-        const item:Item={proposed,draft,found,searchedAgainst,alike:twice?[]:alike,clash:new Set(proposed.old?.how==='against'?[proposed.old.claim]:[])};
+        const item:Item={proposed,draft,found,searchedAgainst,checked:checkedAs(draft,desk,allBeneath(draft)),alike:twice?[]:alike,clash:new Set(proposed.old?.how==='against'?[proposed.old.claim]:[])};
         drafts.set(proposed.id,item);ready.push(item);
       }
-      const first=await judge('review',ready),isArrow=({draft}:Item)=>checkedAs(draft,desk).statedIn!==null;
+      const first=await judge('review',ready),isArrow=({checked}:Item)=>checked.statedIn!==null;
       // Both have their say before anything goes back, so that the writer mends everything at once.
       const second=await judge('recheck',ready.filter(item=>isArrow(item)&&first.get(item.proposed.id)!.outcome!=='again'));
-      for(const item of ready){const {proposed,draft}=item,{id}=proposed,one=first.get(id)!,two=second.get(id),sentence=sentenceOf(draft.text),before=heard.get(id);
-        const earlier=before?.against.filter(({at})=>!desk.distrusted(at))??[],kept=before?.sentence===sentence?earlier:[],{supports}=checkedAs(draft,desk),against=distinct([...kept,...one.against,...two?.against??[]]),
+      for(const item of ready){const {proposed,draft,checked:{supports}}=item,{id}=proposed,one=first.get(id)!,two=second.get(id),sentence=sentenceOf(draft.text),before=heard.get(id);
+        const earlier=before?.against.filter(({at})=>!desk.distrusted(at))??[],kept=before?.sentence===sentence?earlier:[],against=distinct([...kept,...one.against,...two?.against??[]]),
           problems=distinct([...one.problems,...two?.problems??[],...kept.flatMap(({at})=>supports.includes(at)?[bothWays(at,null)]:[])]);
         heard.set(id,{as:proposed,problems,sentence,against,cites:labels([...groundsOf(draft),...draft.opposes,...draft.drives?.statedIn??[]])});
         const lost=earlier.filter(({at})=>!labels(draft.opposes).includes(at)&&!against.some(item=>item.at===at));
@@ -283,20 +287,26 @@ export function createSourceDigest(options:SourceDigestOptions){
       }
     }
     const labels=(cites:readonly Cite[])=>cites.flatMap(cite=>desk.at(cite)??[]);
-    function forReview({proposed,draft,found}:Item):ClaimForReview{
+    const nameOf=(ref:ClaimRef)=>[...refs].find(([,made])=>made.version===ref.version)?.[0]??desk.claims().find(({claim})=>claim.version===ref.version)?.label;
+    const claimOf=(ref:ClaimRef)=>{const name=nameOf(ref);return name===undefined?undefined:desk.claim(name)??drafts.get(name)?.draft;};
+    /** Whatever it leans on, and whatever that leans on. */
+    function allBeneath({because}:Pick<WrittenClaim,'because'>):WrittenClaim[]{
+      const found=new Map<string,WrittenClaim>(),walk=(refs:readonly ClaimRef[])=>{for(const ref of refs){const base=found.has(ref.version)?undefined:claimOf(ref);if(base){found.set(ref.version,base);walk(base.because);}}};
+      walk(because);return [...found.values()];
+    }
+    function forReview({proposed,draft,found,checked}:Item):ClaimForReview{
       const old=proposed.old&&desk.claim(proposed.old.claim);
-      const nameOf=(ref:ClaimRef)=>[...refs].find(([,made])=>made.version===ref.version)?.[0]??desk.claims().find(({claim})=>claim.version===ref.version)?.label;
       return {id:proposed.id,draft,supports:labels(draft.supports),opposes:labels(draft.opposes),because:draft.because.flatMap(ref=>nameOf(ref)??[]),statedIn:labels([...draft.drives?.statedIn??[],...draft.view?[draft.view.saidIn]:[]]),
-        old:proposed.old&&old?{label:proposed.old.claim,text:old.text,how:proposed.old.how}:null,found:[...found]};
+        old:proposed.old&&old?{label:proposed.old.claim,text:old.text,how:proposed.old.how}:null,found:[...found],unsaid:{said:[...checked.unsaid],from:[...checked.own]}};
     }
     /** The passages each claim points at with their neighbours, what the claims under it rest on, and whatever the search turned up. */
     function toShow(items:readonly Item[]):string[]{
       const wanted=new Set<string>();
-      for(const {draft,found,proposed} of items){
+      for(const {draft,found,proposed,checked} of items){
         for(const at of labels([...groundsOf(draft),...draft.opposes])){const [from,id]=at.split(' ') as [string,string];
           for(let next=Math.max(1,number(id)-AROUND);next<=number(id)+AROUND;next++)wanted.add(`${from} p${next}`);}
         for(const label of proposed.because){const base=desk.claim(label)??drafts.get(label)?.draft;for(const at of base?labels(groundsOf(base)):[])wanted.add(at);}
-        for(const at of found)wanted.add(at);
+        for(const at of [...found,...checked.own])wanted.add(at);
       }
       return desk.passages().flatMap(({at})=>wanted.has(at)?[at]:[]);
     }
