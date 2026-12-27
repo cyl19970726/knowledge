@@ -5,6 +5,7 @@ import {UNDECLARED,fillKnown,firstFeatures,leaseHolds,reportedFeatures,sameSourc
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import type {KnowledgeWriterGrant} from '@commerce/knowledge-core/writer-authority';
 import {readableSource} from './passages.ts';
+import {cameIn} from './questions.ts';
 import {storeSourceFeatures,storedFeatures} from './source-features.ts';
 import {upsertSourceInTransaction} from './sources.ts';
 import {capabilityTransaction} from './transaction.ts';
@@ -49,6 +50,7 @@ export function createPgLibrarySources(pool:Pool,options:{writerGrant:KnowledgeW
     const {features,kept}=fillKnown(held??{features:firstFeatures(payload,text,UNDECLARED),proposedBy:{}},known,context.principal,seen);
     const filled=Object.keys(known).filter(name=>!kept.includes(name));
     await storeSourceFeatures(client,ref,features,Object.fromEntries(filled.map(name=>[name,context.principal.id])),seen?input.title:held?.title??input.title);
+    if(input.questionId!==null&&input.leaseId!==null)await cameIn(client,context,{questionId:input.questionId,leaseId:input.leaseId});
     return ref;
   },async(ref,client)=>{warnOfUnsaved((await readableSource(client,context,ref)).payload,input.source,warn);}),
 };}

@@ -23,7 +23,7 @@ export const LOST_DIGESTS=3;
 export const ENOUGH_CANNOT=3;
 /** So many times in a row a question has to go out and never be heard of again before a person is told. It is not put aside: one identity alone could do that to what somebody asked. */
 export const NO_WORD_TIMES=3;
-/** Work on sources is done in this order. Questions go out in turns, see `nextInTurn`. */
+/** Work on sources is done in this order. Questions go out in turns, see `nextInTurn` and `waitedLongest`. */
 export const LANE_ORDER:readonly Lane[]=['fix','person','self'];
 const LANE_OF_ORIGIN:Readonly<Record<Origin,Lane>>={person:'person',chat:'person',disputed:'fix',expired:'fix',forecast_due:'fix',unknown:'self',empty_cell:'self'};
 /** The origins that mean that a person wants to know. */
@@ -41,6 +41,33 @@ export function nextInTurn(open:readonly Pick<Question,'lane'|'impact'>[],had:re
   if(!lane)return null;
   const impacts=open.filter(item=>item.lane===lane).map(item=>item.impact),turn=IMPACT_TURNS[(had.find(item=>item.lane===lane)?.times??0)%IMPACT_TURNS.length]!;
   return {lane,impact:impacts.includes(turn)?turn:Math.max(...impacts) as Question['impact']};
+}
+/** After this many a name has turns of its own. */
+export const OWN_TURNS=12;
+/** How many went out to one identity out of a lane, to this very name or to others of it, and the number of the latest change that did. */
+export interface Takes {lane:Lane;own:boolean;times:number;last:number}
+/**
+ * What somebody had so far, for `nextInTurn`. The names of one identity share their turns until this one has had enough to have its own: names that always come in the same
+ * order would else each get the same kinds for ever, and never the one that only they can do. A new name starts with the others, or names that keep changing would all begin at the beginning.
+ */
+export function turnsSoFar(takes:readonly Takes[]):{lane:Lane;times:number}[]{
+  const own=takes.filter(item=>item.own),counted=own.reduce((sum,{times})=>sum+times,0)<OWN_TURNS?takes:own;
+  return LANE_ORDER.map(lane=>counted.filter(item=>item.lane===lane)).filter(items=>items.length)
+    .map(items=>({lane:items[0]!.lane,times:items.reduce((sum,{times})=>sum+times,0),last:Math.max(...items.map(({last})=>last))})).sort((one,other)=>other.last-one.last).map(({lane,times})=>({lane,times}));
+}
+/** The changes with which a question was asked first, went out last, and was last asked again by a person. */
+export interface Waiting {id:string;asked:number;taken:number|null;again:number|null}
+/** Asked again by a person since it last went out. */
+export const jumps=({taken,again}:Omit<Waiting,'id'|'asked'>):boolean=>taken!==null&&again!==null&&again>taken;
+/**
+ * Of one kind, the one that waited longest since it last went out. Of those that jump, the one that waited longest counts as waiting from the day it was first asked, but not
+ * twice running: asked again each time it comes back, it would be all that ever goes out of its kind. The others that jump wait like any, or the first asked would always win.
+ * `jumpedBefore` is said of the last one of this kind that went out, and of the last that went to this very name: whoever comes between may only do others.
+ */
+export function waitedLongest(waiting:readonly Waiting[],jumpedBefore:boolean):Waiting|undefined{
+  const longest=(items:readonly Waiting[],since:(item:Waiting)=>number)=>[...items].sort((one,other)=>since(one)-since(other))[0],last=({asked,taken}:Waiting)=>taken??asked;
+  const ahead=jumpedBefore?undefined:longest(waiting.filter(jumps),last);
+  return longest(waiting,item=>item===ahead?item.asked:last(item));
 }
 /** Every allowed move. Taken to taken is a renewal; anything out of digesting still needs the lease it was handed back with. Whoever holds or digests too long loses it. */
 export const QUESTION_MOVES:Readonly<Record<State,readonly State[]>>={
@@ -62,7 +89,7 @@ export type NothingFound=Omit<Extract<PutBackRequest,{what:'nothing'}>,'what'>;
 export interface QuestionPort {
   /** A null key is for callers inside the service: asking the same question twice merges anyway. */
   put(context:CapabilityContext,seed:QuestionSeed,key:string|null):Promise<Result<'putQuestion'>>;
-  /** Of the kind that `nextInTurn` names, the one that waited longest. With a round, at most `perRound` different questions of the self lane are handed out in it. */
+  /** Of the kind that `nextInTurn` names, the one that `waitedLongest`. With a round, at most `perRound` different questions of the self lane are handed out in it. */
   take(context:CapabilityContext,request:Request<'takeQuestion'>,key:string|null,self?:{round:number;perRound:number}):Promise<{question:Question;lease:Lease}|null>;
   /**
    * Hands a question back without a source. The words are kept in any case; the question itself only moves with a lease that holds. Whoever may not read the
