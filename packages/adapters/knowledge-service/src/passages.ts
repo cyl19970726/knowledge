@@ -9,7 +9,7 @@ import {installCapabilityWriterGuards} from './transaction.ts';
 
 const MAX_QUERY=2000,MAX_HITS=100,MAX_TERMS=64;
 export type VersionKey=Pick<KnowledgeRef,'projectId'|'spaceId'|'objectId'|'versionId'>;
-const cuttable=`v.payload #>> '{custody,mode}'='managed_copy' AND v.payload->>'sourceKind' IS DISTINCT FROM 'caller_feedback'`;
+export const cuttable=`v.payload #>> '{custody,mode}'='managed_copy' AND v.payload->>'sourceKind' IS DISTINCT FROM 'caller_feedback'`;
 /** A null `passage_cut` marks a source stored before cuts were recorded: it belongs to cut 1 whatever the current version is. */
 const cutOf='COALESCE(v.passage_cut,1)';
 /** The one gate in front of a source's own words. $1..$4 name the exact version, $5 the reader. */

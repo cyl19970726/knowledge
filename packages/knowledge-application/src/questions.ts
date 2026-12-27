@@ -1,5 +1,5 @@
 import type {z} from 'zod';
-import {DEFAULT_RULES,nameKey,type Assignment,type Endpoint,type Lease,type Question,type QuestionDraft,type Rules,type V2_PORTS} from '@commerce/knowledge-contracts/v2';
+import {DEFAULT_RULES,nameKey,type Assignment,type ClaimRef,type Endpoint,type Lease,type Question,type QuestionDraft,type Rules,type V2_PORTS} from '@commerce/knowledge-contracts/v2';
 import type {KnowledgeRef} from '@commerce/knowledge-contracts';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import type {ReadContext} from './index.ts';
@@ -99,7 +99,9 @@ const excerpt=(text:string,max:number)=>text.slice(0,max).replace(/[\ud800-\udbf
 export function createQuestionApplication(options:{port:QuestionPort;rules?:Rules;
   /** The page as it stands now, under the rights of a page read; null when this reader gets none. */
   readPage:(context:ReadContext,pageRef:KnowledgeRef)=>Promise<{ref:KnowledgeRef;title:string;body:string}|null>;
-  /** Told when that read broke: the question still goes out, so nobody else would hear of it. */
+  /** What a claim says; null when it is not there, or not for this reader. */
+  readClaim:(context:ReadContext,claim:ClaimRef)=>Promise<{text:string}|null>;
+  /** Told when one of these reads broke: the question still goes out, so nobody else would hear of it. */
   onUnread?:(questionId:string,error:unknown)=>void}){
   const {port}=options,{selfQuestionsPerRound:perRound,modelCallsPerRound,secondsPerCall}=(options.rules??DEFAULT_RULES).limits;
   /** No round can take longer than all its calls at full length. Whoever digests longer than that has died. */
@@ -108,6 +110,7 @@ export function createQuestionApplication(options:{port:QuestionPort;rules?:Rule
     for(const ref of [seed.pageRef,...seed.about.map(item=>item.pageRef)])
       if(ref&&(ref.projectId!==context.scope.projectId||ref.spaceId!==context.scope.spaceId))
         throw new KnowledgeError('REF_SCOPE_MISMATCH','A question can only point at pages of its own space',403);
+    if(seed.wrongClaim&&!await options.readClaim(context,seed.wrongClaim))throw new KnowledgeError('CLAIM_UNKNOWN','There is no such claim to call wrong',404);
     return port.put(context,seed,key);
   }
   async function take(context:CapabilityContext,request:Request<'takeQuestion'>,key:string|null,round?:number,warn:(text:string)=>void=()=>{}):Promise<Result<'takeQuestion'>>{
@@ -115,9 +118,13 @@ export function createQuestionApplication(options:{port:QuestionPort;rules?:Rule
     if(!taken)return {assignment:null};
     const {question,lease}=taken;
     // From here on the question is out under this lease, so nothing that goes wrong may keep it from whoever took it.
-    const page=question.pageRef&&await options.readPage(context,question.pageRef).catch((error:unknown)=>{options.onUnread?.(question.id,error);return null;});
-    if(question.pageRef&&!page)warn('这道题挂在一张页上，这次没读到那张页，所以“已经知道的”是空的。');
-    const known:Assignment['known']=page?[{text:excerpt(`${page.title}\n\n${page.body}`,KNOWN_CHARS),claim:null,pageRef:page.ref}]:[];
+    const unread=(error:unknown)=>{options.onUnread?.(question.id,error);return null;};
+    const page=question.pageRef&&await options.readPage(context,question.pageRef).catch(unread);
+    if(question.pageRef&&!page)warn('这道题挂在一张页上，这次没读到那张页，所以“已经知道的”里没有它。');
+    const wrong=question.wrongClaim&&await options.readClaim(context,question.wrongClaim).catch(unread);
+    if(question.wrongClaim&&!wrong)warn('这道题指着一句判断说不对，这次没读到那句，所以“已经知道的”里没有它。');
+    const known:Assignment['known']=[...wrong?[{text:excerpt(wrong.text,KNOWN_CHARS),claim:question.wrongClaim,pageRef:null}]:[],
+      ...page?[{text:excerpt(`${page.title}\n\n${page.body}`,KNOWN_CHARS),claim:null,pageRef:page.ref}]:[]];
     return {assignment:{question,lease,known,missing:[excerpt(question.text,MISSING_CHARS)],lookFor:[],tried:[]}};
   }
   return {

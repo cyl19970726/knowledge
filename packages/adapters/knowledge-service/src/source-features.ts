@@ -1,11 +1,11 @@
 import type {Pool,PoolClient} from 'pg';
-import type {KnowledgeRef} from '@commerce/knowledge-contracts';
+import type {KnowledgeRef,Scope,SourceUpsert} from '@commerce/knowledge-contracts';
 import {SourceSchema,type HeardFrom,type SourceFeatures} from '@commerce/knowledge-contracts/v2';
-import {FeatureProposalSchema,UNDECLARED,applyFeatures,authorizeCapability,firstFeatures,type FeatureProposal,type SourceFeaturePort,type SourceOwnerPort,type SourcePassagePort} from '@commerce/knowledge-application';
+import {FeatureProposalSchema,UNDECLARED,applyFeatures,authorizeCapability,firstFeatures,type ClaimLookup,type CountableSource,type FeatureProposal,type SourceFeaturePort,type SourceOwnerPort,type SourcePassagePort,type SourceWant} from '@commerce/knowledge-application';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {cutPassages,sourceTitle} from '@commerce/knowledge-core/passages';
 import type {KnowledgeWriterGrant} from '@commerce/knowledge-core/writer-authority';
-import {assertSourceContext,readableSource,unreadableSources,type VersionKey} from './passages.ts';
+import {assertSourceContext,cuttable,readableSource,unreadableSources,type VersionKey} from './passages.ts';
 import {capabilityTransaction,installCapabilityWriterGuards} from './transaction.ts';
 
 /** Beside the source, never in its version. A deleted features row is worked out again up to what models and people had added, and without the name of whoever sent the source. */
@@ -29,6 +29,45 @@ export const storedFeatures=async(db:Pick<PoolClient,'query'>,key:VersionKey)=>(
   `SELECT features,proposed_by AS "proposedBy",title FROM ccl_knowledge_source_features
   WHERE project_id=$1 AND space_id=$2 AND object_id=$3 AND version_id=$4`,versionOf(key))).rows[0];
 
+/** Works out the features of what was stored before there were any. Caller holds the project writer transaction. */
+export async function fillFeatures(client:PoolClient,scope:Scope):Promise<void>{
+  for(;;){
+    // Payloads are opened only where features are missing, so those are found by their keys first.
+    const rows=(await client.query<{object_id:string;version_id:string;payload:SourceUpsert;text:string}>(`WITH bare AS MATERIALIZED (SELECT v.object_id,v.version_id FROM ccl_knowledge_source_versions v
+        WHERE v.project_id=$1 AND v.space_id=$2 AND NOT EXISTS(SELECT 1 FROM ccl_knowledge_source_features f WHERE f.project_id=$1 AND f.space_id=$2 AND f.object_id=v.object_id AND f.version_id=v.version_id))
+      SELECT v.object_id,v.version_id,v.payload,v.payload #>> '{custody,text}' AS text FROM bare JOIN ccl_knowledge_source_versions v ON v.project_id=$1 AND v.space_id=$2 AND v.object_id=bare.object_id AND v.version_id=bare.version_id
+      WHERE ${cuttable} LIMIT 50`,[scope.projectId,scope.spaceId])).rows;
+    if(!rows.length)return;
+    for(const row of rows)await storeSourceFeatures(client,{...scope,objectId:row.object_id,versionId:row.version_id},firstFeatures(row.payload,row.text,UNDECLARED));
+  }
+}
+/** Under which names each source was published, over all its versions. One that was taken back joins no names any more. */
+export const signedNames=async(db:Pick<PoolClient,'query'>,scope:Scope)=>(await db.query<{objectId:string;name:string}>(`SELECT DISTINCT f.object_id AS "objectId",f.features->>'publisher' AS name
+  FROM ccl_knowledge_source_features f JOIN ccl_knowledge_source_heads h ON h.project_id=f.project_id AND h.space_id=f.space_id AND h.object_id=f.object_id
+  WHERE f.project_id=$1 AND f.space_id=$2 AND NOT h.revoked AND f.features->>'publisher' IS NOT NULL`,[scope.projectId,scope.spaceId])).rows;
+/**
+ * Many sources at once, named by exact version or by who published them, each with all its copies. For counting only, and only inside the service: it
+ * says where each passage leads and asks for no reader, because a count is the same whoever looks. What has no features cannot be cited by passage.
+ */
+export async function readCountableSources(db:Pick<PoolClient,'query'>,scope:Scope,{versions,publishers}:SourceWant):Promise<CountableSource[]>{
+  const rows=(await db.query<{object_id:string;version_id:string;digest:string;revoked:boolean;features:SourceFeatures;cut:number;passages:{id:string;text:string}[]|null;heard:Record<string,HeardFrom|null>|null;text:string|null}>(`
+    WITH named AS (SELECT f.features->>'fingerprint' AS fingerprint FROM unnest($3::text[],$4::text[]) AS w(object_id,version_id)
+        JOIN ccl_knowledge_source_features f ON f.project_id=$1 AND f.space_id=$2 AND f.object_id=w.object_id AND f.version_id=w.version_id
+      UNION SELECT f.features->>'fingerprint' FROM ccl_knowledge_source_features f WHERE f.project_id=$1 AND f.space_id=$2 AND f.features->>'publisher'=ANY($5::text[])),
+    wanted AS (SELECT f.object_id,f.version_id,f.features,count(*) OVER(PARTITION BY f.features->>'fingerprint')>1 AS copied FROM ccl_knowledge_source_features f
+      WHERE f.project_id=$1 AND f.space_id=$2 AND f.features->>'fingerprint' IN(SELECT fingerprint FROM named))
+    SELECT v.object_id,v.version_id,v.payload->>'contentDigest' AS digest,h.revoked,w.features,COALESCE(v.passage_cut,1) AS cut,p.passages,s.heard,CASE WHEN p.passages IS NULL THEN v.payload #>> '{custody,text}' END AS text
+    FROM wanted w JOIN ccl_knowledge_source_versions v ON v.project_id=$1 AND v.space_id=$2 AND v.object_id=w.object_id AND v.version_id=w.version_id
+    JOIN ccl_knowledge_source_heads h ON h.project_id=$1 AND h.space_id=$2 AND h.object_id=v.object_id
+    CROSS JOIN LATERAL (SELECT json_agg(json_build_object('id','p'||x.passage,'text',CASE WHEN w.copied THEN x.text ELSE '' END) ORDER BY x.passage) AS passages FROM ccl_knowledge_source_passages x
+      WHERE x.project_id=$1 AND x.space_id=$2 AND x.object_id=v.object_id AND x.version_id=v.version_id) p
+    CROSS JOIN LATERAL (SELECT jsonb_object_agg('p'||x.passage,x.heard_from) AS heard FROM ccl_knowledge_source_heard_from x
+      WHERE x.project_id=$1 AND x.space_id=$2 AND x.object_id=v.object_id AND x.version_id=v.version_id) s`,
+    [scope.projectId,scope.spaceId,versions.map(item=>item.objectId),versions.map(item=>item.versionId),publishers])).rows;
+  return rows.map((row):CountableSource=>({ref:{projectId:scope.projectId,spaceId:scope.spaceId,domain:'source',objectId:row.object_id,versionId:row.version_id,contentDigest:row.digest},revoked:row.revoked,features:row.features,
+    passages:(row.passages??cutPassages(row.text??'',row.cut)).map(({id,text})=>({id,text,heardFrom:row.heard?.[id]??null}))}));
+}
+
 function assertScope(ref:KnowledgeRef,{features,heardFrom}:FeatureProposal):void{
   const named=[...(features.mentions??[]).map(item=>item.pageRef),
     ...heardFrom.map(({heardFrom:from})=>!from||'name' in from?null:'sourceRef' in from?from.sourceRef:from.pageRef)];
@@ -36,7 +75,9 @@ function assertScope(ref:KnowledgeRef,{features,heardFrom}:FeatureProposal):void
     throw new KnowledgeError('REF_SCOPE_MISMATCH','A proposal cannot name anything outside the scope of its source',403);
 }
 
-export function createPgSourceFeatures(pool:Pool,options:{sources:SourceOwnerPort;passages:SourcePassagePort;writerGrant?:KnowledgeWriterGrant}):SourceFeaturePort{return{
+export function createPgSourceFeatures(pool:Pool,options:{sources:SourceOwnerPort;passages:SourcePassagePort;writerGrant?:KnowledgeWriterGrant;
+  /** Without it nothing is said about claims, as in a library that keeps none. */
+  leaningOn?:ClaimLookup['leaningOn']}):SourceFeaturePort{return{
   async propose(context,ref,proposal,key){
     authorizeCapability(context,'sources:features');assertSourceContext(context,ref);
     const input=FeatureProposalSchema.parse(proposal),{model}=input;assertScope(ref,input);
@@ -69,9 +110,9 @@ export function createPgSourceFeatures(pool:Pool,options:{sources:SourceOwnerPor
     if(!record||!passages)return null;
     let features=saved?.features;
     if(!features){const source=await readableSource(pool,context,ref);features=firstFeatures(source.payload,source.text,UNDECLARED);}
-    const from=new Map(heard.map(row=>[`p${row.passage}`,row.heard_from]));
+    const from=new Map(heard.map(row=>[`p${row.passage}`,row.heard_from])),leaning=await options.leaningOn?.(context,record.ref);
     return SourceSchema.parse({record,title:saved?.title??sourceTitle(passages[0]?.text??''),features,
-      passages:passages.filter(item=>!only||only.includes(item.id)).map(({id,text})=>({id,text,heardFrom:from.get(id)??null,leanedOnBy:[]}))});
+      passages:passages.filter(item=>!only||only.includes(item.id)).map(({id,text})=>({id,text,heardFrom:from.get(id)??null,leanedOnBy:leaning?.get(id)?.slice(0,1000)??[]}))});
   },
   async unreadable(context,refs){assertSourceContext(context);return unreadableSources(pool,context,refs);},
 };}
