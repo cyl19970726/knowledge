@@ -6,6 +6,8 @@ const segmenter=new Intl.Segmenter('zh',{granularity:'word'});
 const HAN='(?![的了和与或及在是有为把被对从到这那我你他])\\p{Script=Han}',LONE_HAN=new RegExp(`^${HAN}$`,'u');
 /** A number and what it counts, as in 5月, 2% or 5 GW; and a single letter in front of a character, as in A股. */
 const MEASURE=new RegExp(`(?<![a-z0-9]|[0-9]\\.)([0-9]{1,3}(?:,[0-9]{3}){1,4}(?:\\.[0-9]{1,9})?|[0-9]{1,15}(?:\\.[0-9]{1,9})?)( ?)([%‰°]|[a-z]{1,4}(?![a-z])|${HAN})`,'gu');
+/** What can only be a unit. Any other word behind a number may just come next, as in "abc 15 pro", where 15 is part of the name. */
+const SURE_UNIT=/^[年月日号%‰°]$/u,DATE_UNIT=/^[年月日号]$/u;
 const LETTERED=new RegExp(`(?<![a-z0-9])([a-z]) ?(${HAN})`,'gu');
 
 /** A term without a `pattern` is found as it is spelled. A pattern means the same in JavaScript and in PostgreSQL. */
@@ -22,21 +24,29 @@ const spaced=(first:string,second:string,pattern:string,isWord=false):PassageTer
  * 2026.5月. Letters written right behind a number may go on: 16g is in 16gb, as it would be without a pattern, and 200gb is in 1,200gb.
  */
 function measured(number:string,space:string,unit:string):PassageTerm[]{
-  const isDate=/^[年月日号]$/u.test(unit),latin=/^[a-z]/.test(unit),before=isDate?'[0-9]':!latin&&/^[0-9]{3}(?![0-9])/.test(number)?'[0-9]|[0-9][.,]':'[0-9]|[0-9][.]',counted=latin?`(?:${unit}| ${unit}(?![a-z]))`:` ?${unit}`;
+  const isDate=DATE_UNIT.test(unit),latin=/^[a-z]/.test(unit),before=isDate?'[0-9]':!latin&&/^[0-9]{3}(?![0-9])/.test(number)?'[0-9]|[0-9][.,]':'[0-9]|[0-9][.]',counted=latin?`(?:${unit}| ${unit}(?![a-z]))`:` ?${unit}`;
   const numbers=isDate&&number.includes('.')?[number,number.split('.')[1]!]:[number];
   return numbers.map(value=>spaced(value,unit,`(?<!${before})${value.replaceAll('.','\\.')}${counted}`,latin&&!space));
+}
+/** The number of a measure by itself. Behind 月 or % it says nothing, 12月 is not 12%, but a year is written in many ways. 16gb in one piece is one word, and a single digit is in everything. */
+function lone(number:string,space:string,unit:string):PassageTerm[]{
+  const kept=DATE_UNIT.test(unit)?number.split('.').filter(part=>part.length>2):SURE_UNIT.test(unit)||!space&&/^[a-z]/.test(unit)||number.length<2?[]:[number];
+  return kept.map(value=>/^[0-9]+$/.test(value)?{...plain(value),weight:1}:{spellings:[value],pattern:`(?<![0-9]|[0-9][.,])${value.replaceAll('.','\\.')}(?![0-9])`,weight:1});
 }
 /** What a query looks for in the passages. The page planner drops single characters, and a name the dictionary does not know falls apart into exactly those, so they are paired up. */
 export function planPassageQuery(query:string):PassageQuery{
   const text=query.normalize('NFKC').toLowerCase(),plan=planWikiLexicalQuery(query);
-  const measures=[...[...text.matchAll(MEASURE)].flatMap(([,number,space,unit])=>measured(number!,space!,unit!)),
+  const counted=[...text.matchAll(MEASURE)],rest=text.replace(MEASURE,' ');
+  const measures=[...counted.flatMap(([,number,space,unit])=>measured(number!,space!,unit!)),
     ...[...text.matchAll(LETTERED)].map(([,letter,han])=>spaced(letter!,han!,`(?<![a-z0-9])${letter} ?${han}`))];
   const loose=Array.from(segmenter.segment(text),({segment})=>LONE_HAN.test(segment)?segment:' ').join('');
   const pairs=loose.split(' ').flatMap(run=>{const chars=Array.from(run);return chars.slice(1).map((char,at)=>chars[at]+char);});
   const words=(found:readonly string[])=>found.filter(term=>Array.from(term).length>1).map(plain);
-  // The planner has 5gw as well, and without a pattern it would be in 15gw. In qwen2.5vl nothing else stands for 5vl, so there it stays.
-  const others=plan.terms.filter(term=>!/^[0-9]+[a-z]+$/.test(term)||!measures.some(({spellings:[own]})=>own!.endsWith(term)));
-  const all=[...new Map([...words(others),...measures,...words(pairs)].map(term=>[term.pattern??` ${term.spellings[0]}`,term])).values()];
+  // The planner has 5gw as well, and without a pattern it would be in 15gw. In abcd2.5vl nothing else stands for 5vl, so there it stays.
+  const ofPlanner=plan.terms.filter(term=>!/^[0-9]+[a-z]+$/.test(term)||!measures.some(({spellings:[own]})=>own!.endsWith(term)));
+  // It also has the bare 12 of 12月 and the 25 of 3.25%.
+  const others=words(ofPlanner.filter(term=>!/^[0-9]+$/.test(term)||new RegExp(`(?<![0-9])${term}(?![0-9])`).test(rest)));
+  const all=[...new Map([...others,...measures,...counted.flatMap(([,number,space,unit])=>lone(number!,space!,unit!)),...words(pairs)].map(term=>[term.pattern??` ${term.spellings[0]}`,term])).values()];
   let patterns=0;const terms=all.filter(term=>term.pattern===null||++patterns<=MAX_PATTERNS).slice(0,MAX_TERMS);
   if(all.length)return {terms,termsDropped:plan.termsTruncated||all.length>terms.length,literal:false};
   const literal=Array.from(text.replace(/[\p{Cc}\p{Cs}]+/gu,' ').trim());
