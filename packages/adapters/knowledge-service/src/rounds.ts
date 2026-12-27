@@ -136,7 +136,7 @@ export function createPgRounds(pool:Pool,options:{writerGrant:KnowledgeWriterGra
     }),
     async alone(scope,run){
       // Held by a connection, not by a row: it is let go however this process ends.
-      const client=await pool.connect(),lock=`hashtext('ccl_knowledge_rounds'),hashtext($1)`,key=argsOf(scope).join('/'),lost=new AbortController(),onLost=()=>lost.abort();
+      const client=await pool.connect(),lock=`hashtext('ccl_knowledge_rounds'),hashtext($1)`,key=argsOf(scope).join('/'),lost=new AbortController(),onLost=()=>lost.abort(),look=async()=>{await client.query('SELECT 1').catch(onLost);};
       // Nobody asks this connection anything while the work goes on, so if it breaks, only this tells. Unheard it would end the process.
       client.on('error',onLost);let held=false;
       try{
@@ -144,7 +144,7 @@ export function createPgRounds(pool:Pool,options:{writerGrant:KnowledgeWriterGra
         // Nobody else is at work, so whatever still says so was left by a process that died. That counts against the part, or it could kill the next one too.
         await write(scope,(db,args,now)=>db.query(`UPDATE ccl_knowledge_digest_jobs SET state=CASE WHEN failures+1>=$3 THEN 'failed' ELSE 'queued' END,failures=failures+1,stopped_at=$4,
           reason='WORKER_ENDED: The process working on it ended' WHERE ${here} AND state='running'`,[...args,MAX_FAILURES,now]));
-        await run(lost.signal);return true;
+        await run(lost.signal,look);return true;
       }finally{
         // A connection that cannot let go of the lock is closed, and the lock goes with it.
         const free=!lost.signal.aborted&&(!held||await client.query(`SELECT pg_advisory_unlock(${lock})`,[key]).then(()=>true,()=>false));
@@ -194,10 +194,10 @@ export function createPgRounds(pool:Pool,options:{writerGrant:KnowledgeWriterGra
         [...args,name,was,cite.sourceRef.objectId,cite.sourceRef.versionId,cite.passage]);
     }),
     finish:(context,task,{last,submissions,notes,unfinished})=>write(context.scope,async(client,args,now)=>{
-      const job=(await client.query<{question_id:string|null;state:JobRow['state']}>(unfinished?`UPDATE ccl_knowledge_digest_jobs SET state=CASE WHEN unfinished+1>=$5 THEN 'failed' ELSE 'queued' END,
-          unfinished=unfinished+1,after_round=$6,failures=0,stopped_at=$7,reason='PART_UNFINISHED: Some of what the writer said could not be used' WHERE ${here} AND id=$3 AND state='running' AND done_parts=$4 RETURNING question_id,state`:
-        `UPDATE ccl_knowledge_digest_jobs SET state=$5,done_parts=done_parts+1,unfinished=0,after_round=NULL,failures=0,stopped_at=$6,reason=NULL
-          WHERE ${here} AND id=$3 AND state='running' AND done_parts=$4 RETURNING question_id,state`,[...args,task.job,task.part,...unfinished?[MAX_UNFINISHED,task.round]:[last?'done':'queued'],now])).rows[0];
+      const job=(await client.query<{question_id:string|null;state:JobRow['state']}>(unfinished?`UPDATE ccl_knowledge_digest_jobs SET state=CASE WHEN unfinished+1>=$7 THEN 'failed' ELSE 'queued' END,
+          unfinished=unfinished+1,after_round=$8,failures=0,stopped_at=$6,reason='PART_UNFINISHED: Some of what the writer said could not be used' WHERE ${here} AND id=$3 AND state='running' AND done_parts=$4 AND tries=$5 RETURNING question_id,state`:
+        `UPDATE ccl_knowledge_digest_jobs SET state=$7,done_parts=done_parts+1,unfinished=0,after_round=NULL,failures=0,stopped_at=$6,reason=NULL
+          WHERE ${here} AND id=$3 AND state='running' AND done_parts=$4 AND tries=$5 RETURNING question_id,state`,[...args,task.job,task.part,task.attempt,now,...unfinished?[MAX_UNFINISHED,task.round]:[last?'done':'queued']])).rows[0];
       if(!job)throw new KnowledgeError('DIGEST_PART_TAKEN','This part was already finished, or is no longer being worked on',409);
       const {published,refused}=await publishInto(client,context,submissions,{now,rules:rulesIn(rules,sameModelSpaces,context.scope),round:task.round,questionId:job.question_id});
       const alike=published.filter(({proposedBy:wrote,reviewedBy:checked})=>wrote.kind==='agent'&&checked?.kind==='agent'&&!areTwoFamilies(wrote.model??'',checked.model??''));
@@ -207,9 +207,9 @@ export function createPgRounds(pool:Pool,options:{writerGrant:KnowledgeWriterGra
       if(published.length)await raiseQuestions(client,context,{job:task.job,questionId:job.question_id},options,task.round);
     }),
     giveBack:(scope,task,why,reason,{endRound:ends}={endRound:false})=>write(scope,async(client,args,now)=>{
-      await client.query(`UPDATE ccl_knowledge_digest_jobs SET state=CASE WHEN $5='never' OR $5='again' AND failures+1>=$6 THEN 'failed' ELSE 'queued' END,
-        failures=failures+CASE WHEN $5='later' THEN 0 ELSE 1 END,stopped_at=$7,reason=$4 WHERE ${here} AND id=$3 AND state='running'`,[...args,task.job,reason.slice(0,1000),why,MAX_FAILURES,now]);
-      if(ends)await endRound(client,args,task.round,now,codeOf(reason));
+      const given=await client.query(`UPDATE ccl_knowledge_digest_jobs SET state=CASE WHEN $5='never' OR $5='again' AND failures+1>=$6 THEN 'failed' ELSE 'queued' END,
+        failures=failures+CASE WHEN $5='later' THEN 0 ELSE 1 END,stopped_at=$8,reason=$4 WHERE ${here} AND id=$3 AND state='running' AND tries=$7`,[...args,task.job,reason.slice(0,1000),why,MAX_FAILURES,task.attempt,now]);
+      if(ends&&given.rowCount)await endRound(client,args,task.round,now,codeOf(reason));
     }),
     rounds:(context,{questionId,limit})=>asReader(pool,context,async(client,args,_readable,hidden)=>{
       if(!(await client.query(`SELECT 1 FROM ccl_knowledge_questions WHERE ${here} AND id=$3`,[...args,questionId])).rowCount)throw new KnowledgeError('QUESTION_UNKNOWN','This question is not in this space',404);

@@ -533,7 +533,8 @@ export type UnfinishedItem = z.infer<typeof UnfinishedItemSchema>;
 /**
  * The stored sources that are not worked through to the end, of those that the caller may read, whatever question they were stored for. Only `count` 0
  * means that no source is in hand; which questions are open is told by `questions`. `items` holds the first 100: what waits for a person, then what is running, then the rest in the order it is served.
- * Whoever stored a source, got a job for it and may read it finds it here until it is done.
+ * Whoever stored a source, got a job for it and may read it finds it here until it is done. Not finding it only means done when all of them are listed, so
+ * when `count` is no more than the length of `items`. A source that was withdrawn, or that no job was given for, is not here either and was never worked through.
  */
 export const UnfinishedSchema = z.strictObject({ count: Int(1_000_000), items: List(UnfinishedItemSchema, 100) })
   .superRefine(({ count, items }, ctx) => { if (items.length !== Math.min(count, 100)) issue(ctx, ['items'], 'All of them are listed, or the first 100'); });
