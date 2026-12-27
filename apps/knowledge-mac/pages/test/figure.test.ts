@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { aroundOf, cellsOf, emsOf, forkOf, linesOf, SIZE, type Drawn } from '../src/figure.ts';
+import { wordsIn } from '../src/words.ts';
 
 const line = (from: string, to: string, more: Partial<Drawn> = {}): Drawn => ({ key: `${from}>${to}`, from: { id: from, name: from }, to: { id: to, name: to }, what: '晚了两小时', direction: 'holds_back', contested: false, by: 1, heft: 1, ...more });
 const LONG = '一处名字长得没有道理、怎么也放不进一行里的渡口', WORD = 'Unbelievablylongharbourname';
@@ -38,6 +39,9 @@ test('nothing at all is drawn as nothing', () => { assert.equal(forkOf([], 448).
 test('a line breaks between words, and inside one only when it has to', () => {
   assert.deepEqual(linesOf('青石港的渡船', 19 * 3, 19), ['青石港', '的渡船']);
   assert.deepEqual(linesOf('南坞修船厂（鸥嘴）的排期', 19 * 6, 19), ['南坞修船厂', '（鸥嘴）的排', '期']);
+  // A number stays with what it counts, and a name is not left with one sign on the next line.
+  assert.deepEqual(linesOf('青石港口岸一处', 24 * 6, 24), ['青石港口岸', '一处']);
+  assert.deepEqual(['多花 12 到 36 个月', '2026 年开工', '停了五艘'].map(text => wordsIn(text).join('|')), ['多花 |12 到 |36 个月', '2026 年|开工', '停了|五艘']);
   assert.ok(linesOf(WORD, 100, 20).length > 1);
   assert.equal(linesOf(WORD, 100, 20).join(''), WORD);
 });

@@ -71,10 +71,13 @@ export function unfinishedWord({ count, items }: Unfinished): string | null {
 export const passageNo = (passage: string): string => passage.replace(/^p/, '');
 
 const segmenter = new Intl.Segmenter('zh', { granularity: 'word' });
+/** 一处, 两家, 三个: a number and the one sign after it that says of what. */
+const COUNTS = /^[\d.,]+$|^[〇零一二两三四五六七八九十百千万亿]+$/, ONE_SIGN = /^\p{Script=Han}$/u;
+const goesOn = (sign: string, before: string): boolean => ONE_SIGN.test(sign) && COUNTS.test(before.trimEnd()) || sign === '月' && /[\d〇零一二两三四五六七八九十]\s*个$/u.test(before);
 /** What begins with one of these goes on after it. */
 const OPENS = /[（(《〈“‘「『【[]$/;
-/** Chinese has no spaces, so a line can break inside a word. These are the pieces to keep whole; what follows a word stays with it, and what opens a bracket with what is in it. */
-export const wordsIn = (text: string): string[] => [...segmenter.segment(text)].reduce<string[]>((pieces, { segment, isWordLike }) => !pieces.length || (isWordLike || OPENS.test(segment)) && !OPENS.test(pieces.at(-1)!) ? [...pieces, segment] : [...pieces.slice(0, -1), pieces.at(-1)! + segment], []);
+/** Chinese has no spaces, so a line can break inside a word. These are the pieces to keep whole; what follows a word stays with it, what opens a bracket with what is in it, and a number with what it counts. */
+export const wordsIn = (text: string): string[] => [...segmenter.segment(text)].reduce<string[]>((pieces, { segment, isWordLike }) => !pieces.length || (isWordLike || OPENS.test(segment)) && !OPENS.test(pieces.at(-1)!) && !goesOn(segment, pieces.at(-1)!) ? [...pieces, segment] : [...pieces.slice(0, -1), pieces.at(-1)! + segment], []);
 
 const TENTHS = '一二三四五六七八九';
 /**

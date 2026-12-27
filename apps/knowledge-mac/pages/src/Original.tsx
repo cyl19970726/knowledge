@@ -3,7 +3,7 @@ import type { Source } from '@commerce/knowledge-contracts/v2';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { claimPanelOf, isOpen, Lost, Tags, Text, Waiting, type Ways } from './bits.tsx';
 import type { Ref } from './library.ts';
-import { byDay, notesOn, refFor, sentencesIn, type Note } from './original.ts';
+import { besideOf, byDay, notesOn, refFor, sentencesIn, type Note } from './original.ts';
 import { claimOf, refKey, type Book, type TopicData } from './reads.ts';
 import { useRead } from './useRead.ts';
 import { after, DOES_TO, leftWord, monthWord, sourceName } from './words.ts';
@@ -43,14 +43,15 @@ function Leaf({ data, source, passage, ways }: { data: TopicData; source: Source
     watching.observe(leaf.current!);
     return () => watching.disconnect();
   }, [source, count]);
+  const stands = besideOf(notes, source.passages, passage);
   let nth = -1;
   return <div className="leaf" ref={leaf} style={{ minHeight: foot }}>
     <p className="gave">{count ? after('这一份写出了', count, '句') : '这一份还没写出哪句'}</p>
     <article className="paper"><h1>{sourceName({ title: source.title, publisher: source.features.publisher })}</h1>
       {source.passages.map(({ id, text }) => {
-        const beside = notes.get(id) ?? [], here = id === passage, place = beside.length ? tops[nth += 1] : undefined;
-        return <div key={id} className="passage" id={`passage-${id}`} data-leaned={beside.length > 0 || undefined} data-here={here || undefined}><p><mark>{text}</mark></p>
-          {beside.length > 0 && <div data-notes className="notes" style={{ top: place?.note }}><Reach drop={place ? place.from - place.note : 14} here={here} /><ul>{beside.map(note => <Beside key={note.claim.id} {...{ data, note, ways }} />)}</ul></div>}</div>;
+        const beside = stands.get(id), here = id === passage, place = beside && tops[nth += 1];
+        return <div key={id} className="passage" id={`passage-${id}`} data-leaned={notes.has(id) || undefined} data-here={here || undefined}><p><mark>{text}</mark></p>
+          {beside && <div data-notes className="notes" style={{ top: place?.note }}><Reach drop={place ? place.from - place.note : 14} here={beside.here} /><ul>{beside.notes.map(note => <Beside key={note.claim.id} {...{ data, note, ways }} />)}</ul></div>}</div>;
       })}</article>
   </div>;
 }
