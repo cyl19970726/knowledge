@@ -30,7 +30,7 @@ const forecast=(on:ClaimRef):Extra=>({kind:'forecast',because:[refOf(on)],times:
 /** What one space needs to have claims: sources that say who they have it from, and the ledger with the clock of the test. */
 function bench(pool:pg.Pool,clock:{at:number},context:CapabilityContext,writerGrant:KnowledgeWriterGrant){
   const claims=createClaimApplication({port:createPgClaims(pool,{writerGrant,now:()=>new Date(clock.at)})});
-  const submit=(draft:WrittenClaim,extra:Partial<ClaimSubmission>={}):ClaimSubmission=>({draft,searchedAgainst:null,reviewedBy:reviewer,reviewedDraft:claimFingerprint(draft),...extra});
+  const submit=(draft:WrittenClaim,extra:Partial<ClaimSubmission>={}):ClaimSubmission=>({draft,searchedAgainst:null,reviewedBy:reviewer,reviewedDraft:claimFingerprint(draft,extra.searchedAgainst??null),...extra});
   const publish=async(draft:WrittenClaim,extra:Partial<ClaimSubmission>={})=>(await claims.internal.publish(context,[submit(draft,extra)],randomUUID()))[0]!;
   const registryFor=(readerIds?:string[])=>createPgSourceRegistry(pool,{writerGrant,readerIds});
   /** What a model proposes about a source: its kind, and for each passage who it has it from. */
@@ -149,7 +149,7 @@ dbTest('several claims go in together or not at all, a key counts once, and no r
   assert.deepEqual((await book.list()).map(item=>[item.text,item.state]),[['合成说有','replaced'],['合成说有','contested'],['合成说没有','contested']]);
   const kept=await rows();assert.deepEqual([await internal.publish(book.context,both,key),await rows()],[made,kept],'sent again, it answers as before and writes nothing');
   await assert.rejects(internal.publish(book.context,[both[0]!],key),code('IDEMPOTENCY_CONFLICT'));
-  await assert.rejects(internal.publish(book.context,[book.submit(no(at(first)),{reviewedDraft:claimFingerprint(yes)})],randomUUID()),code('CLAIM_REVIEWED_ANOTHER_DRAFT'));
+  await assert.rejects(internal.publish(book.context,[book.submit(no(at(first)),{reviewedDraft:claimFingerprint(yes,null)})],randomUUID()),code('CLAIM_REVIEWED_ANOTHER_DRAFT'));
 
   const guess=await book.publish(draftOf('合成预测',[],forecast(made[1]!)));await assert.rejects(book.settle(guess,'came_false'),code('CLAIM_NOT_DUE'));
   clock.at=T0+HOUR;const ended=randomUUID(),settle=()=>internal.settle(book.context,refOf(guess),'came_true',reviewer,ended),right=await settle();
