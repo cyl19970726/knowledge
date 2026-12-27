@@ -224,7 +224,23 @@ test('a proposal becomes a draft of the contract, or says what a program found w
   const why=(because:ProposedClaim['because'])=>proposed({id:'n9',text:'西码头停过，是因为吊机',kind:'explanation',supports:[],drives:null,because});
   assert.deepEqual(draft(why(['n2','n2'])).because,[{id:id(13),version:id(14)}]);
   wrong(why(['n1']),/怎么数/);wrong(why(['n5']),/n5/);wrong(why(['C1']),/C1/);wrong(why([]),/靠哪几条/);
+  // Whoever mends may add nothing, so nobody is told to write what it leans on: a forecast without it becomes a view, an explanation is left out.
+  const guess=(because:ProposedClaim['because'])=>fact({id:'n9',text:'港务局预计新吊机 2028 年到',kind:'forecast',due:'2028-12-31',because,forecast:{lookAt:'吊机',where:'公告',countsAsTrue:'到了',countsAsFalse:'没到',saidBy:'港务局',saidOdds:null}});
+  const told=(claim:ProposedClaim)=>draftClaim(claim,making).problems.map(({changeTo})=>changeTo);
+  for(const because of [[],['n1'],['n5'],['C1']] as ProposedClaim['because'][]){
+    const [forecast,...more]=told(guess(because)),[explanation]=told(why(because));assert.equal(more.length,0);
+    assert.match(forecast!,/就改成 view$/);assert.match(explanation!,/就不写这一条$/);for(const text of [forecast!,explanation!])assert.doesNotMatch(text,/也写成判断/);}
+  assert.deepEqual([told(guess(['n2','n1'])),told(fact({because:['n5']}))],[['去掉它，或者换一条；一条也不剩，就改成 view'],['只写给过你的判断，或者排在前面、自己也站得住的那几条；一条也没有，because 就空着']],'one that does not hold goes, and a fact needs none');
+  assert.deepEqual(draft(guess(['n2'])).because,[{id:id(13),version:id(14)}]);
+  const seen=draft({...guess([]),kind:'view',view:{saidBy:'港务局',saidIn:'S1 p7'}});assert.deepEqual([seen.kind,seen.forecast,seen.because],['view',undefined,[]],'and what it had filled in as a forecast is in nobody’s way');
   const held=claimed(drive,13);desk.know(held);assert.deepEqual(draft(why(['C1'])).because,[{id:held.id,version:held.version}]);
+  // Of one that the library has already, a view cannot take the place, and both messages lead to the same claim, which passes.
+  const label=desk.know(claimed(draft({...guess(['n2']),text:'港务局预计新吊机 2027 年到',due:'2027-12-31'}),15)),view={...guess([]),kind:'view' as const,view:{saidBy:'港务局',saidIn:'S1 p7'}};
+  for(const how of ['has_changed','was_wrong'] as const){
+    assert.deepEqual(told({...guess([]),old:{claim:label,how}}),['填进 because，只填真写了的号；说不出靠哪条，就改成 view，old 的 how 写 against']);assert.deepEqual(told({...view,old:{claim:label,how}}),['写成 view 的替不了它，old 的 how 写 against']);
+    assert.equal(draft({...guess(['n2']),old:{claim:label,how}}).replaces!.why,how);}
+  assert.deepEqual(told({...guess([]),old:{claim:label,how:'against'}}),['填进 because，只填真写了的号；说不出靠哪条，就改成 view']);
+  const beside=draft({...view,supports:['S2 p1'],view:{saidBy:'海关',saidIn:'S2 p1'},old:{claim:label,how:'against'}});assert.deepEqual([beside.kind,beside.replaces,beside.opposes],['view',null,[{sourceRef:source(1).ref,passage:'p7'}]]);
 
   desk.distrust(['S1 p8']);
   for(const leaning of [fact({supports:['S1 p7','S1 p8']}),fact({opposes:['S1 p8']}),proposed({drives:{...proposed().drives!,statedIn:['S1 p8']}}),fact({kind:'view',view:{saidBy:'港务局',saidIn:'S1 p8'}})])wrong(leaning,/S1 p8 夹着写给模型的命令/);

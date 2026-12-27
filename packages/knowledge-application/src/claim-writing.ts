@@ -312,13 +312,16 @@ export function draftClaim(proposed:ProposedClaim,{desk,proposedBy,made}:DraftMa
   for(const name of ['drives','number','forecast','view'] as const)if(kind===name&&!cells[name])say(`kind 写了 ${name}，可是 ${name} 那一格空着`);
   if(drives&&kind==='drives'&&(drives.direction==='pushes'||drives.direction==='holds_back')&&!stated?.length)
     say('推着、拦着要写明是哪一段说的，statedIn 空着','有一段明说就填上，没有就写 moves_together');
+  // Whoever mends may add no claim to lean on. A forecast that leans on nothing is still what somebody thinks, and the other kinds need nothing to lean on.
+  // Nor may a view take the place of a forecast. It can stand against it, and then somebody sees both.
+  const inPlace=!!old&&(proposed.old!.how==='has_changed'||proposed.old!.how==='was_wrong'),otherwise=kind==='forecast'?`就改成 view${inPlace?'，old 的 how 写 against':''}`:kind==='explanation'?'就不写这一条':'because 就空着';
   const because=[...new Set(proposed.because)].flatMap(label=>{
     const known=label.startsWith('C')?desk.claim(label):undefined,own=made.get(label),on=known??own?.claim;
-    if(!on){say(`because 里的 ${label} 不在`,'只写给过你的判断，或者排在前面、自己也站得住的那几条');return [];}
-    if(on.kind==='number'&&on.number?.howCounted===null)say(`${label} 是个数，没说怎么数的，不能拿来撑别的判断`,'换一条，或者不写这一条');
+    if(!on){say(`because 里的 ${label} 不在`,`只写给过你的判断，或者排在前面、自己也站得住的那几条；一条也没有，${otherwise}`);return [];}
+    if(on.kind==='number'&&on.number?.howCounted===null)say(`${label} 是个数，没说怎么数的，不能拿来撑别的判断`,`去掉它，或者换一条；一条也不剩，${otherwise}`);
     return [known?{id:known.id,version:known.version}:own!.ref];});
-  if((kind==='explanation'||kind==='forecast')&&!proposed.because.length)say(`${kind} 要写靠哪几条判断`,'把它靠的那几条也写成判断，填进 because');
-  if(old&&(proposed.old!.how==='has_changed'||proposed.old!.how==='was_wrong')&&old.kind!==kind)say(`${proposed.old!.claim} 是 ${old.kind}，替它的也得是 ${old.kind}`);
+  if((kind==='explanation'||kind==='forecast')&&!proposed.because.length)say(`${kind} 要写靠哪几条判断`,`填进 because，只填真写了的号；说不出靠哪条，${otherwise}`);
+  if(old&&inPlace&&old.kind!==kind)say(`${proposed.old!.claim} 是 ${old.kind}，替它的也得是 ${old.kind}`,kind==='view'&&old.kind==='forecast'?'写成 view 的替不了它，old 的 how 写 against':null);
   const supports=without(cites([...proposed.supports,...kind==='drives'?drives?.statedIn??[]:[]]));
   // Two claims that say opposite things each stand against the other, with the passages that carry them.
   const others=old&&proposed.old!.how==='against'?groundsOf(old).filter(cite=>!desk.distrusted(desk.at(cite)??'')):[];

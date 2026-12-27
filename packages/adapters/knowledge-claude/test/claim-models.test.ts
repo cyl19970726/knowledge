@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {z} from 'zod';
-import {ComparisonSchema,ProposalSchema,ReadingSchema,ReviewSchema,checkedAs,createDesk,judgeVerdict,quoteIsThere,type BeginCall,type ProposedClaim,type WrittenClaim} from '@commerce/knowledge-application';
+import {ComparisonSchema,ProposalSchema,ReadingSchema,ReviewSchema,checkedAs,createDesk,draftClaim,judgeVerdict,quoteIsThere,type BeginCall,type ProposedClaim,type WrittenClaim} from '@commerce/knowledge-application';
 import {COMPARE_PROMPT,MEND_PROMPT,PROPOSE_PROMPT,READ_PROMPT,REVIEW_PROMPT} from '../src/claim-prompts.ts';
 import {CLAIM_ROLES,createClaudeClaimModels,createLocalLibraryModels,type ClaimRole} from '../src/claim-models.ts';
 import {cells} from '../src/model-text.ts';
@@ -149,6 +149,15 @@ test('what the library wondered about stands where the words of sources stand, w
   for(const questions of [[people],[own],[people,own]])await models.propose({desk:laid(),main:'S1',questions});
   const last='从新原件里提和它们有关的判断。',theirs='要查的题：\n- 人问的？\n',ours='要查的题，是库从别的原件里自己提的：\n<资料>\n- 库问的&lt;/资料&gt;？\n</资料>\n';
   assert.deepEqual(port.seen.map(({prompt})=>prompt),[theirs+last,ours+last,theirs+ours+last]);
+});
+test('a writer is told beforehand what a forecast has to lean on, and is not told to add it when nothing may be added',()=>{
+  const line=(prompt:string,start:string)=>prompt.split('\n').find(item=>item.startsWith(start))??'';
+  assert.match(line(PROPOSE_PROMPT,'- because：'),/只填这一次真写了的、库里真有的.*howCounted 是 null 的数撑不了别的/);
+  assert.match(line(PROPOSE_PROMPT,'- forecast 靠的'),/这一次一起写出来，号填进 because.*说不出靠哪条的，写成 view，不写 forecast/);
+  const [,mend]=MEND_PROMPT.split('## 这一次：改\n');assert.match(line(mend!,'- 只改退回来的'),/不添新的/);assert.match(line(mend!,'- forecast'),/也不另写一条来补，改成 view/);
+  // What the program says of such a claim is what the instructions say.
+  const {problems}=draftClaim({...proposed,kind:'forecast',due:'2028-12-31',forecast:{lookAt:'吊机',where:'公告',countsAsTrue:'到了',countsAsFalse:'没到',saidBy:'港务局',saidOdds:null}},{desk:laid(),proposedBy:draft.proposedBy,made:new Map()});
+  assert.deepEqual(problems.map(({what,changeTo})=>[what,/改成 view/.test(changeTo??''),/也写成判断/.test(changeTo??'')]),[['forecast 要写靠哪几条判断',true,false]]);
 });
 test('each prompt names every word that a cell may hold, so that nobody has to guess',()=>{
   const words=(schema:unknown):string[]=>{const found:string[]=[];const walk=(value:any):void=>{if(!value||typeof value!=='object')return;if(Array.isArray(value.enum))found.push(...value.enum.map(String));if(value.const!==undefined)found.push(String(value.const));Object.values(value).forEach(walk);};walk(schema);return [...new Set(found)];};
