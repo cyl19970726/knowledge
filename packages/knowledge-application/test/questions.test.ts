@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {randomUUID} from 'node:crypto';
 import {QuestionSchema,TakeQuestionResultSchema,type Question} from '@commerce/knowledge-contracts/v2';
-import {DEFAULT_COST_ESTIMATE,DEFAULT_UNCERTAINTY,DRY_ROUNDS,QUESTION_MOVES,afterRound,askAgain,asksInEarnest,createQuestionApplication,impactOf,moveQuestion,newQuestion,questionKey,questionScope,settleImpact,type DryCount} from '../src/questions.ts';
+import {ENOUGH_CANNOT,DEFAULT_COST_ESTIMATE,DEFAULT_UNCERTAINTY,DRY_ROUNDS,QUESTION_MOVES,afterRound,askAgain,asksInEarnest,backWithNothing,canTake,createQuestionApplication,impactOf,moveQuestion,newQuestion,questionKey,questionScope,settleImpact,stillCannot,takerKey,type DryCount,type PassedBy,type QuestionPort} from '../src/questions.ts';
 import type {CapabilityContext} from '../src/sources.ts';
 import {seededRandom} from '../../../scripts/runtime/test-random.ts';
 
@@ -120,7 +120,7 @@ test('the program says how much a question matters, and a model moves that by on
 });
 test('whoever may only ask does not hear why somebody else asked the same',async()=>{
   const unused=async()=>{throw new Error('Not part of this test');},first={...make('person'),why:'合成：别人的由头'},scope={projectId:'synthetic',spaceId:'synthetic-space'};
-  const ask=async(actions:string[],merged:boolean,why='合成：我的由头')=>{const said:string[]=[],app=createQuestionApplication({port:{put:async()=>({question:first,merged}),take:unused,settle:unused,list:unused},readPage:unused,readClaim:unused});
+  const ask=async(actions:string[],merged:boolean,why='合成：我的由头')=>{const said:string[]=[],app=createQuestionApplication({port:{put:async()=>({question:first,merged}),take:unused,settle:unused,list:unused,nothingFound:unused,tried:unused},readPage:unused,readClaim:unused});
     const context:CapabilityContext={scope,principal:{id:'synthetic',clientInstallationId:'synthetic',projectId:scope.projectId,spaceIds:[scope.spaceId],purposes:['exploration_reading'],actor:{kind:'human',model:null}},purpose:'exploration_reading',authorization:{actions:['questions:write',...actions],adapterIds:[],rightsPolicyIds:[]}};
     const answer=await app.putQuestion(context,{text:first.text,parent:null,about:[],from:'person',why,wrongClaim:null},'key',text=>void said.push(text));assert.deepEqual(answer,{merged,question:{...first,why:answer.question.why}});return [answer.question.why,said.length];};
   assert.deepEqual([await ask([],true),await ask(['questions:read'],true),await ask([],false),await ask([],true,first.why)],[['合成：我的由头',1],[first.why,0],[first.why,0],[first.why,0]]);
@@ -141,7 +141,7 @@ test('an assignment fits the contract, with the page a question hangs on and tex
     purpose:'exploration_reading',authorization:{actions:[],adapterIds:[],rightsPolicyIds:[]}};
   const taken:Question={...make('unknown'),text:'长'.repeat(2000),pageRef,state:'taken',lease},unused=async()=>{throw new Error('Not part of this test');};
   let readable=true;const leaseId=randomUUID(),wrongClaim={id:randomUUID(),version:randomUUID()},broken=async()=>{throw new Error('synthetic break');},none=async()=>null;
-  const {internal}=createQuestionApplication({port:{put:unused,settle:unused,list:unused,take:async()=>({question:taken,lease:{id:leaseId,...lease}})},
+  const {internal}=createQuestionApplication({port:{put:unused,settle:unused,list:unused,nothingFound:unused,tried:async()=>[],take:async()=>({question:taken,lease:{id:leaseId,...lease}})},
     readPage:async(_context,ref)=>{assert.deepEqual(ref,pageRef);return readable?{ref:now,title:'合成页',body:'\u{1f33f}'.repeat(3000)}:null;},
     readClaim:async(_context,ref)=>{assert.deepEqual(ref,wrongClaim);return readable?{text:'合成：错的那句'}:null;}});
   const take=async()=>TakeQuestionResultSchema.parse(await internal.take(context,{taker:'synthetic',can:['find_sources'],leaseSeconds:60})).assignment!;
@@ -154,7 +154,7 @@ test('an assignment fits the contract, with the page a question hangs on and tex
   // The question is out under a lease by then, so whoever took it gets it whatever becomes of the page or the claim.
   const able={...context,authorization:{...context.authorization,actions:['questions:take']}},want={taker:'synthetic',can:['find_sources' as const],leaseSeconds:60};
   for(const [read,hangsOn,warned] of [[broken,{pageRef},1],[none,{pageRef},1],[broken,{pageRef:null},0],[broken,{pageRef,...called},2],[none,{pageRef:null,...called},1]] as const){
-    const app=createQuestionApplication({port:{put:unused,settle:unused,list:unused,take:async()=>({question:{...taken,...hangsOn},lease:{id:leaseId,...lease}})},readPage:read,readClaim:read,onUnread:id=>void unread.push(id)}),warnings:string[]=[],unread:string[]=[];
+    const app=createQuestionApplication({port:{put:unused,settle:unused,list:unused,nothingFound:unused,tried:async()=>[],take:async()=>({question:{...taken,...hangsOn},lease:{id:leaseId,...lease}})},readPage:read,readClaim:read,onUnread:id=>void unread.push(id)}),warnings:string[]=[],unread:string[]=[];
     const {assignment}=TakeQuestionResultSchema.parse(await app.takeQuestion(able,want,'key',text=>void warnings.push(text)));
     assert.deepEqual([assignment!.lease.id,assignment!.known,warnings.length,unread],[leaseId,[],warned,read===broken?Array(warned).fill(taken.id):[]]);
   }
@@ -164,4 +164,32 @@ test('an assignment fits the contract, with the page a question hangs on and tex
   readable=true;await assert.rejects(internal.put(context,wrong),/Not part of this test/,'one that is there gets past the check');
   assert.deepEqual((await take()).known.map(item=>[item.claim,item.pageRef]),[[wrongClaim,null],[null,now]],'the claim called wrong comes first');
   await assert.rejects(internal.put(context,{text:'合成',parent:null,about:[{name:'别处',pageRef:{...pageRef,spaceId:'synthetic-other'}}],from:'unknown',why:'synthetic'}),(error:{code?:string})=>error.code==='REF_SCOPE_MISMATCH');
+});
+test('whoever found nothing cost it a round, whoever cannot do it says nothing about it until enough have said so',()=>{
+  const held:Question={...make('person'),impact:3,state:'taken',lease},none:DryCount&{passedBy:PassedBy}={dryRounds:0,impactWas:null,passedBy:{}},free:Question={...held,state:'waiting',lease:null};
+  const by=(identity:string,name='帮手')=>takerKey(identity,name),once=backWithNothing(held,none,'not_found',by('甲'));assert.deepEqual(once,{question:free,dryRounds:1,impactWas:null,passedBy:{[by('甲')]:'not_found'}});
+  assert.deepEqual(backWithNothing(held,once,'not_found',by('乙')),{question:{...free,impact:2},dryRounds:0,impactWas:3,passedBy:{[by('甲')]:'not_found',[by('乙')]:'not_found'}},'the second in a row, whoever it was');
+  let so:ReturnType<typeof backWithNothing>=once;const states:string[]=[];
+  const told=[by('乙'),by('乙'),by('乙','二号'),by('乙','三号'),by('乙','四号'),by('丙'),by('丁')];for(const who of told){so=backWithNothing(held,so,'cannot_do',who);states.push(so.question.state);assert.deepEqual([so.question.impact,so.question.lease,so.dryRounds,so.impactWas],[3,null,1,null]);}
+  assert.deepEqual([ENOUGH_CANNOT,states],[3,[...told.slice(1).map(()=>'waiting'),'parked']],'one identity is one, however often and under however many names it says so, and one who found nothing is none');
+  assert.deepEqual(stillCannot(so.passedBy),Object.fromEntries(told.map(who=>[who,'cannot_do'])),'every name is kept, for none of them gets it again');
+  assert.throws(()=>backWithNothing(free,none,'not_found','甲'),(error:{code?:string})=>error.code==='QUESTION_MOVE_FORBIDDEN');
+  assert.equal(new Set([takerKey('甲','乙'),takerKey('甲乙',''),takerKey('甲","乙',''),takerKey('甲',' 乙')]).size,4,'one identity has many helpers, and no two of them are taken for one');
+  assert.deepEqual([canTake(['write_report']),canTake(['find_sources']),canTake(['try_it']),canTake(['write_report','try_it'])],[false,true,true,true]);
+});
+test('what was looked for in vain reaches the next taker, and only somebody who may take questions can say so',async()=>{
+  const scope={projectId:'synthetic',spaceId:'synthetic-space'},unused=async()=>{throw new Error('Not part of this test');},taken:Question={...make('unknown'),state:'taken',lease},leaseId=randomUUID(),tried=[{searched:['合成的词'],note:'合成：没有',at}];
+  const may=(...actions:string[]):CapabilityContext=>({scope,principal:{id:'synthetic',clientInstallationId:'synthetic',projectId:scope.projectId,spaceIds:[scope.spaceId],purposes:['exploration_reading']},purpose:'exploration_reading',authorization:{actions,adapterIds:[],rightsPolicyIds:[]}});
+  const seen:unknown[]=[],said={questionId:taken.id,leaseId,why:'not_found' as const,searched:['合成的词'],note:'合成：没有'},port:QuestionPort={put:unused,settle:unused,list:unused,take:async()=>({question:taken,lease:{id:leaseId,...lease}}),tried:async(_context,id)=>{assert.equal(id,taken.id);return tried;},
+    nothingFound:async(_context,request,key,mayRead)=>{seen.push([request,key,mayRead]);return taken;}};
+  const app=(over:Partial<QuestionPort>={},unread:string[]=[])=>createQuestionApplication({port:{...port,...over},readPage:unused,readClaim:unused,onUnread:id=>void unread.push(id)}),want={taker:'synthetic',can:['find_sources' as const],leaseSeconds:60};
+  assert.deepEqual(TakeQuestionResultSchema.parse(await app().takeQuestion(may('questions:take'),want,'key')).assignment!.tried,tried);
+  const unread:string[]=[],warnings:string[]=[],{assignment}=await app({tried:async()=>{throw new Error('synthetic break');}},unread).takeQuestion(may('questions:take'),want,'key',text=>void warnings.push(text));
+  assert.deepEqual([assignment!.lease.id,assignment!.tried,warnings.length,unread],[leaseId,[],1,[taken.id]],'the question goes out whatever becomes of that');
+  assert.equal(await app().nothingFound(may('questions:take'),said,'key'),taken);await app().nothingFound(may('questions:take','questions:read'),said,'other');
+  assert.deepEqual(seen,[[said,'key',false],[said,'other',true]]);
+  await assert.rejects(app().nothingFound(may('questions:read','questions:write','sources:write'),said,'key'),(error:{code?:string})=>error.code==='CAPABILITY_FORBIDDEN');
+  for(const [cell,broken] of [['searched.1',{searched:['好的','坏\ud800的']}],['note',{note:'合成\0'}]] as [string,Partial<typeof said>][])
+    await assert.rejects(app().nothingFound(may('questions:take'),{...said,...broken},'key'),(error:{code?:string;message:string})=>error.code==='TEXT_NOT_STORABLE'&&error.message.includes(cell));
+  assert.equal(seen.length,2);
 });

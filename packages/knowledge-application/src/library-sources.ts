@@ -5,6 +5,7 @@ import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {digest} from '@commerce/knowledge-core/utils';
 import type {Principal,ReadContext} from './index.ts';
 import {UNDECLARED,applyFeatures,authorOf,isOpenCell,type FeatureProposal,type FeatureProposalResult,type SourceFeaturePort} from './source-features.ts';
+import type {NothingFound} from './questions.ts';
 import {assertStorable,authorizeSourceWrite,type CapabilityContext} from './sources.ts';
 
 export type SourcePutBack=Omit<Extract<PutBackRequest,{what:'source'}>,'what'>;
@@ -46,7 +47,8 @@ export function warnOfUnsaved(stored:Pick<SourceUpsert,'limitations'>,sent:Pick<
 export const leaseHolds=({lease}:Pick<Question,'lease'>,held:string|null,leaseId:string,now:Date):boolean=>lease!==null&&held===leaseId&&Date.parse(lease.expiresAt)>now.getTime();
 
 const outside=(context:ReadContext,ref:KnowledgeRef)=>ref.projectId!==context.scope.projectId||ref.spaceId!==context.scope.spaceId;
-export const createPutBack=(options:{port:LibrarySourcePort;onStored?:OnStored})=>async(context:CapabilityContext,request:PutBackRequest,key:string,warn:(text:string)=>void=()=>{}):Promise<PutBackResult>=>{
+export const createPutBack=(options:{port:LibrarySourcePort;onStored?:OnStored;nothingFound?:(context:CapabilityContext,request:NothingFound,key:string)=>Promise<Question>})=>async(context:CapabilityContext,request:PutBackRequest,key:string,warn:(text:string)=>void=()=>{}):Promise<PutBackResult>=>{
+  if(request.what==='nothing'&&options.nothingFound){const {what,...said}=request;return {what,question:await options.nothingFound(context,said,key)};}
   if(request.what!=='source')throw new KnowledgeError('PUT_BACK_KIND_UNSUPPORTED',`This library does not take a ${request.what} yet`,501);
   const {what,title,features,questionId,leaseId}=request,source=authorizeSourceWrite(context,request.source);
   assertStorable({title,features});
