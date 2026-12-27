@@ -36,11 +36,17 @@ function once<K, V>(make: (key: K) => V): (key: K) => V {
   const made = new Map<K, V>();
   return key => { if (!made.has(key)) made.set(key, make(key)); return made.get(key)!; };
 }
-/** Names that mean the same speaker, in groups. The group goes by its first name in order, whichever pair came first. */
-function groups() {
-  const under = new Map<string, string>();
+/**
+ * Which names mean one speaker: those that `aliases` joins, and those that versions of one source are signed with. A name leads to the first of its
+ * group in order, whichever pair came first.
+ */
+export function nameGroups(aliases: ReadonlyMap<string, string>, signed: Iterable<{ objectId: string; name: string }>): (name: string) => string {
+  const under = new Map<string, string>(), signedAs = new Map<string, string>();
   const find = (name: string): string => { let at = name; while (under.has(at)) at = under.get(at)!; return at; };
-  return { find, join(one: string, other: string) { const [first, second] = [find(one), find(other)].sort() as [string, string]; if (first !== second) under.set(second, first); } };
+  const join = (one: string, other: string) => { const [first, second] = [find(one), find(other)].sort() as [string, string]; if (first !== second) under.set(second, first); };
+  for (const [name, same] of aliases) join(nameKey(name), nameKey(same));
+  for (const { objectId, name } of signed) { join(signedAs.get(objectId) ?? nameKey(name), nameKey(name)); signedAs.set(objectId, nameKey(name)); }
+  return name => find(nameKey(name));
 }
 
 /**
@@ -67,14 +73,14 @@ function groups() {
  * spokespeople has to be one. "People familiar with the matter" is nobody's name: such a passage gets a null. For a reasoned claim, pass the cites
  * of everything below it.
  */
-export function countIndependent(cites: readonly Cite[], sources: readonly CountedSource[], aliases: ReadonlyMap<string, string> = new Map()): { independent: number; traced: number; firstHand: number } {
-  const byRef = new Map(sources.map(source => [keyOf(source.record.ref), source])), names = groups(), signed = new Map<string, string>();
-  for (const [name, same] of aliases) names.join(nameKey(name), nameKey(same));
-  for (const { record: { ref: { objectId } }, features: { publisher } } of byRef.values()) if (publisher !== null) {
-    names.join(signed.get(objectId) ?? nameKey(publisher), nameKey(publisher));
-    signed.set(objectId, nameKey(publisher));
-  }
-  const speaker = (name: string) => `name:${names.find(nameKey(name))}`;
+export const countIndependent = (cites: readonly Cite[], sources: readonly CountedSource[], aliases: ReadonlyMap<string, string> = new Map()): IndependentCount => independentCounter(sources, aliases)(cites);
+
+export interface IndependentCount { independent: number; traced: number; firstHand: number }
+/** The same count for many claims over one set of sources: what leads where is worked out once. More sources than one claim needs do not change its count. */
+export function independentCounter(sources: readonly CountedSource[], aliases: ReadonlyMap<string, string> = new Map()): (cites: readonly Cite[]) => IndependentCount {
+  const byRef = new Map(sources.map(source => [keyOf(source.record.ref), source]));
+  const groupOf = nameGroups(aliases, [...byRef.values()].flatMap(({ record, features: { publisher } }) => publisher === null ? [] : [{ objectId: record.ref.objectId, name: publisher }]));
+  const speaker = (name: string) => `name:${groupOf(name)}`;
   const texts = new Map<string, Text>(), publishedBy = new Map<string, CountedSource[]>();
   for (const source of byRef.values()) {
     const { fingerprint, publisher } = source.features, id = `text:${fingerprint}`, text = texts.get(id) ?? { id, copies: [], publishers: new Set<string>() };
@@ -137,35 +143,37 @@ export function countIndependent(cites: readonly Cite[], sources: readonly Count
   }
 
   interface Traced { key: string; from: Set<string>; firstHand: boolean; through: (readonly [objectId: string, text: string])[] }
-  const traced: Traced[] = [], unclear: Set<string>[] = [];
-  for (const { sourceRef, passage } of cites) {
-    const source = byRef.get(keyOf(sourceRef)), voices = source && said(source).get(passage);
-    if (voices && !voices.open) {
-      const all = follow(voices, false), near = follow(voices, true), [key] = near.ends.keys();
-      if (key !== undefined && near.ends.size === 1 && !all.open) traced.push({ key, from: new Set(all.ends.keys()), through: [[sourceRef.objectId, textOf(source!).id], ...near.through.values()],
-        firstHand: near.ends.get(key)! && ![...near.next].some(place => place.startsWith('name:')) });
-      else unclear.push(mayBe(all));
-    } else unclear.push(new Set([sourceRef.objectId, ...source ? [...textOf(source).publishers, ...mayBe(follow(inAll(textOf(source).copies), false))] : []]));
-  }
-  const versions = new Map<string, Map<string, Set<string>>>();
-  for (const { key, through } of traced) for (const [objectId, text] of through) {
-    const held = versions.get(objectId) ?? new Map<string, Set<string>>();
-    versions.set(objectId, held.set(text, (held.get(text) ?? new Set()).add(key)));
-  }
-  const speakers = new Map<string, Traced>(), counted = new Set<string>();
-  for (const item of traced) {
-    const disputed = item.through.map(([objectId]) => [...versions.get(objectId)!.values()]).filter(held => held.some(keys => !keys.has(item.key)));
-    if (disputed.length) { unclear.push(new Set(disputed.flat().flatMap(keys => [...keys]))); continue; }
-    const id = [...item.from].sort().join('\n');
-    speakers.set(id, { ...item, firstHand: item.firstHand || !!speakers.get(id)?.firstHand });
-    for (const [objectId] of item.through) counted.add(objectId);
-  }
-  // The surest come first: whoever may be one of those already counted adds nothing.
-  const alone: Traced[] = [], taken = new Set<string>();
-  for (const [, item] of [...speakers].sort(([a, one], [b, other]) => one.from.size - other.from.size || (a < b ? -1 : 1))) if (!meet(taken, item.from)) {
-    alone.push(item);
-    for (const name of item.from) { taken.add(name); counted.add(name); }
-  }
-  const more = unclear.some(from => !meet(counted, from));
-  return { independent: alone.length + (more ? 1 : 0), traced: alone.length, firstHand: alone.filter(item => item.firstHand).length };
+  return cites => {
+    const traced: Traced[] = [], unclear: Set<string>[] = [];
+    for (const { sourceRef, passage } of cites) {
+      const source = byRef.get(keyOf(sourceRef)), voices = source && said(source).get(passage);
+      if (voices && !voices.open) {
+        const all = follow(voices, false), near = follow(voices, true), [key] = near.ends.keys();
+        if (key !== undefined && near.ends.size === 1 && !all.open) traced.push({ key, from: new Set(all.ends.keys()), through: [[sourceRef.objectId, textOf(source!).id], ...near.through.values()],
+          firstHand: near.ends.get(key)! && ![...near.next].some(place => place.startsWith('name:')) });
+        else unclear.push(mayBe(all));
+      } else unclear.push(new Set([sourceRef.objectId, ...source ? [...textOf(source).publishers, ...mayBe(follow(inAll(textOf(source).copies), false))] : []]));
+    }
+    const versions = new Map<string, Map<string, Set<string>>>();
+    for (const { key, through } of traced) for (const [objectId, text] of through) {
+      const held = versions.get(objectId) ?? new Map<string, Set<string>>();
+      versions.set(objectId, held.set(text, (held.get(text) ?? new Set()).add(key)));
+    }
+    const speakers = new Map<string, Traced>(), counted = new Set<string>();
+    for (const item of traced) {
+      const disputed = item.through.map(([objectId]) => [...versions.get(objectId)!.values()]).filter(held => held.some(keys => !keys.has(item.key)));
+      if (disputed.length) { unclear.push(new Set(disputed.flat().flatMap(keys => [...keys]))); continue; }
+      const id = [...item.from].sort().join('\n');
+      speakers.set(id, { ...item, firstHand: item.firstHand || !!speakers.get(id)?.firstHand });
+      for (const [objectId] of item.through) counted.add(objectId);
+    }
+    // The surest come first: whoever may be one of those already counted adds nothing.
+    const alone: Traced[] = [], taken = new Set<string>();
+    for (const [, item] of [...speakers].sort(([a, one], [b, other]) => one.from.size - other.from.size || (a < b ? -1 : 1))) if (!meet(taken, item.from)) {
+      alone.push(item);
+      for (const name of item.from) { taken.add(name); counted.add(name); }
+    }
+    const more = unclear.some(from => !meet(counted, from));
+    return { independent: alone.length + (more ? 1 : 0), traced: alone.length, firstHand: alone.filter(item => item.firstHand).length };
+  };
 }

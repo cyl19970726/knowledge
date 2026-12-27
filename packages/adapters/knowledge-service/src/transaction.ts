@@ -2,7 +2,6 @@ import {randomUUID} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
 import type {ReadContext} from '@commerce/knowledge-application';
 import {FeedbackInputSchema,FeedbackRecordSchema,type LookupResult,type Operation} from '@commerce/knowledge-contracts';
-import type {CapabilityContext} from '@commerce/knowledge-application';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {digest} from '@commerce/knowledge-core/utils';
 import {assertKnowledgeWriterAuthority,type KnowledgeWriterGrant} from '@commerce/knowledge-core/writer-authority';
@@ -47,7 +46,7 @@ async function resolvedReceipt<T>(db:Pick<PoolClient,'query'>,context:ReadContex
   return {purpose:canonical.purpose,result:parsed.data as unknown as T,legacyFeedback:true};
 }
 /** Key reservation and result are one transaction. A lost response must be reconciled by the original key. */
-export async function capabilityTransaction<T>(pool:Pool,context:CapabilityContext,action:string,key:string,input:unknown,
+export async function capabilityTransaction<T>(pool:Pool,context:ReadContext,action:string,key:string,input:unknown,
  writerGrant:KnowledgeWriterGrant|undefined,apply:(client:PoolClient,id:string)=>Promise<T>,validateReplay?:(result:T,client:PoolClient)=>Promise<void>):Promise<T>{
   if(!key.trim()||key.length>200)throw new KnowledgeError('IDEMPOTENCY_KEY_REQUIRED','Explicit bounded idempotency key required',400);
   const client=await pool.connect(),id=randomUUID(),inputDigest=digest(input);let committing=false;let operationId:string=id;

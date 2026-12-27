@@ -5,7 +5,7 @@ import type {Server} from 'node:http';
 import pg from 'pg';
 import {DEFAULT_RULES,EnvelopeV2Schema,V2_PORTS,type Question} from '@commerce/knowledge-contracts/v2';
 import {createKnowledgeApplication,createQuestionApplication,type CapabilityContext,type QuestionSeed} from '@commerce/knowledge-application';
-import {createPgKnowledgeReceiptPort,createPgQuestions,createPgSourceRegistry,migrateKnowledgeReadReceipts,migrateQuestions} from '@commerce/knowledge-service-adapter';
+import {createPgKnowledgeReceiptPort,createPgClaimLookup,createPgQuestions,createPgSourceRegistry,migrateKnowledgeReadReceipts,migrateQuestions} from '@commerce/knowledge-service-adapter';
 import {createKnowledgeStore} from '@commerce/knowledge-core/store';
 import {readTestDatabase} from '../../../scripts/runtime/test-database.mjs';
 import {seedKnowledgeSyntheticFixture} from '../../../scripts/runtime/knowledge-synthetic-fixture.ts';
@@ -26,7 +26,7 @@ async function withLibrary(run:(library:{pool:pg.Pool;seed:Seed;clock:{at:number
     await migrateKnowledgeReadReceipts(pool);await migrateQuestions(pool);
     const store=createKnowledgeStore(pool,{writerGrant:seed.writerGrant});
     const reader=createKnowledgeApplication({store,receipts:createPgKnowledgeReceiptPort(pool),sources:createPgSourceRegistry(pool,{writerGrant:seed.writerGrant})});
-    const questions=createQuestionApplication({port:createPgQuestions(pool,{writerGrant:seed.writerGrant,now:()=>new Date(clock.at)}),readPage:currentPageReader(store,reader)});
+    const questions=createQuestionApplication({port:createPgQuestions(pool,{writerGrant:seed.writerGrant,now:()=>new Date(clock.at)}),readPage:currentPageReader(store,reader),readClaim:createPgClaimLookup(pool).find});
     const context:CapabilityContext={scope:{projectId:seed.projectId,spaceId:seed.spaceId},principal:{...seed.principal,actor:{kind:'service',model:null}},purpose:'exploration_reading',
       authorization:{actions:['questions:read','questions:write','questions:take'],adapterIds:[],rightsPolicyIds:[]}};
     await run({pool,seed,clock,context,questions});
@@ -77,11 +77,8 @@ dbTest('v2 routes: nothing without a grant, contract shapes, idempotent writes, 
       assert.deepEqual((await send('worker','questions',list,{space:'synthetic-other-space'})).body.data,{questions:[],nextCursor:null});
       assert.deepEqual((await send('worker','takeQuestion',want(),{key:key(),space:'synthetic-other-space'})).body.data,{assignment:null});
       assert.equal((await send('worker','putQuestion',draft('合成：轻土够吗'),{key:key(),space:'synthetic-other-space'})).body.data.merged,false,'only questions of one space merge');
-      const wrongClaim={id:randomUUID(),version:randomUUID()},wrong=async(from:string,claim=wrongClaim)=>send('person','putQuestion',{...draft('合成：这句不对',from),wrongClaim:claim},{key:key(),space:'synthetic-other-space'});
-      const said=EnvelopeV2Schema(V2_PORTS.putQuestion.result).parse((await wrong('person')).body).data;
-      assert.deepEqual([said.merged,said.question.lane,said.question.from,said.question.wrongClaim],[false,'fix','person',wrongClaim]);
-      assert.deepEqual((await wrong('chat')).body.data,{merged:true,question:said.question},'said again of the same claim');
-      assert.equal((await wrong('person',{...wrongClaim,version:randomUUID()})).body.data.merged,false,'the same words about another version are another question');
+      const wrong=async(from:string)=>send('person','putQuestion',{...draft('合成：这句不对',from),wrongClaim:{id:randomUUID(),version:randomUUID()}},{key:key(),space:'synthetic-other-space'}),kept=async()=>(await send('worker','questions',list,{space:'synthetic-other-space'})).body.data.questions.length,before=await kept();
+      for(const from of ['person','chat']){const {status,body}=await wrong(from);assert.deepEqual([status,body.code,await kept()],[404,'CLAIM_UNKNOWN',before],'nobody can call a claim wrong that is not there');}
       assert.equal((await wrong('unknown')).status,400,'the library does not call a claim wrong this way');
       assert.equal((await send('worker','questions',list,{space:'synthetic-third-space'})).body.code,'SCOPE_FORBIDDEN');
       assert.equal((await send('worker','questions',{...list,purpose:'synthetic-other-purpose'})).body.code,'SCOPE_FORBIDDEN');

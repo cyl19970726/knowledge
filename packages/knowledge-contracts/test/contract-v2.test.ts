@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CONTRACT_VERSION } from '../src/index.js';
-import { AnswerSchema, CONTRACT_VERSION_V2, ClaimDraftSchema, ClaimSchema, DEFAULT_RULES, DriverMapSchema, EnvelopeV2Schema, PageDraftSchema, PageSchema, PutBackRequestSchema, QuestionDraftSchema, QuestionSchema, RoundSchema, PutBackResultSchema, ReadDraftResultSchema, ReadSourceRequestSchema, RulesSchema, SearchResultSchema, SourceSchema, StateChangeSchema, V2_PORTS, claimsToReview, confidenceOf, driveIsBacked, isComparable, latestSame, saysTheSame, saysTheSameAgainstMore, saysTheSameWithLess, uncertaintyOf, type Backing, type Claim, type PageDraft } from '../src/v2/index.js';
+import { AnswerSchema, CONTRACT_VERSION_V2, countIndependent, ClaimDraftSchema, ClaimSchema, DEFAULT_RULES, DriverMapSchema, EnvelopeV2Schema, PageDraftSchema, PageSchema, PutBackRequestSchema, QuestionDraftSchema, QuestionSchema, RoundSchema, PutBackResultSchema, ReadDraftResultSchema, ReadSourceRequestSchema, RulesSchema, SearchResultSchema, SourceSchema, StateChangeSchema, V2_PORTS, claimsToReview, confidenceOf, driveIsBacked, isComparable, latestSame, saysTheSame, saysTheSameAgainstMore, saysTheSameWithLess, uncertaintyOf, type Backing, type Claim, type PageDraft } from '../src/v2/index.js';
 import { SYNTHETIC_NOTICE, createDemo } from '../src/v2/demo.js';
 
 const demo = createDemo();
@@ -42,7 +42,7 @@ test('the demo keeps its own rules: nothing is learned before it is published, a
   const publishedAt = new Map(demo.sources.map(source => [source.record.ref.versionId, source.features.publishedAt!]));
   for (const item of demo.claims) {
     for (const cite of [...item.supports, ...item.opposes, ...(item.view ? [item.view.saidIn] : [])]) assert.ok(publishedAt.get(cite.sourceRef.versionId)! <= item.times.learned.slice(0, 10), item.text);
-    assert.equal(driveIsBacked(item, item.independent), true, item.text);
+    assert.equal(driveIsBacked(item, countIndependent(item.supports, demo.sources).traced), true, item.text);
   }
   for (const state of ['standing', 'contested', 'needs_review', 'replaced'] as const) {
     const settled = demo.claims.filter(item => item.state === state).map(item => item.version).sort();
@@ -206,6 +206,10 @@ test('what leans on a claim is judged by its latest version, however often it on
   assert.deepEqual(names([first, make(plain, 'roof', 2, { ...gives('roof', 3, 'more_support'), state: 'withdrawn' }), make(plain, 'roof', 3), ...rest]), ['answer/1', 'above/1'], 'a withdrawn version is not passed over');
   assert.deepEqual(names([make(plain, 'roof', 1, gives('roof', 2, 'more_opposition')), make(plain, 'roof', 2, { state: 'contested' }), ...rest]), ['answer/1', 'above/1'], 'more against it is a reason to look again');
   assert.deepEqual(names([make(plain, 'roof', 1, gives('roof', 2, 'less_support')), make(plain, 'roof', 2), ...rest]), ['answer/1', 'above/1'], 'so is less behind it');
+  const cameTrue = (why: NonNullable<Claim['replacedWhy']>, then: Partial<Claim> = {}) => [make(plain, 'roof', 1, { ...gives('roof', 2, why), state: 'came_true' }), make(plain, 'roof', 2, then), ...rest];
+  assert.deepEqual(names(cameTrue('more_support')), [], 'more behind a forecast that came true asks nobody to look again');
+  assert.deepEqual(names(cameTrue('more_support', gives('roof', 3, 'was_wrong'))), ['answer/1', 'above/1'], 'until the version with more behind it is put right');
+  for (const why of ['was_wrong', 'has_changed', 'more_opposition', 'less_support'] as const) assert.deepEqual(names(cameTrue(why)), ['answer/1', 'above/1'], `came true and replaced: ${why}`);
   assert.deepEqual(names([first, ...rest]), ['answer/1', 'above/1'], 'a version that is not there holds nothing up');
   assert.equal(latestSame(ref('roof'), [first]), null);
 });

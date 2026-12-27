@@ -199,10 +199,11 @@ export const ConfidenceSchema = z.enum(['low', 'medium', 'high']);
 export const ClaimStateSchema = z.enum(['standing', 'contested', 'needs_review', 'replaced', 'withdrawn', 'came_true', 'came_false']);
 /**
  * For the gate only. `pushes` and `holds_back` need a passage that says so, or two independent sources that each do; anything less can
- * only be `moves_together`. A published claim that later loses a source becomes `needs_review` and still reads.
+ * only be `moves_together`. Pass `traced` of `countIndependent`, never the `independent` of a claim: that may include one that nobody could trace.
+ * A published claim that later loses a source becomes `needs_review` and still reads.
  */
-export const driveIsBacked = (claim: Pick<ClaimDraft, 'drives'>, independent: number): boolean =>
-  !claim.drives || (claim.drives.direction !== 'pushes' && claim.drives.direction !== 'holds_back') || claim.drives.statedIn !== null || independent >= 2;
+export const driveIsBacked = (claim: Pick<ClaimDraft, 'drives'>, traced: number): boolean =>
+  !claim.drives || (claim.drives.direction !== 'pushes' && claim.drives.direction !== 'holds_back') || claim.drives.statedIn !== null || traced >= 2;
 /** What a reader gets: the frozen words plus everything a program worked out about them today. */
 export const ClaimSchema = z.strictObject({
   id: IdSchema, version: IdSchema, ...claimBody,
