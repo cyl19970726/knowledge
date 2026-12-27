@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ClaimSchema, DriverMapSchema, MAP_MAX_NODES, PageSchema, buildDriverMap, driveIsBacked, momentsOfChange, type Claim, type DriverMapInput, type Endpoint, type Question } from '../src/v2/index.js';
+import { ClaimSchema, DriverMapSchema, MAP_MAX_NODES, PageSchema, PlacementSchema, buildDriverMap, driveIsBacked, momentsOfChange, type Claim, type DriverMapInput, type Endpoint, type Placement, type Question } from '../src/v2/index.js';
 import { DEMO_SCOPE, createDemo } from '../src/v2/demo.js';
 
 const demo = createDemo();
@@ -173,4 +173,67 @@ test('a claim that drops from two sources to one after publishing still reads, a
   const claims = last.claims.map(claim => claim.id === dropped.id ? dropped : claim);
   const lines = (staleBasis: 'hide' | 'mark') => DriverMapSchema.parse(buildDriverMap({ question: demo.question, claims, questions: demo.questions, asOf: demo.now, round: 2, goBackTo: [], staleBasis })).edges.filter(edge => edge.claim.id === dropped.id).map(edge => edge.solid);
   assert.deepEqual([lines('hide'), lines('mark')], [[], [false]]);
+});
+
+/** What a model wrote and another one let through, unless `change` says otherwise. */
+const place = (claim: Claim, where: string | null, change: Partial<Placement> = {}): Placement => PlacementSchema.parse({ claim: { id: claim.id, version: claim.version }, questionId: topic.id, lands: where !== null, where, what: where && '停工', cause: '缺人手', sure: true,
+  by: { principalId: 'writer', kind: 'agent', model: 'small' }, reviewedBy: { principalId: 'reviewer', kind: 'agent', model: 'large' }, wrong: null, at: '2026-12-01T00:00:00Z', ...change });
+const byPerson = { by: { principalId: 'someone', kind: 'human', model: null }, reviewedBy: null } as const;
+const shown = (map: ReturnType<typeof build>) => map.nodes.slice(1).map(node => [node.name, node.kind, node.layer]);
+
+test('two arrows with no name in common meet where both of them land, and the names of the source stay', () => {
+  const a = drive(named('青石省港口建设工人缺口'), named('青石港二期码头浇筑进度'), {}, 'holds_back', 3), b = drive(named('海工队伍返乡潮'), named('青石一带新泊位开工时间'), {}, 'holds_back', 2);
+  assert.deepEqual([build([a, b]).nodes.length, build([a, b]).unplaced], [1, [a, b].map(({ id, version }) => ({ id, version }))], 'by name neither of them hangs');
+  const map = build([a, b], { placements: [place(a, '青石省', { what: '浇筑停了两个月', cause: '工人不够' }), place(b, '青石省', { what: '开工推迟', cause: '工人返乡' })] }), [, there, ...causes] = map.nodes;
+  assert.deepEqual([there!.name, there!.kind, there!.layer, there!.partOf, there!.short], ['青石省', 'place', 1, map.nodes[0]!.id, null]);
+  assert.deepEqual(causes.map(node => [node.name, node.short, node.kind, node.layer, node.partOf]), [['青石省港口建设工人缺口', '工人不够', 'thing', 2, null], ['海工队伍返乡潮', '工人返乡', 'thing', 2, null]]);
+  assert.deepEqual(map.edges.map(edge => [names(map).get(edge.from), edge.to, edge.direction, edge.what]).sort(), [['海工队伍返乡潮', there!.id, 'holds_back', '开工推迟'], ['青石省港口建设工人缺口', there!.id, 'holds_back', '浇筑停了两个月']]);
+  assert.deepEqual([map.edges.some(edge => edge.to === map.nodes[0]!.id || edge.from === there!.id), map.unplaced, map.hidden], [false, [], 0], 'no line from the place to the topic: no passage says so');
+  const whole = build([a, b], { placements: [place(a, '全部'), place(b, 'topic')] });
+  assert.deepEqual([shown(whole).map(([, kind, layer]) => [kind, layer]), whole.edges.map(edge => [edge.to === whole.nodes[0]!.id, edge.what])], [[['thing', 1], ['thing', 1]], [[true, '停工'], [true, '停工']]], 'what speaks of all of it, or of the topic by its own name, points at the topic');
+});
+
+test('an arrow hangs by its place only when it lands, whoever wrote so was sure, and the reviewer let it through', () => {
+  const a = drive(named('a'), named('b')), direct = drive(named('c'), named('topic')), ref = { id: a.id, version: a.version };
+  for (const [row, unplaced] of [[place(a, null), []], [place(a, '青石省', { sure: false }), [ref]], [place(a, '青石省', { wrong: '原文说的是另一个省' }), [ref]], [place(a, '青石省', { reviewedBy: null }), [ref]], [place(a, null, { wrong: '说的就是它' }), [ref]], [place(a, '青石省', { questionId: uuid(9, 1) }), []]] as const) {
+    const map = build([a, direct], { placements: [row] }); assert.deepEqual([shown(map), map.unplaced], [[['c', 'thing', 1]], unplaced], JSON.stringify(row)); }
+  const off = build([a, direct], { placements: [place(a, null), place(direct, null)] }); assert.deepEqual(shown(off), [['c', 'thing', 1]], 'whoever hangs by name goes on hanging');
+  const effect = drive(named('topic'), named('steel')); assert.deepEqual([shown(build([effect], { placements: [place(effect, '青石省')] })), build([effect]).unplaced], [[], []], 'what the topic drives is not a driver, wherever it is placed');
+});
+
+test('of several rows a person’s counts, then the last one, and a version with the same words lies where the one before it lay', () => {
+  const a = drive(named('a'), named('b')), at = (day: number) => ({ at: `2026-12-0${day}T00:00:00Z` }), where = (claims: Claim[], placements: Placement[]) => build(claims, { placements }).nodes.find(node => node.kind === 'place')?.name ?? null;
+  assert.equal(where([a], [place(a, '青石省', at(1)), place(a, '白沙省', at(2))]), '白沙省'); assert.equal(where([a], [place(a, '白沙省', at(2)), place(a, '青石省', at(1))]), '白沙省');
+  assert.equal(where([a], [place(a, '赤岭省', { ...byPerson, ...at(1) }), place(a, '白沙省', at(2))]), '赤岭省'); assert.equal(where([a], [place(a, '青石省', at(1)), place(a, null, { ...byPerson, ...at(2) })]), null);
+  const next = (before: Claim, why: NonNullable<Claim['replaces']>['why']): Claim => ({ ...before, version: uuid(5, ++serial), replaces: { claim: { id: before.id, version: before.version }, why } }), gone = (claim: Claim): Claim => ({ ...claim, state: 'replaced' });
+  const b = next(a, 'more_support'), c = next(b, 'more_opposition');
+  assert.equal(where([gone(a), gone(b), c], [place(a, '青石省')]), '青石省'); assert.equal(where([gone(a), gone(b), c], [place(a, '青石省', { ...byPerson, ...at(1) }), place(c, '白沙省', at(3))]), '青石省', 'the words are the same, so what a person said still holds');
+  assert.equal(where([gone(a), next(a, 'has_changed')], [place(a, '青石省')]), null, 'new words are looked at anew');
+});
+
+test('a place takes no seat without a cause of its own, and every order gives the same map', () => {
+  const near = Array.from({ length: 11 }, (_, index) => drive(named(`near${index}`), named('topic'), {}, 'pushes', 3)), a = drive(named('a'), named('x'), {}, 'pushes', 2), b = drive(named('b'), named('y'), {}, 'pushes', 1), rows = [place(a, '青石省'), place(b, '白沙省')];
+  const map = build([...near, a, b], { placements: rows }); assert.deepEqual([map.nodes.length, shown(map).slice(11), map.hidden], [14, [['青石省', 'place', 1], ['a', 'thing', 2]], 2]);
+  const full = build([...near, drive(named('near11'), named('topic'), {}, 'pushes', 3), a], { placements: rows }); assert.deepEqual([full.nodes.length, full.nodes.some(node => node.kind === 'place'), full.hidden], [13, false, 2], 'one seat is not enough for the two of them');
+  const crowd = Array.from({ length: 40 }, (_, index) => drive(named(`n${index % 20}`), named(`m${index}`), {}, 'holds_back', (index % 3 + 1) as 1 | 2 | 3)), placements = crowd.map((claim, index) => place(claim, index % 5 ? `p${index % 7}` : '全部', { what: `w${index}`, cause: `c${index}`, at: `2026-12-01T00:00:${String(index).padStart(2, '0')}Z` }));
+  const expected = JSON.stringify(build(crowd, { placements })); for (let seed = 1; seed <= 50; seed++) assert.equal(JSON.stringify(build(shuffled(crowd, seed), { placements: shuffled(placements, seed) })), expected);
+});
+
+test('a line that has moved to another place is new, a question about the old name hangs next to the place, and a waiting arrow still counts', () => {
+  const a = drive(named('a'), named('long name')), b = drive(named('b'), named('other name')), now = [place(a, '青石省'), place(b, '青石省')], past = (placements: Placement[]) => build([a, b], { placements: now, previous: { claims: [a, b], questions: [], placements } });
+  const isNew = (map: ReturnType<typeof build>) => [map.nodes.filter(node => node.changed).map(node => node.name), map.edges.filter(edge => edge.changed).length];
+  assert.deepEqual([isNew(past(now)), isNew(past([])), isNew(past([place(a, '青石省'), place(b, '白沙省')]))], [[[], 0], [['青石省'], 2], [[], 1]]);
+  const gap = { ...demo.questions[1]!, about: [named('long name')] }, map = build([a, b], { placements: now, questions: [gap] }); assert.equal(names(map).get(map.nodes.find(node => node.kind === 'unknown')!.near!), '青石省');
+  assert.equal(build([a, { ...b, state: 'needs_review' }], { placements: now }).underReview, 1);
+  const maps = [[], now].map((placements, index) => build([a, b], { placements, round: index + 1, asOf: `2026-12-0${index + 1}T00:00:00Z` })); assert.deepEqual(momentsOfChange(maps).map(({ round }) => round), [1, 2]);
+});
+
+test('a placement says where and what of an arrow that lands, and neither of one that does not', () => {
+  const a = drive(named('a'), named('b')), row = place(a, '青石省'), off = place(a, null), fits = (change: Partial<Placement>, of = row) => PlacementSchema.safeParse({ ...of, ...change }).success;
+  assert.deepEqual([fits({}), fits({}, off), fits({ cause: null }, off)], [true, true, true]);
+  for (const change of [{ where: null }, { what: null }, { cause: null }, { where: '' }, { where: '省'.repeat(41) }, { what: '停'.repeat(61) }, { cause: '缺'.repeat(41) }]) assert.equal(fits(change), false, JSON.stringify(change));
+  for (const change of [{ where: '青石省' }, { what: '停工' }]) assert.equal(fits(change, off), false, JSON.stringify(change));
+  const map = build([a], { placements: [row] }); for (const [kind, partOf] of [['place', null], ['thing', map.nodes[0]!.id], ['place', 'nowhere']] as const) assert.equal(DriverMapSchema.safeParse({ ...map, nodes: map.nodes.map((node, index) => index === 1 ? { ...node, kind, partOf } : node) }).success, false);
+  const { unplaced: _unplaced, ...old } = build([drive(named('a'), named('topic'))]), without = { ...old, nodes: old.nodes.map(({ partOf: _partOf, short: _short, ...node }) => node), edges: old.edges.map(({ what: _what, ...edge }) => edge) };
+  assert.deepEqual(DriverMapSchema.parse(without), { ...old, unplaced: [] }, 'a map from before these cells still reads');
 });

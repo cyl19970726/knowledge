@@ -19,13 +19,13 @@ function dice(seed: number) { let state = seed; return (limit: number) => { stat
 function shuffled<T>(list: T[], roll: (limit: number) => number): T[] { const left = [...list], out: T[] = []; while (left.length) out.push(...left.splice(roll(left.length), 1)); return out; }
 function randomMap(seed: number): DriverMap {
   const roll = dice(seed), count = 3 + roll(12), nodes: MapNode[] = [];
-  for (let i = 0; i < count; i += 1) nodes.push({ id: `n${i}`, name: `点${'字'.repeat(1 + roll(9))}`, pageRef: null, layer: i === 0 ? 0 : i === 1 ? 1 : 1 + roll(3), kind: i === 0 ? 'topic' : 'thing', questionId: null, near: null, changed: false });
+  for (let i = 0; i < count; i += 1) nodes.push({ id: `n${i}`, name: `点${'字'.repeat(1 + roll(9))}`, pageRef: null, layer: i === 0 ? 0 : i === 1 ? 1 : 1 + roll(3), kind: i === 0 ? 'topic' : 'thing', questionId: null, near: null, partOf: null, short: null, changed: false });
   const edges: MapEdge[] = [];
   for (let i = 1; i < count; i += 1) for (let k = 1 + roll(3); k > 0; k -= 1) {
     const to = roll(count);
-    if (to !== i && nodes[i].layer <= nodes[to].layer + 1) edges.push({ claim: { id: `c${edges.length}`, version: 'v1' }, from: `n${i}`, to: `n${to}`, direction: 'pushes', weight: 1 + roll(3) as 1 | 2 | 3, solid: true, changed: false });
+    if (to !== i && nodes[i].layer <= nodes[to].layer + 1) edges.push({ claim: { id: `c${edges.length}`, version: 'v1' }, from: `n${i}`, to: `n${to}`, direction: 'pushes', weight: 1 + roll(3) as 1 | 2 | 3, solid: true, what: null, changed: false });
   }
-  return { question: { id: 'q', text: '题' }, asOf: '2026-01-01', round: 1, nodes, edges, loops: [], hidden: 0, underReview: 0, goBackTo: [] };
+  return { question: { id: 'q', text: '题' }, asOf: '2026-01-01', round: 1, nodes, edges, loops: [], hidden: 0, underReview: 0, unplaced: [], goBackTo: [] };
 }
 function assertTidy(layout: Layout, label: string): void {
   const boxes = [...layout.boxes.values()];
@@ -130,11 +130,11 @@ test('loop labels cover neither boxes nor each other', () => {
 /** Fourteen boxes in the given columns, joined by as many lines as asked for. */
 function crowdedMap(lines: number, seed: number): DriverMap {
   const roll = dice(seed), layers = [0, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3];
-  const nodes: MapNode[] = layers.map((layer, i) => ({ id: `n${i}`, name: `点${i}`, pageRef: null, layer: layer as MapNode['layer'], kind: i === 0 ? 'topic' : 'thing', questionId: null, near: null, changed: false })), edges: MapEdge[] = [];
-  const join = (from: number, to: number) => edges.push({ claim: { id: `c${edges.length}`, version: 'v1' }, from: `n${from}`, to: `n${to}`, direction: 'pushes', weight: 1 + roll(3) as 1 | 2 | 3, solid: true, changed: false });
+  const nodes: MapNode[] = layers.map((layer, i) => ({ id: `n${i}`, name: `点${i}`, pageRef: null, layer: layer as MapNode['layer'], kind: i === 0 ? 'topic' : 'thing', questionId: null, near: null, partOf: null, short: null, changed: false })), edges: MapEdge[] = [];
+  const join = (from: number, to: number) => edges.push({ claim: { id: `c${edges.length}`, version: 'v1' }, from: `n${from}`, to: `n${to}`, direction: 'pushes', weight: 1 + roll(3) as 1 | 2 | 3, solid: true, what: null, changed: false });
   for (let i = 1; i < nodes.length; i += 1) { const nearer = layers.flatMap((layer, to) => layer === layers[i] - 1 ? [to] : []); join(i, nearer[roll(nearer.length)]); }
   while (edges.length < lines) { const from = 1 + roll(13), to = roll(14); if (from !== to && layers[from] <= layers[to] + 1) join(from, to); }
-  return { question: { id: 'q', text: '题' }, asOf: '2026-01-01', round: 1, nodes, edges, loops: [], hidden: 0, underReview: 0, goBackTo: [] };
+  return { question: { id: 'q', text: '题' }, asOf: '2026-01-01', round: 1, nodes, edges, loops: [], hidden: 0, underReview: 0, unplaced: [], goBackTo: [] };
 }
 
 test('40 lines are laid out within 0.1 s, and 150 lines do not hold up the page', () => {

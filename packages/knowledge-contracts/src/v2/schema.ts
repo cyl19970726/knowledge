@@ -368,19 +368,58 @@ export const DEFAULT_RULES: Rules = Object.freeze(RulesSchema.parse({
   limits: { selfQuestionsPerRound: 3, roundsPerDay: 5, modelCallsPerRound: 40, modelCallsPerDay: 200, secondsPerCall: 180, moneyPerDay: null, personShare: 0.5 },
 }));
 
+// ---------------------------------------------------------------- placement
+
+/** What `where` holds when an arrow speaks of all of the thing the topic asks about. */
+export const PLACE_WHOLE = '全部';
+export const PLACEMENT_MAX = Object.freeze({ where: 40, what: 60, cause: 40 });
+/**
+ * Where one arrow lands in one topic. A claim keeps the names of its source, each longer than the next, so arrows about the same thing never meet by name. This says it once more, short,
+ * beside the claim and without touching it. Rows are only ever added: what a person wrote counts before what a model wrote, and then the later row before the earlier.
+ */
+export const PlacementSchema = z.strictObject({
+  claim: ClaimRefSchema,
+  /** The topic: the topmost question that a person asked. */
+  questionId: IdSchema,
+  /** Whether what the arrow points at happens to the thing the topic asks about. What that thing brings about does not land on it. */
+  lands: z.boolean(),
+  /** Which part of that thing: a place, a company, a kind, or `PLACE_WHOLE`. And what happens there. Null, both, where the arrow does not land. */
+  where: Text(PLACEMENT_MAX.where).nullable(), what: Text(PLACEMENT_MAX.what).nullable(),
+  /** A short name for the cause. The long one stays in the claim. */
+  cause: Text(PLACEMENT_MAX.cause).nullable(),
+  sure: z.boolean(),
+  by: ActorSchema, reviewedBy: ActorSchema.nullable(),
+  /** What the reviewer found wrong with the row, null where nothing is. */
+  wrong: Text(500).nullable(),
+  at: TimestampSchema,
+}).superRefine((row, ctx) => {
+  for (const cell of ['where', 'what'] as const) if ((row[cell] !== null) !== row.lands) issue(ctx, [cell], 'An arrow that lands says where and what, and any other neither');
+  if (row.lands && row.cause === null) issue(ctx, ['cause'], 'An arrow that lands needs a short name for its cause');
+});
+export type Placement = z.infer<typeof PlacementSchema>;
+
 // ---------------------------------------------------------------- driver map
 
-/** `page:…`, `name:…` or `question:…`. Long enough for a name whose normalized form grows. */
+/** `page:…`, `name:…`, `place:…` or `question:…`. Long enough for a name whose normalized form grows. */
 const NodeIdSchema = Text(10_000);
 export const MapNodeSchema = z.strictObject({
   id: NodeIdSchema, name: Text(2000), pageRef: PageRefSchema.nullable(), layer: z.int().min(0).max(3),
-  kind: z.enum(['topic', 'thing', 'unknown']),
+  kind: z.enum(['topic', 'place', 'thing', 'unknown']),
   /** Only for `unknown`: the question nobody has answered, and the node it hangs next to. There is no edge, because no passage backs one. */
   questionId: IdSchema.nullable(), near: NodeIdSchema.nullable(),
+  /** Only for `place`: the node it is a part of. There is no edge here either: the library put it there, and no passage says so. */
+  partOf: NodeIdSchema.nullable().default(null),
+  /** A short name for a cause, from its placement. `name` stays as the source has it. */
+  short: Text(PLACEMENT_MAX.cause).nullable().default(null),
+  changed: z.boolean(),
+}).refine(node => (node.kind === 'place') === (node.partOf !== null), { path: ['partOf'], message: 'A place, and only that, is a part of something' });
+export type MapNode = z.infer<typeof MapNodeSchema>;
+export const MapEdgeSchema = z.strictObject({
+  claim: ClaimRefSchema, from: NodeIdSchema, to: NodeIdSchema, direction: DriveDirectionSchema, weight: WeightSchema, solid: z.boolean(),
+  /** What happens where it lands, from the placement of the claim. Null for an arrow that is joined by its names. */
+  what: Text(PLACEMENT_MAX.what).nullable().default(null),
   changed: z.boolean(),
 });
-export type MapNode = z.infer<typeof MapNodeSchema>;
-export const MapEdgeSchema = z.strictObject({ claim: ClaimRefSchema, from: NodeIdSchema, to: NodeIdSchema, direction: DriveDirectionSchema, weight: WeightSchema, solid: z.boolean(), changed: z.boolean() });
 export type MapEdge = z.infer<typeof MapEdgeSchema>;
 export const MAP_MAX_NODES = 14;
 export const MAP_MAX_LOOPS = 3;
@@ -397,11 +436,14 @@ export const DriverMapSchema = z.strictObject({
    * What reaches the topic only through one of them is not shown either, and is counted in neither number.
    */
   underReview: Int(100_000),
+  /** Arrows in force that neither a placement nor a name ties to the topic, so that somebody can look at them. Not among them are those found not to land on it, and those placed under other topics only. */
+  unplaced: List(ClaimRefSchema, 10_000).default([]),
   /** The latest moments at which the map came to look different, oldest first. Ask for the map `asOf` one of them to go back. */
   goBackTo: List(z.strictObject({ asOf: TimestampSchema, round: Int(1_000_000) }), MAP_MAX_MOMENTS),
 }).superRefine((map, ctx) => {
   const ids = new Set(map.nodes.map(node => node.id));
   if (ids.size !== map.nodes.length) issue(ctx, ['nodes'], 'Node ids must be distinct');
+  map.nodes.forEach((node, index) => { if (node.partOf !== null && !ids.has(node.partOf)) issue(ctx, ['nodes', index, 'partOf'], 'A place must be a part of a shown node'); });
   map.edges.forEach((edge, index) => { if (!ids.has(edge.from) || !ids.has(edge.to)) issue(ctx, ['edges', index], 'An edge must join two shown nodes'); });
   map.loops.forEach((loop, index) => { if (loop.some(id => !ids.has(id))) issue(ctx, ['loops', index], 'A loop must run through shown nodes'); });
 });

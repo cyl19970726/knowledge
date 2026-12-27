@@ -108,23 +108,23 @@ function mapAsOf(script: Script, claims: Claim[], asOf: string): DriverMap {
   const inForce = drives.filter(claim => claim.times.learned <= asOf && (claim.replacedBy === null || learned.get(claim.replacedBy.id)! > asOf));
   const all = inForce.filter(claim => !reviewed.has(claim.id)).map((claim): MapEdge => {
     const { from, to, direction, weight } = claim.drives!;
-    return { claim: { id: claim.id, version: claim.version }, from: nodeId(script, from.name), to: nodeId(script, to.name), direction, weight, solid: claim.confidence !== 'low', changed: isNew(claim.times.learned) };
+    return { claim: { id: claim.id, version: claim.version }, from: nodeId(script, from.name), to: nodeId(script, to.name), direction, weight, solid: claim.confidence !== 'low', what: null, changed: isNew(claim.times.learned) };
   });
   const gaps = script.questions.filter(isGap), topic = nodeId(script, script.topic), layers = new Map([[topic, 0]]);
   for (const id of layers.keys()) for (const edge of all) if (edge.to === id && !layers.has(edge.from)) layers.set(edge.from, layers.get(id)! + 1);
   const nodes = [...layers].map(([id, layer]): MapNode => layer === 0
-    ? { id, name: script.topic, pageRef: null, layer, kind: 'topic', questionId: null, near: null, changed: false }
-    : { id, name: id.slice(5), pageRef: pageRef(id.slice(5)), layer, kind: 'thing', questionId: null, near: null, changed: false });
+    ? { id, name: script.topic, pageRef: null, layer, kind: 'topic', questionId: null, near: null, partOf: null, short: null, changed: false }
+    : { id, name: id.slice(5), pageRef: pageRef(id.slice(5)), layer, kind: 'thing', questionId: null, near: null, partOf: null, short: null, changed: false });
   for (const question of gaps) {
     const near = nodeId(script, question.about), layer = layers.get(near);
-    if (question.learned <= asOf && layer !== undefined) nodes.push({ id: `question:${question.id}`, name: question.text, pageRef: null, layer: Math.min(3, layer + 1), kind: 'unknown', questionId: question.id, near, changed: isNew(question.learned) });
+    if (question.learned <= asOf && layer !== undefined) nodes.push({ id: `question:${question.id}`, name: question.text, pageRef: null, layer: Math.min(3, layer + 1), kind: 'unknown', questionId: question.id, near, partOf: null, short: null, changed: isNew(question.learned) });
   }
   // Impact times closeness to the topic; the top fourteen stay.
   const impact = (node: MapNode) => Math.max(0, ...all.filter(edge => edge.from === node.id).map(edge => edge.weight), gaps.find(question => question.id === node.questionId)?.impact ?? 0);
   const score = (node: MapNode) => node.layer === 0 ? Infinity : impact(node) * (4 - node.layer);
   const kept = nodes.filter(node => node.layer <= 3).sort((a, b) => score(b) - score(a) || a.layer - b.layer || byText(a.id, b.id)).slice(0, LIMIT), ids = new Set(kept.map(node => node.id));
   const edges = all.filter(edge => ids.has(edge.from) && ids.has(edge.to));
-  return { question: { id: 'topic', text: script.topic }, asOf, round: 0, nodes: kept, edges, loops: shortestLoops(edges), hidden: nodes.length - kept.length, underReview: inForce.filter(claim => reviewed.has(claim.id)).length, goBackTo: [] };
+  return { question: { id: 'topic', text: script.topic }, asOf, round: 0, nodes: kept, edges, loops: shortestLoops(edges), hidden: nodes.length - kept.length, underReview: inForce.filter(claim => reviewed.has(claim.id)).length, unplaced: [], goBackTo: [] };
 }
 
 /** The page as it was on a day: each claim in the wording it had then, and plain sentences once their source existed. */
