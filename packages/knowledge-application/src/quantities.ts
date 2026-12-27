@@ -181,6 +181,8 @@ const YEAR='(?<!\\d)(?:1[89]|20|21)\\d\\d(?!\\d)',MONTH='(Jan(?:uary)?|Feb(?:rua
 const MONTHS=['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'],ORDER=['first','second','third','fourth'];
 const YEARS_AWAY:Readonly<Record<string,number>>={今年:0,本年:0,去年:-1,上年:-1,前年:-2,明年:1,后年:2,'this year':0,'last year':-1,'next year':1};
 const NOW='(?:this|last|next)\\s+year',FISCAL='(?:FY|fiscal(?:[\\s-]+year)?)',MARK=`[${NUMERAL}]`;
+/** From one day to the other in English, and the end of such a span, which says the year for both. */
+const NTH='(?:st|nd|rd|th)?',TO_THE='\\s{1,3}(?:to|through|thru|until|till)\\s{1,3}',UNTIL=`(?:${TO_THE}|\\s?[-–]\\s?|—)`,LAST=`(?:\\d{1,2}${NTH}\\s+(?:of\\s+)?)?${MONTH}(?:\\s+\\d{1,2}${NTH})?,?\\s+(?:of\\s+)?${YEAR}`;
 const small=(sign:string|undefined)=>sign===undefined?undefined:sign==='元'?1:/^\d/.test(sign)?Number(sign):chineseNumber(sign)??NaN;
 /** How days are written, the longest way first. `published` is the year of the source, for those that count from there. */
 const DAY_WAYS:readonly [RegExp,(match:RegExpMatchArray,published:number|null)=>Read][]=(()=>{
@@ -221,6 +223,9 @@ const DAY_WAYS:readonly [RegExp,(match:RegExpMatchArray,published:number|null)=>
     [new RegExp(tail,'gu'),match=>within(match.slice(1))],
     [new RegExp(`\\b${MONTH}\\s+(\\d{1,2})(?:st|nd|rd|th)?(?!\\d)(?:,?\\s+(${YEAR}))?`,'gu'),match=>({year:number(match[3]),month:english(match[1]),day:Number(match[2])})],
     [new RegExp(`(?<![\\d.])(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?${MONTH}(?:,?\\s+(${YEAR}))?`,'gu'),match=>({year:number(match[3]),month:english(match[2]),day:Number(match[1])})],
+    // Of a span each end may say only what the other one does not: March 5 to 8, 2025, January to August 2025. Of 5 to 8 March 2025 the 5 may be a number: cranes rose from 5 to 8.
+    [new RegExp(`(?<=\\b${MONTH}\\s{1,3}(\\d{1,2})${NTH}${UNTIL})(\\d{1,2})${NTH},\\s*(${YEAR})`,'gu'),match=>({year:Number(match[2])<Number(match[3])?Number(match[4]):NaN,month:english(match[1]),day:Number(match[3])})],
+    [new RegExp(`(?<!\\d${NTH}\\s{1,3}(?:of\\s{1,3})?|\\b(?:last|next)[\\s-]{1,3})\\b${MONTH}(?=${UNTIL}${LAST})|(?<=\\b[Bb]etween\\s{1,3})${MONTH}(?=\\s+and\\s+${LAST})`,'gu'),match=>({month:english(match[1]??match[3])})],
     [new RegExp(`\\b${MONTH},?\\s+(?:of\\s+)?(${YEAR})`,'gu'),match=>({year:Number(match[2]),month:english(match[1])})],
     [new RegExp(`\\b(in|of|since|by|until|from|to|through|during|early|late|mid|last|next|this)[\\s-]+${MONTH}`,'gu'),match=>({month:english(match[2]),elsewhere:/last|next/.test(match[1]!)})],
     [new RegExp(`\\b(?:Q([1-4])|(first|second|third|fourth)[ -]quarter)(?:\\s+(?:of\\s+)?(?:(${YEAR})|(${NOW})))?`,'giu'),(match,published)=>({quarter:match[1]?Number(match[1]):ORDER.indexOf(match[2]!.toLowerCase())+1,...said(match[3],match[4],published)})],
@@ -232,6 +237,23 @@ const DAY_WAYS:readonly [RegExp,(match:RegExpMatchArray,published:number|null)=>
 })();
 /** From one to the other: whatever the second leaves out is what the first one said. */
 const JOINED=/^\s*(?:到|至|[-–—~～、,，和与及]|to|and|through|until)\s*$/iu,DAY_MS=86_400_000,SURE_WITHIN=150;
+/** From the one to the other, and no list of days. An em dash with spaces around it begins another clause. */
+const RUNS=/^(?:\s*(?:到|至|[-–~～])\s*|——?|\s+(?:to|through|thru|until|till)(?:\s+the)?\s+)$/iu;
+const runsTo=(plain:string,one:Day&Place,next:Day&Place)=>{const words=plain.slice(one.end,next.at);
+  return RUNS.test(words)&&(one.unit===next.unit||/\p{L}/u.test(words))||/^\s+and(?:\s+the)?\s+$/iu.test(words)&&/\bbetween(?:\s+the)?\s+$/iu.test(plain.slice(Math.max(0,one.at-20),one.at));};
+/**
+ * The year of the first day of a span that says it only once, at its end. Null where it could be either of two, and then somebody has to look.
+ * English says it there for both, March 1 to October 31, 2025, unless the day is just as plain without it because the source came out near to it. Chinese does not, 5 月至 2025 年 9 月.
+ * In neither does a span run backwards: 11 月至 2026 年 1 月 began in the year before or, where that was still far off when the source came out, in one before that. A start that lies in the last block,
+ * 7 月到 2026 年底, says nothing of its year. `spoken`: the last day before it that says its year.
+ */
+function yearBehind(plain:string,one:Day&Place,next:Day&Place,publishedAt:string|null,spoken:Day&Place|undefined):number|null{
+  if(next.year===null||one.fiscal||next.fiscal||!runsTo(plain,one,next))return null;
+  const {year}=next,begins=(year:number)=>spanOf({...one,year})![0],[from,to]=spanOf(next)!;
+  if(begins(year)>to)return publishedAt===null||begins(year-1)-Date.parse(publishedAt)>SURE_WITHIN*DAY_MS||spoken&&spoken.year!<year-1&&!SENTENCE.test(plain.slice(spoken.end,one.at))?null:year-1;
+  const atTheEnd=/[a-z].*(?:\d\d|\byear)$/iu.test(plain.slice(one.at,next.end))&&!/^\d{4}/u.test(next.said),near=publishedAt===null?null:nearestYear(one,publishedAt);
+  return begins(year)<from&&atTheEnd&&(near===null||near>=year)?year:null;
+}
 /** A month without a year is that of the year nearest to the day the source came out, unless the passage speaks of another year or it could as well be the next one. */
 function nearestYear({month,quarter,half,first:months,day}:Day,published:string):number|null{
   const out=Date.parse(published),year=Number(published.slice(0,4)),middle=month?month-1:quarter?quarter*3-2:months?months-1:half===1?3:9;
@@ -251,16 +273,23 @@ function readAll(text:string,publishedAt:string|null,guess:boolean){
     taken.take(at,end);found.push({...cells,said:match[0].trim(),unit:day!==null?'day':month!==null?'month':quarter!==null?'quarter':half!==null?'half':first!==null?'first':'year',elsewhere,fiscal,count,ends,turned,months,at,end});}
   found.sort((a,b)=>a.at-b.at);
   const years=new Set(found.flatMap(({year,fiscal})=>fiscal?[]:year??[])),doubtful=found.some(item=>item.elsewhere),books=/财年|财季|(?:财政|会计|財政|會計)年度|fiscal|\bFY/iu.test(plain)||found.some(({months,month})=>months===12&&month!==12);
+  let spoken:typeof found[number]|undefined;
   for(const [index,item] of found.entries()){
     const before=found[index-1],joined=before!==undefined&&JOINED.test(plain.slice(before.end,item.at));
     if(joined&&item.unit==='day'&&item.month===null&&before.day!==null&&before.day<item.day!)Object.assign(item,{month:before.month,quarter:before.quarter,half:before.half});
+    if(item.year!==null&&!item.fiscal)spoken=item;
     if(item.year!==null||item.elsewhere||item.half===null&&item.first===null)continue;
-    if(joined&&before.year!==null&&before.unit===item.unit&&item.first===null&&(before.half!<item.half!||before.half===item.half&&(before.quarter??0)<=(item.quarter??0)&&(before.month??0)<=(item.month??0)))item.year=before.year;
+    const next=found[index+1],behind=next&&(item.month!==null||!books)?yearBehind(plain,item,next,publishedAt,spoken):null;
+    if(behind!==null)item.year=behind;
+    else if(joined&&before.year!==null&&before.unit===item.unit&&item.first===null&&(before.half!<item.half!||before.half===item.half&&(before.quarter??0)<=(item.quarter??0)&&(before.month??0)<=(item.month??0)))item.year=before.year;
     // Whose third quarter that is, nobody can tell where years of somebody's books are spoken of.
     else if(guess&&publishedAt!==null&&!doubtful&&(item.month!==null||!books)){const year=nearestYear(item,publishedAt);if([...years].every(other=>other===year))item.year=year;}
   }
   const monthsOf=(item:typeof found[number],...names:number[])=>names.map(month=>({...item,first:null,unit:item.day===null?'month' as const:'day' as const,month,quarter:Math.ceil(month/3),half:month>6?2:1}));
   const also=found.flatMap(item=>item.ends?monthsOf(item,1,item.first??(item.quarter?3:6)):item.turned?monthsOf({...item,day:item.month},item.day!):item.months?blocksEnding(item,item.months):[]);
+  // From the first of January to the 31st of August is 1 至 8 月.
+  for(const [index,item] of found.entries()){const next=found[index+1];if(!next||item.fiscal||next.fiscal||!runsTo(plain,item,next))continue;
+    const [from]=spanOf(item)??[],[,to]=spanOf(next)??[],block=from!==undefined&&to!==undefined&&from<to?blockOf({from:isoOf(from),to:isoOf(to)}):undefined;if(block)also.push({...item,...block,ends:false,turned:false,months:null,end:next.end});}
   return {plain,...scan(plain,taken),days:found,also,books};
 }
 /** The nine months to the 30th of September are the first three quarters, and the twelve to the last day of a year that year. */
@@ -291,6 +320,7 @@ const spanOf=({year,half,quarter,first,month,day}:Day):[number,number]|null=>{
   const from=month?month-1:quarter?quarter*3-3:half?half*6-6:0,to=month??(quarter?quarter*3:half?half*6:first??12);
   return day===null?[Date.UTC(year,from,1),Date.UTC(year,to,0)]:[Date.UTC(year,from,day),Date.UTC(year,from,day)];
 };
+const isoOf=(day:number)=>new Date(day).toISOString().slice(0,10);
 /** What a claim says in numbers and days: in its words, and in its cells. `words`: one cell each. `amounts`: a number with its unit. */
 export interface Named {words:readonly string[];amounts:readonly string[];spans:readonly {from:string|null;to:string|null}[];due:string|null}
 export interface Ground {text:string;publishedAt:string|null}
