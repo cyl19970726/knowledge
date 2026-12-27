@@ -226,6 +226,19 @@ dbTest('a source handed in for a question needs that question here, and a lease 
   assert.deepEqual(await port(MINUTE).put(finder,mine,again,quiet),there,'a repeat is not judged by a lease that has ended since');
 }));
 
+dbTest('whoever found nothing says so where a source would come in, and no source is written for it',{timeout:90_000},async()=>withLibrary(async({pool,send})=>{
+  const {question}=(await send('finder','putQuestion',{text:'合成：没有的东西',parent:null,about:[],from:'unknown',why:'synthetic',wrongClaim:null})).body.data as {question:Question};
+  const take=async()=>(await send('finder','takeQuestion',{taker:'synthetic-finder',can:['find_sources'],leaseSeconds:60})).body.data.assignment as {lease:{id:string};tried:unknown[]},{lease}=await take();
+  const body={what:'nothing',questionId:question.id,leaseId:lease.id,why:'not_found',searched:['合成的词'],note:'合成：三家都没有'},key=randomUUID(),sources=await rows(pool,'source_versions');
+  assert.deepEqual(await refusal(send('reader','putBack',body)),[403,'CAPABILITY_FORBIDDEN']);
+  const back=EnvelopeV2Schema(V2_PORTS.putBack.result).parse((await send('finder','putBack',body,{key})).body).data;assert.deepEqual(back,{what:'nothing',question});
+  assert.deepEqual((await send('finder','putBack',body,{key})).body.data,back,'a lost answer is fetched again with the same key');
+  assert.deepEqual(await refusal(send('finder','putBack',body)),[409,'QUESTION_LEASE_INVALID']);assert.deepEqual(await refusal(send('finder','putBack',{...body,questionId:randomUUID()})),[404,'QUESTION_UNKNOWN']);
+  assert.deepEqual(await refusal(send('finder','putBack',{...body,searched:[]})),[400,'INVALID_REQUEST']);
+  assert.deepEqual((await take()).tried.map(item=>({...item as object,at:null})),[{searched:body.searched,note:body.note,at:null}]);
+  assert.deepEqual(await rows(pool,'source_versions'),sources);
+}));
+
 dbTest('without the right, the space, the purpose or a place among the readers there is nothing to write or read',{timeout:90_000},async()=>withLibrary(async({pool,config,send,start,contextOf})=>{
   const empty=await everything(pool);
   assert.deepEqual(await refusal(send('reader','putBack',handIn())),[403,'CAPABILITY_FORBIDDEN']);
