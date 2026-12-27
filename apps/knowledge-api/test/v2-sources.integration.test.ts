@@ -10,6 +10,7 @@ import {createPutBack,createSourceApplication,type CapabilityContext,type OnStor
 import {createPgLibrarySources,createPgQuestions,createPgSourceFeatures,createPgSourcePassages,createPgSourceRegistry} from '@commerce/knowledge-service-adapter';
 import {cutPassages} from '@commerce/knowledge-core/passages';
 import {createKnowledgeStore} from '@commerce/knowledge-core/store';
+import {assertKnowledgeWriterAuthority} from '@commerce/knowledge-core/writer-authority';
 import {readTestDatabase} from '../../../scripts/runtime/test-database.mjs';
 import {openEmptyLibrary} from '../../../scripts/runtime/knowledge-empty-library.ts';
 import {seedKnowledgeSyntheticFixture} from '../../../scripts/runtime/knowledge-synthetic-fixture.ts';
@@ -25,7 +26,7 @@ const sourceOf=(text=TEXT,over:Partial<SourceUpsert>={}):SourceUpsert=>SourceUps
   acquirer:'v2-sources-test',publishedAt:'2026-04-30T23:30:00-05:00',obtainedAt:'2026-11-20T00:00:00.000Z',assertionKind:'source_claim',sourceGroups:[],anchors:[],actualCoverage:[],
   limitations:['Synthetic test'],rightsPolicyRef:'synthetic-local-only',...over});
 const handIn=(over:Record<string,unknown>={})=>({what:'source',title:'合成的标题',source:sourceOf(),features:{},questionId:null,leaseId:null,...over});
-type PortName='putBack'|'readSource'|'putQuestion'|'takeQuestion'|'questions';
+type PortName='putBack'|'readSource'|'search'|'putQuestion'|'takeQuestion'|'questions';
 type Send=(who:string,name:PortName,body:unknown,options?:{key?:string|null;space?:string;query?:string;at?:string})=>Promise<{status:number;body:any}>;
 const inSchema=async(run:(pool:pg.Pool)=>Promise<void>)=>{
   const admin=new pg.Pool({connectionString:url!,max:2}),schema=`v2_sources_${randomUUID().replaceAll('-','')}`;
@@ -253,6 +254,35 @@ dbTest('without the right, the space, the purpose or a place among the readers t
   await createPgSourceRegistry(pool,{writerGrant:config.writerGrant}).revoke(contextOf('finder',['sources:revoke']),ref,1,randomUUID());
   assert.deepEqual(await words(read('finder')),missing,'taken back');
   assert.deepEqual(await refusal(send('finder','putBack',body,{key})),[403,'SOURCE_UNREADABLE'],'not even as a repeated answer');
+}));
+
+dbTest('a search finds the passages this reader may read, each ready to be cited, and says what it did not look through',{timeout:90_000},async()=>withLibrary(async({pool,config,send,start,contextOf})=>{
+  const search=async(who:string,text:string,options:Parameters<Send>[3]&{limit?:number}={})=>{const {limit=20,...rest}=options,answer=await send(who,'search',{text,limit,purpose},{key:null,...rest});
+    assert.equal(answer.status,200,JSON.stringify(answer.body));const {data,warnings}=EnvelopeV2Schema(V2_PORTS.search.result).parse(answer.body);assert.deepEqual(data.sentences,[]);return {passages:data.passages,warnings};};
+  const ref=await stored(send,'finder',handIn()),plain=await stored(send,'finder',handIn({title:'合成的票价',source:sourceOf('合成的船票，5 月起涨 2%。')})),nothing={passages:[],warnings:[]};
+  const {passages:[hit],warnings}=await search('reader','下次停靠改到什么时候');assert.deepEqual(warnings,[]);
+  const passage=cutPassages(TEXT).find(({text})=>text.includes('五月'))!;
+  assert.deepEqual(hit,{cite:{sourceRef:ref,passage:passage.id},title:'合成的标题',text:passage.text});
+  assert.deepEqual((await readBack(send,'reader',hit.cite.sourceRef,{passages:[hit.cite.passage]})).passages.map(({id,text})=>({id,text})),[{id:passage.id,text:hit.text}],'what was found reads back under the same id');
+  for(const text of ['5月','2%'])assert.deepEqual(await search('reader',text),{passages:[{cite:{sourceRef:plain,passage:'p1'},title:'合成的票价',text:'合成的船票，5 月起涨 2%。'}],warnings:[]});
+  assert.equal((await search('reader','合成的船',{limit:1})).passages.length,1);
+  assert.deepEqual(await search('reader','毫不相干的词组'),nothing);
+  assert.deepEqual(await search('reader','船'),{passages:[],warnings:['这句话没法搜：至少要有两个连着的字。没找到不等于库里没有。']});
+  assert.deepEqual(await search('reader','为什么'),{passages:[],warnings:['这句话拆不出词，只把整句照字面找了一遍。没找到不等于库里没有。']});
+  assert.deepEqual((await search('reader',Array.from({length:70},(_,index)=>`word${index}`).join(' '))).warnings,['这句话太长，只拿前面一部分词去找了。']);
+  // Whoever is not among the readers does not even hear that there is something.
+  assert.deepEqual(await search('stranger','下次停靠改到什么时候'),nothing);assert.deepEqual(await search('reader','下次停靠改到什么时候',{space:OTHER}),nothing);
+  assert.deepEqual(await refusal(send('person','search',{text:'停靠',limit:5,purpose},{space:OTHER})),[403,'SCOPE_FORBIDDEN']);
+  assert.deepEqual(await refusal(send('reader','search',{text:'停靠',limit:5,purpose:'marketing_decision'})),[403,'SCOPE_FORBIDDEN']);
+  for(const broken of [{text:' ',limit:5},{text:'停靠',limit:0},{text:'停靠',limit:101},{text:'停'.repeat(2001),limit:5},{text:'停靠'}])assert.deepEqual(await refusal(send('reader','search',{...broken,purpose})),[400,'INVALID_REQUEST']);
+  const {writerGrant,library:_library,...readable}=config,readOnly=await start(readable);
+  assert.deepEqual((await search('reader','下次停靠改到什么时候',{at:readOnly})).passages[0],hit,'searching needs no right to write');
+  const client=await pool.connect();
+  try{await client.query('BEGIN');await assertKnowledgeWriterAuthority(client,ref.projectId,writerGrant);await client.query('DELETE FROM ccl_knowledge_source_passages WHERE object_id=$1',[ref.objectId]);await client.query('COMMIT');}finally{client.release();}
+  const waiting='还有 1 份原件没切成段，这次没找过。';
+  assert.deepEqual(await search('reader','下次停靠改到什么时候'),{passages:[],warnings:[waiting]});assert.deepEqual(await search('stranger','下次停靠改到什么时候'),nothing);
+  await createPgSourceRegistry(pool,{writerGrant}).revoke(contextOf('finder',['sources:revoke']),plain,1,randomUUID());
+  assert.deepEqual(await search('finder','5月'),{passages:[],warnings:[waiting]},'taken back');
 }));
 
 dbTest('what a stored source sets off sees it, may write, and catches up under the same key',{timeout:90_000},async()=>withLibrary(async({pool,config,clock,contextOf})=>{
