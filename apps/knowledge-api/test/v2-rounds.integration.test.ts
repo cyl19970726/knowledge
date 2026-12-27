@@ -169,7 +169,7 @@ dbTest('the arrows of a source are placed under the topic somebody asked before 
   });
 });
 dbTest('without a model to place them the claims are in all the same, and the arrows are placed as soon as one can be asked again',{timeout:90_000},async()=>{
-  let away:string|null='MODEL_RATE_LIMITED';const script=scripted((step,text)=>{if(step==='place'&&(away||text.includes('大雪')))throw new ProviderOutputError((away??'PROVIDER_OUTPUT_INVALID') as 'MODEL_RATE_LIMITED','synthetic',{cost:COST,modelReturned:null,requestId:null});});
+  let away:string|null='MODEL_RATE_LIMITED';const script=scripted((step,text)=>{if(step==='place'&&(away||/大雪|冰雹/.test(text)))throw new ProviderOutputError((away??'PROVIDER_OUTPUT_INVALID') as 'MODEL_RATE_LIMITED','synthetic',{cost:COST,modelReturned:null,requestId:null});});
   await withLibrary(script,async({hand,ask,claims,api,pool,send,clock})=>{
     const topic=await ask('什么在拖慢青石国的新码头？',{about:[{name:'青石国的新码头',pageRef:null}]}),shown=async()=>spotsOf((await send('person','map',{questionId:topic})).data),job=async(id:string)=>(await pool.query('SELECT state,done_parts,to_place,failures,reason FROM ccl_knowledge_digest_jobs WHERE id=$1',[id])).rows[0];
     const noted=async(from:string)=>(await pool.query(`SELECT 1 FROM ccl_knowledge_digest_notes n JOIN ccl_knowledge_claims c ON c.id=n.note#>>'{detail,claim,id}' WHERE n.note->>'text'='整份答话不能用' AND c.draft#>>'{drives,from,name}'=$1`,[from])).rows.length;
@@ -182,10 +182,15 @@ dbTest('without a model to place them the claims are in all the same, and the ar
     away='PROVIDER_OUTPUT_INVALID';const third=(await hand('箭头：浓雾→西湾靠泊。',{questionId:topic})).job!.id;await api.rounds!.idle();
     assert.deepEqual([await job(third),(await claims()).length,(await shown()).length,await noted('浓雾')],[{state:'done',done_parts:1,to_place:false,failures:0,reason:null},4,4,1]);assert.deepEqual(script.seen.slice(-2).map(({step})=>step),['place','place']);
     away=null;await hand('事实：合成的闲话。',{questionId:topic});await api.rounds!.idle();assert.deepEqual((await shown()).filter(([,kind])=>kind==='place'),[['东湾','place',1],['西湾','place',1]]);
-    // One arrow that spoils every answer it is in keeps nobody else waiting: the second time a source asks, it asks about its own. After two times nobody asks about that one any more.
-    const settle=async(text:string)=>{const from=script.tried.length,begun=script.seen.length;await hand(text,{questionId:topic});await api.rounds!.idle();return [script.seen.slice(begun).filter(({step})=>step==='place').length,script.tried.slice(from).map(asked=>Object.keys(asked)),await noted('大雪')];};
-    assert.deepEqual([await settle('箭头：大雪→北湾靠泊。'),await settle('箭头：断电→北湾装船。'),await settle('事实：合成的又一句闲话。')],[[2,[],1],[2,[['断电']],2],[0,[],2]]);
+    // One arrow that spoils every answer it is in: with the next source it is asked about alone, and after that never again. What it was asked about with comes the time after.
+    const settle=async(text:string,bad='大雪')=>{const from=script.tried.length,begun=script.seen.length;await hand(text,{questionId:topic});await api.rounds!.idle();return [script.seen.slice(begun).filter(({step})=>step==='place').length,script.tried.slice(from).map(asked=>Object.keys(asked)),await noted(bad)];};
+    assert.deepEqual([await settle('箭头：大雪→北湾靠泊。'),await settle('箭头：断电→北湾装船。'),await settle('事实：合成的又一句闲话。'),await settle('事实：合成的第三句闲话。')],[[2,[],1],[2,[],2],[1,[['断电']],2],[0,[],2]]);
     assert.deepEqual((await shown()).filter(([,kind])=>kind==='place').map(([name])=>name).sort(),['东湾','北湾','西湾'].sort());
+    // Four in one source, and one of them bad: the three others all land, each source asks two times at most, and only the bad one is given up.
+    Object.assign(script.spots,{涨潮:{where:'南湾'},退潮:{where:'南湾'},起雾:{where:'南湾'}});const four=[await settle('箭头：涨潮→南湾靠泊。\n\n箭头：退潮→南湾离泊。\n\n箭头：冰雹→南湾装船。\n\n箭头：起雾→南湾调度。','冰雹')];
+    for(const index of [4,5,6,7])four.push(await settle(`事实：合成的第 ${index} 句闲话。`,'冰雹'));
+    assert.deepEqual(four,[[2,[],1],[1,[['退潮','涨潮','起雾']],1],[2,[],2],[0,[],2],[0,[],2]]);assert.deepEqual([await noted('起雾'),await noted('涨潮')],[1,0]);
+    const seen=(await send('person','map',{questionId:topic})).data as DriverMap;assert.equal(seen.edges.filter(edge=>edge.to==='place:南湾').length,3);
   });
 });
 dbTest('only the attempt that has the placing now writes it down, no kind of model checks itself, and no row is seen from another space',{timeout:90_000},async()=>{
@@ -213,6 +218,11 @@ dbTest('only the attempt that has the placing now writes it down, no kind of mod
     // Whoever dies while placing loses no source over it.
     const last=await begun(here,'浓雾');await store.alone(here.person.scope,async()=>{assert.deepEqual(await job(),{state:'queued',to_place:true,failures:1});assert.ok(await store.finish(here.writer,(await store.next(here.writer))!,DONE));});
     await store.alone(here.person.scope,async()=>{assert.deepEqual(await job(),{state:'done',to_place:false,failures:2});});
+    // Only an answer that was of no use says something of the arrows. A process that ended, a command that failed and a bad answer about the text itself do not.
+    let count=0;for(const [reason,spoiled] of [['PROVIDER_OUTPUT_INVALID: synthetic',true],['PROVIDER_OUTPUT_TRUNCATED: synthetic',true],['MODEL_COMMAND_FAILED: synthetic',false],[null,false]] as const){const {task,left}=await begun(here,`合成的 ${++count} 号缘故`);assert.equal(left.again,false);
+      if(reason)await store.giveBack(here.writer,task,'again',reason);const next=async()=>{const task=(await store.next(here.writer))!;assert.equal((await store.finish(here.writer,task,DONE))!.again,spoiled,reason??'the process ended');await store.place(here.writer,task,{rows:[],notes:[]});};
+      if(reason)await next();else await store.alone(here.person.scope,next);}
+    const read=await keep('合成的坏答话',here.person);await store.enqueue(here.person,{sourceRef:read,questionId:null,leaseId:null});await store.giveBack(here.writer,(await store.next(here.writer))!,'again','PROVIDER_OUTPUT_INVALID: synthetic');assert.equal((await store.finish(here.writer,(await store.next(here.writer))!,DONE))!.again,false);
     assert.deepEqual(last.left.known.map(({where})=>where),['东湾','东湾','东湾']);
   });
 });

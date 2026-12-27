@@ -32,6 +32,8 @@ interface Library {clock:{at:number};ask:(text:string,about:string[],from?:'pers
   history:(who:string,questionId:string)=>Promise<MapHistory>;
   /** One more row on what became of this claim, for the sake of another question, and nothing else changed. */
   touch:(claim:ClaimRef,questionId:string)=>Promise<void>;
+  /** The rows on where this claim lands once more, as they were before there were cells for one spot. */
+  older:(claim:ClaimRef)=>Promise<void>;
   /** Takes a source back and works everything out again, outside of any round. */
   withdraw:(sourceRef:KnowledgeRef)=>Promise<Claim[]>;
   send:(who:string,name:'map'|'claims'|'questions'|'putQuestion',body:object,options?:{base?:string;space?:string})=>Promise<{status:number;code?:string;data:any}>;
@@ -62,6 +64,8 @@ async function withLibrary(run:(library:Library)=>Promise<void>){
       source:SourceUpsertSchema.parse({externalIdentity:{adapterId:'manual',externalObjectId:createHash('sha256').update(name).digest('hex'),externalVersion:'1'},expectedSourceHead:null,sourceSchemaVersion:'document-text@1',
         contentDigest:createHash('sha256').update(`${name}里的一段。`).digest('hex'),custody:{mode:'managed_copy',text:`${name}里的一段。`},sourceKind:'document',author:null,publisher:name,acquirer:'v2-map-test',publishedAt:hour(-24),obtainedAt:hour(0),
         assertionKind:'source_claim',sourceGroups:[],anchors:[],actualCoverage:[],limitations:['Synthetic test'],rightsPolicyRef:'synthetic-local-only'})},randomUUID(),()=>undefined);
+    const asWriter=async(statement:string,values:unknown[])=>{const client=await pool.connect();
+      try{await client.query('BEGIN');await assertKnowledgeWriterAuthority(client,projectId,writerGrant);await client.query(statement,values);await client.query('COMMIT');}catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}};
     let rounds=0;const places:Library['places']={},under:Library['under']={questionId:null},asked:Library['asked']=[];
     const fill:Library['fill']=async(sourceRef,count,ended)=>{
       const thing=(index:number)=>index?`合成的东西 ${index}`:'合成的收成',at=(index:number)=>new Date(clock.at+(Math.floor(index*ended/count)+.5)*HOUR).toISOString(),round=(index:number)=>Math.floor(index*ended/count)+1;
@@ -78,10 +82,8 @@ async function withLibrary(run:(library:Library)=>Promise<void>){
       }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
     };
     await run({clock,keep,send,fill,places,under,asked,readOnly:()=>start(false),history:(who,questionId)=>createPgMap(pool).history(context(who),{questionId}),
-      async touch({id,version},questionId){const client=await pool.connect();
-        try{await client.query('BEGIN');await assertKnowledgeWriterAuthority(client,projectId,writerGrant);
-          await client.query(`INSERT INTO ccl_knowledge_claim_changes(project_id,space_id,claim_id,claim_version,at,from_state,standing,question_id) SELECT project_id,space_id,claim_id,claim_version,$3,'standing',standing,$4 FROM ccl_knowledge_claim_changes WHERE claim_id=$1 AND claim_version=$2`,[id,version,now(),questionId]);
-          await client.query('COMMIT');}catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}},
+      touch:({id,version},questionId)=>asWriter(`INSERT INTO ccl_knowledge_claim_changes(project_id,space_id,claim_id,claim_version,at,from_state,standing,question_id) SELECT project_id,space_id,claim_id,claim_version,$3,'standing',standing,$4 FROM ccl_knowledge_claim_changes WHERE claim_id=$1 AND claim_version=$2`,[id,version,now(),questionId]),
+      older:({id,version})=>asWriter(`INSERT INTO ccl_knowledge_placements(project_id,space_id,at,claim_id,claim_version,question_id,placement) SELECT project_id,space_id,$3,claim_id,claim_version,question_id,placement-'spot'-'called' FROM ccl_knowledge_placements WHERE claim_id=$1 AND claim_version=$2`,[id,version,now()]),
       withdraw:async sourceRef=>{await createPgSourceRegistry(pool,{writerGrant}).revoke(person,sourceRef,1,randomUUID());return createClaimApplication({port:createPgClaims(pool,{writerGrant,now})}).internal.restate(writer);},
       ask:async(text,about,from='person')=>(await good(send('person','putQuestion',{text,parent:null,about:about.map(named),from,why:'synthetic',wrongClaim:null}))).question.id,
       map:async(who,questionId,asOf)=>good(send(who,'map',{questionId,...asOf?{asOf}:{}})),
@@ -149,7 +151,7 @@ dbTest('arrows of other names meet where they were said to land, each reader see
   assert.deepEqual((await map('person',await ask('合成：别的题？',['合成的别处']))).nodes.length,1);
 }));
 
-dbTest('an arrow belongs to the topic it first came in for, whatever moves it later, and hangs loose in no other',{timeout:90_000},async()=>withLibrary(async({clock,ask,keep,round,map,under,asked,touch})=>{
+dbTest('an arrow belongs to the topic it first came in for, whatever moves it later, and hangs loose in no other',{timeout:90_000},async()=>withLibrary(async({clock,ask,keep,round,map,under,asked,places,touch,older})=>{
   const sourceRef=await keep('合成甲刊',{half:false}),wharf=await ask('合成：什么在拖慢新码头？',['合成的新码头']),ferry=await ask('合成：什么在推着渡轮？',['合成的渡轮']),loose=async(questionId:string)=>(await map('person',questionId)).unplaced.map(({id})=>id).sort();clock.at+=HOUR;
   under.questionId=wharf;const [crane]=await round(arrow('合成的吊机坏了','合成的装船能力',sourceRef));under.questionId=ferry;const [oil]=await round(arrow('合成的油价涨了','合成的换电池',sourceRef));under.questionId=null;const [fog]=await round(arrow('合成的浓雾','合成的靠泊时间',sourceRef));
   const both=[crane!.id,fog!.id].sort(),other=[oil!.id,fog!.id].sort();assert.deepEqual([await loose(wharf),await loose(ferry)],[both,other]);
@@ -157,7 +159,10 @@ dbTest('an arrow belongs to the topic it first came in for, whatever moves it la
   const left=()=>asked.at(-1)!.arrows.map(({claim})=>claim.id).sort();under.questionId=ferry;await round();assert.deepEqual(left(),other);under.questionId=wharf;await round();assert.deepEqual([left(),asked.at(-1)!.topic.id],[both,wharf]);
   // An arrow that leans on what is kept from somebody is kept from them as well.
   const open=await keep('合成乙刊');under.questionId=wharf;const [,leaning]=await round(arrow('合成的缺图纸','合成的会审',open),arrow('合成的潮位','合成的进港',open,{because:[crane!]}));
-  assert.deepEqual(asked.at(-1)!.arrows.map(({claim,readers,own})=>[claim.id===leaning!.id,readers.includes('synthetic-half'),own]).slice(0,2),[[true,false,false],[false,true,false]]);
+  assert.deepEqual(asked.at(-1)!.arrows.map(({claim,readers})=>[claim.id===leaning!.id,readers.includes('synthetic-half')]).slice(0,2),[[true,false],[false,true]]);
+  // A row from before there was a cell for it says by its words that it is about one spot: each has its own, and whoever writes next is not told of it.
+  Object.assign(places,{合成的吊机坏了:'东湾一处',合成的浓雾:'东湾一处',合成的潮位:'西湾'});await round();await older(crane!);await older(fog!);clock.at+=HOUR;
+  assert.deepEqual((await map('person',wharf)).nodes.filter(({kind})=>kind==='place').map(({name,spot})=>[name,spot]).sort(),[['东湾一处',{called:null}],['东湾一处',{called:null}],['西湾',null]].sort());await round();assert.deepEqual(asked.at(-1)!.known.map(({where})=>where),['西湾']);
 }));
 
 dbTest('only who may read both lists gets a map, of a question that was there, and only where the library may write',{timeout:90_000},async()=>withLibrary(async({clock,ask,map,send,readOnly})=>{

@@ -100,6 +100,9 @@ export interface RoundPort {
 const LATER=new Set(['MODEL_LOGIN_REQUIRED','MODEL_RATE_LIMITED','MODEL_UNAVAILABLE','MODEL_CALL_LIMIT_REACHED','MODEL_LANE_BUDGET_EXCEEDED','MODEL_DAILY_BUDGET_EXCEEDED','MODEL_LEDGER_DAMAGED','MODEL_COMMAND_UNCHECKED']);
 /** The writer may not read the source, not show it to a model, or not work for what it was handed in for. No other attempt would change that. */
 const NEVER=new Set(['SOURCE_UNREADABLE','SOURCE_FORBIDDEN','SOURCE_PURPOSE_FORBIDDEN','PURPOSE_FORBIDDEN','MODEL_DISCLOSURE_FORBIDDEN']);
+/** A model did answer, and nothing of it could be used. Whatever else goes wrong, a model that is out of reach or a process that ends, says nothing about what was asked. */
+const OF_NO_USE=new Set(['PROVIDER_OUTPUT_INVALID','PROVIDER_OUTPUT_TRUNCATED','MODEL_ADDED_ADDRESS']);
+export const isOfNoUse=(code:string)=>OF_NO_USE.has(code);
 export function howToGiveBack(error:unknown):GiveBack{
   if(!(error instanceof KnowledgeError))return 'again';
   return LATER.has(error.code)?'later':NEVER.has(error.code)?'never':'again';
@@ -166,7 +169,7 @@ export function createRoundRunner(options:{port:RoundPort;digest:ReturnType<type
         try{const at={...writer,scope,purpose:task.purpose},asked=modelsFor(scope,task,halt),{last,submissions,notes,unknowns,unfinished}=await work(at,task,asked);
           lost.throwIfAborted();
           const toFill=await port.finish(at,task,{last,submissions,unfinished,notes:[...notes,...unknowns.map(({text,claim})=>({kind:'unknown' as const,text,detail:{claim}}))]});
-          if(toFill){doing=`Placing the arrows of ${task.job}`;const placed=await placeArrows({writer:at,reviewer,models:asked,toFill,unusable:error=>!halt.aborted&&error instanceof KnowledgeError&&howToGiveBack(error)==='again'});lost.throwIfAborted();await port.place(at,task,placed);}
+          if(toFill){doing=`Placing the arrows of ${task.job}`;const placed=await placeArrows({writer:at,reviewer,models:asked,toFill,unusable:error=>error instanceof KnowledgeError&&isOfNoUse(error.code)});lost.throwIfAborted();await port.place(at,task,placed);}
           pauses.delete(key);
         }catch(error){
           const why=howToGiveBack(error);
