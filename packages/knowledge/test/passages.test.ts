@@ -24,7 +24,7 @@ const MIXED=`# 合成示例：书船
 
 修好了以后，船会停得稳。Mr. Smith said so. It cost 3.14 USD.
 `;
-const FROZEN={headings:'3d2cd16639f73152',lists:'60fccb956ece826e',notLists:'bc75692a11b4b9c0',titles:'7dd34ff015835a12',listLength:'6132d333717afb21',halfRows:'bdd8344fbae53fcf',proseLength:'ca5dee3d0e46433f',rowLength:'1cadfdaec6a96ec7',sentences:'0e947f0f36d035fa',notSentences:'175e40659b814648',numberedLines:'c0ae47d69d5671b3',numberedInProse:'65649012bee5f85a',longRow:'96c9cb9f852783aa',clauses:'6a6f677537a017db',unbroken:'7a117221086e88f1',mixedBreaks:'fe80e3cb47c365d4',carriageReturns:'0cc2735240219154',fiveThousand:'4ec8b8d8492b0971',oneMore:'3e7ad4aa8c053d78',thirtyThousand:'7453806448472043'};
+const FROZEN={headings:'3d2cd16639f73152',lists:'60fccb956ece826e',notLists:'bc75692a11b4b9c0',titles:'7dd34ff015835a12',listLength:'6132d333717afb21',halfRows:'bdd8344fbae53fcf',proseLength:'ca5dee3d0e46433f',rowLength:'1cadfdaec6a96ec7',sentences:'0e947f0f36d035fa',notSentences:'175e40659b814648',numberedLines:'c0ae47d69d5671b3',numberedInProse:'65649012bee5f85a',longRow:'96c9cb9f852783aa',clauses:'6a6f677537a017db',unbroken:'7a117221086e88f1',mixedBreaks:'fe80e3cb47c365d4',carriageReturns:'0cc2735240219154',fiveThousand:'4ec8b8d8492b0971',oneMore:'3e7ad4aa8c053d78',thirtyThousand:'7453806448472043',titleThenHeading:'2fec9181dad5b6ae',longRowOfBoth:'d0580039e5007ad0',listWithGaps:'c34d87c33036b4dd',stopBeforeBracket:'c0c2436a6478879a'};
 const texts=(passages:readonly SourcePassage[])=>passages.map(item=>item.text);
 /** The promise the ids rest on: exact slices in order, nothing lost but whitespace, inside the contract's limits. */
 function assertFaithful(text:string):SourcePassage[]{
@@ -91,7 +91,10 @@ const RULES:Record<string,string>={
   carriageReturns:'# 标题\r\n\r\n正文。\r\n下一行。\r\n\r\n- 甲\r\n\r\n- 乙\r\n',
   fiveThousand:Array.from({length:5000},(_,at)=>`${at}。`).join('\n\n'),
   oneMore:Array.from({length:5001},(_,at)=>`${at}。`).join('\n\n'),
-  thirtyThousand:Array.from({length:30_000},(_,at)=>`第 ${at} 段。`).join('\n\n'),
+  thirtyThousand:Array.from({length:30_000},(_,at)=>`第 ${at} 段。`).join('\n\n'),  titleThenHeading:'短标题\n\n# 一级标题\n\n正文。\n\n又一个短标题\n\n## 二级标题\n\n### 三级标题\n\n正文。',
+  longRowOfBoth:`- ${'一截，又一截，一整句的末尾。'.repeat(400)}\n- 乙。`,
+  listWithGaps:Array.from({length:8},(_,at)=>`- ${at}${'一句。'.repeat(30)}`).join('\n\n\n'),
+  stopBeforeBracket:`${'一句.「下一句」又一句.【再一句】'.repeat(120)}`,
 };
 test('every rule of version 1 is frozen, one by one',()=>{
   const cut=Object.fromEntries(Object.entries(RULES).map(([name,text])=>

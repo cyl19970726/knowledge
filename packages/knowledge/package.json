@@ -43,6 +43,10 @@
     "./passages": {
       "types": "./dist/types/packages/knowledge/src/passages.d.ts",
       "import": "./dist/passages.js"
+    },
+    "./passage-query": {
+      "types": "./dist/types/packages/knowledge/src/passage-query.d.ts",
+      "import": "./dist/passage-query.js"
     }
   },
   "files": [
@@ -57,7 +61,8 @@
     "writer-authority",
     "migrations",
     "wiki-search-projection",
-    "passages"
+    "passages",
+    "passage-query"
   ],
   "scripts": {
     "build": "node ../../scripts/build-knowledge-server.mjs"
