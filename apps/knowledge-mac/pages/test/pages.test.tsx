@@ -47,7 +47,7 @@ test('a sentence, a share and the answer open there too; a sentence that was put
 });
 test('an origin turns to its passage, and what else that source gave stands beside it', async () => {
   await show(<App library={sample()} seen={seen} />); await press(called('北滩', '.stroke')); await press(one('.because .origin .link'));
-  assert.equal(text('.paper h1'), '青石港航运年审'); assert.match(text('.passage[data-here]'), /^北滩渡口 2025 年 3 月来信说明/); assert.equal(all('.paper .passage').length, 8); assert.equal(all('.passage[data-leaned]').length, 2);
+  assert.equal(text('.paper h1'), '青石港航运年审'); assert.match(text('.passage[data-here]'), /^北滩渡口 2025 年 3 月来信说明/); assert.equal(all('.paper .passage').length, 8); assert.equal(all('.passage[data-leaned]').length, 2); assert.deepEqual(all('.reach-note path').map(line => line.getAttribute('stroke-width')), ['4', '1.5']);
   assert.equal(text('.gave'), '这一份写出了两句'); assert.equal(all('.sources li').length, 8); assert.match(text('.sources [aria-current]'), /青石港航运年审/); assert.equal(all('.because').length, 0);
   await press(called('修船排期表', '.sources button')); assert.equal(text('.paper h1'), '修船排期表'); assert.equal(all('.passage[data-here]').length, 0);
   await press(called('回到')); assert.match(text('.page h1'), /^天气在拦/); assert.match(text('.because'), /雾散得晚/);
