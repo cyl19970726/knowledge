@@ -5,7 +5,7 @@ import type {Server} from 'node:http';
 import pg from 'pg';
 import {SourceUpsertSchema,type Cost,type KnowledgeRef} from '@commerce/knowledge-contracts';
 import {DEFAULT_RULES,EnvelopeV2Schema,UnfinishedSchema,V2_PORTS,type Claim,type DriverMap,type Question,type Round,type Rules,type Unfinished} from '@commerce/knowledge-contracts/v2';
-import {ProviderOutputError,claimFingerprint,type Answer,type CapabilityContext,type ClaimModels,type LibraryModels,type NamedSubmission,type PlaceLine,type PlacedRow,type ProposedClaim,type WrittenClaim} from '@commerce/knowledge-application';
+import {ProviderOutputError,claimFingerprint,type Answer,type CapabilityContext,type ClaimModels,type LibraryModels,type NamedSubmission,type PlaceLine,type PlacedRow,type ProposedClaim,type Tried,type WrittenClaim} from '@commerce/knowledge-application';
 import {createPgClaimLookup,createPgLibrarySources,createPgMap,createPgQuestions,createPgRounds,createPgSourceRegistry} from '@commerce/knowledge-service-adapter';
 import {cutPassages} from '@commerce/knowledge-core/passages';
 import {assertKnowledgeWriterAuthority,type KnowledgeWriterGrant} from '@commerce/knowledge-core/writer-authority';
@@ -24,13 +24,14 @@ const DONE={last:true,submissions:[],notes:[],unfinished:false};
 
 /**
  * The writer takes every passage that begins with a mark: `事实：甲` is a fact, `不对：甲｜乙` says 乙 against the known claim 甲, `同样：甲` says 甲 once more.
- * `箭头：甲→乙` says that 甲 holds back 乙, and `spots` where that lands, by the name 甲: nothing is said of one that is not in it, and the reviewer turns down what is in `turnedDown`.
+ * `箭头：甲→乙` says that 甲 holds back 乙, and `spots` where that lands, by the name 甲: nothing is said of one that is not in it, and the reviewer turns down what is in `turnedDown`. `tried` is what the
+ * writer was told each time about the time before, by the same name.
  * `疑问：甲？` leaves 甲 open, and it came up with the claim of the same passage. `甲说，` names the speaker, and `甲原名乙` a new name. The reviewer passes everything. `before` runs ahead of each step. Of a proposal that answers to
  * `torn` one claim could not be used.
  */
 const SMALL='claude-haiku-5-5',LARGE='claude-sonnet-5-6';
 function scripted(before:(step:keyof ClaimModels,text:string,signal:AbortSignal)=>Promise<void>|void=()=>undefined,torn:(text:string)=>boolean=()=>false){
-  const seen:{step:string;model:string;round:string;lane:string;operation:string}[]=[],spots:Record<string,Partial<PlaceLine>>={},turnedDown=new Set<string>(),known:string[][]=[];
+  const seen:{step:string;model:string;round:string;lane:string;operation:string}[]=[],spots:Record<string,Partial<PlaceLine>>={},turnedDown=new Set<string>(),known:string[][]=[],tried:Record<string,Tried|null>[]=[];
   const passes:ClaimModels['review'] extends (input:infer I)=>Promise<Answer<infer O>>?(input:I)=>O:never=({claims})=>claims.map(({id,draft,statedIn:[at]})=>({claimId:id as `n${number}`,verdict:'pass',...draft.drives?{arrow:'stated',arrowQuote:{at:at as `S${number} p${number}`,quote:draft.drives.from.name}}:{arrow:'not_an_arrow',arrowQuote:null},
     mustFix:[],minor:[],missedOpposes:[],numbers:[],lookedAt:[]}));
   const models=(names:{writer:string;reviewer:string}):LibraryModels=>({...names,forRound(round,begin):ClaimModels{
@@ -50,10 +51,10 @@ function scripted(before:(step:keyof ClaimModels,text:string,signal:AbortSignal)
           old:mark==='事实'?null:{claim:known as `C${number}`,how:mark==='不对'?'against':'same'},drives:null,number:null,forecast:null,view:null}];})})),
       mend:step('mend',()=>'',()=>({claims:[],unknowns:[],commandPassages:[]})),compare:step('compare',()=>'',()=>({howCountedA:null,howCountedB:null,same:'unknown' as const,differsIn:[]})),
       review:step('review',()=>'',passes),recheck:step('recheck',()=>'',passes),
-      place:step('place',({arrows})=>arrows.map(({claim})=>claim.text).join('\n'),({arrows,known:there})=>{known.push([...there]);return arrows.flatMap(({n,claim})=>{const said=spots[claim.drives!.from.name];return said?[{n,lands:true,where:'东湾',what:'合成的事',cause:'合成的缘故',sure:true,...said}]:[];});}),
+      place:step('place',({arrows})=>arrows.map(({claim})=>claim.text).join('\n'),({arrows,known:there})=>{known.push([...there]);tried.push(Object.fromEntries(arrows.map(({claim,tried})=>[claim.drives!.from.name,tried])));return arrows.flatMap(({n,claim})=>{const said=spots[claim.drives!.from.name];return said?[{n,lands:true,where:'东湾',what:'合成的事',cause:'合成的缘故',sure:true,...said}]:[];});}),
       checkPlaces:step('checkPlaces',()=>'',({arrows})=>arrows.map(({n,claim})=>{const no=turnedDown.has(claim.drives!.from.name);return {n,ok:!no,wrong:no?'合成的不对':null};})),
     };}});
-  return {models,seen,spots,turnedDown,known};
+  return {models,seen,spots,turnedDown,known,tried};
 }
 const inSchema=async(run:(pool:pg.Pool)=>Promise<void>)=>{
   const admin=new pg.Pool({connectionString:url!,max:2}),schema=`v2_rounds_${randomUUID().replaceAll('-','')}`;
@@ -141,20 +142,25 @@ dbTest('the arrows of a source are placed under the topic somebody asked before 
     const topic=await ask('什么在拖慢青石国的新码头？',{about:[{name:'青石国的新码头',pageRef:null}]}),under=await ask('吊机的事？',{parent:topic,from:'unknown'}),other=await ask('什么在推着电动渡轮？');
     const map=async():Promise<DriverMap>=>(await send('person','map',{questionId:topic})).data,rows=async(topicId=topic)=>(await pool.query<{from:string;question_id:string;placement:PlacedRow}>(`SELECT c.draft#>>'{drives,from,name}' AS from,p.question_id,p.placement FROM ccl_knowledge_placements p JOIN ccl_knowledge_claims c ON c.id=p.claim_id AND c.version=p.claim_version WHERE p.question_id=$1 ORDER BY p.seq`,[topicId])).rows;
     const settle=async(...given:Parameters<Library['hand']>)=>{const got=await hand(...given);await api.rounds!.idle();clock.at+=1000;return (await pool.query('SELECT state,done_parts,to_place,failures FROM ccl_knowledge_digest_jobs WHERE id=$1',[got.job!.id])).rows[0];};
-    const done={state:'done',done_parts:1,to_place:false,failures:0};Object.assign(script.spots,{吊机坏了:{cause:'吊机坏了',what:'装不了船'},焊工返乡:{cause:'缺焊工'},新码头用钢:{lands:false,where:null,what:null},缺图纸:{},潮位不够:{what:'停了 9 天'}});script.turnedDown.add('缺图纸');
+    const done={state:'done',done_parts:1,to_place:false,failures:0};Object.assign(script.spots,{吊机坏了:{cause:'吊机坏了',what:'装不了船'},焊工返乡:{cause:'缺焊工'},新码头用钢:{lands:false,where:null,what:null},缺图纸:{},潮位不够:{what:'停了 9 天'},浪太大:{where:'西湾'}});script.turnedDown.add('缺图纸').add('浪太大');
     assert.deepEqual(await settle('箭头：吊机坏了→东湾码头二期装船能力。',{questionId:under}),done);
     assert.deepEqual(script.seen.map(({step,model})=>[step,model]),[['read',SMALL],['propose',LARGE],['review',SMALL],['recheck',LARGE],['place',SMALL],['checkPlaces',LARGE]]);assert.equal(new Set(script.seen.map(({operation})=>operation)).size,6);
     assert.deepEqual((await rounds(topic))[0]!.spent.modelCalls,{state:'known',value:6});
     const by={principalId:'library-writer',kind:'agent',model:SMALL},reviewedBy={principalId:'library-reviewer',kind:'agent',model:LARGE},[first]=await claims();
     assert.deepEqual(await rows(),[{from:'吊机坏了',question_id:topic,placement:{claim:{id:first!.id,version:first!.version},questionId:topic,lands:true,where:'东湾',what:'装不了船',cause:'吊机坏了',sure:true,by,reviewedBy,wrong:null}}],'under the topmost question that a person asked');
     // Fetched for nothing in particular, it goes under what people most want to hear.
-    await settle('箭头：焊工返乡→东湾新泊位开工时间。\n\n箭头：新码头用钢→全国钢价。\n\n箭头：缺图纸→东湾会审。\n\n箭头：潮位不够→东湾进港。');
-    assert.deepEqual([(await rows()).slice(1).map(({from,placement:{lands,wrong}})=>[from,lands,wrong]).sort(),script.known],[[['新码头用钢',false,null],['焊工返乡',true,null],['缺图纸',true,'合成的不对']].sort(),[[],['东湾']]]);
-    const shown=await map();assert.deepEqual([spotsOf(shown),shown.edges.map(({to,what})=>[to,what]),shown.unplaced.length],[[['东湾','place',1],['吊机坏了','thing',2],['焊工返乡','thing',2]],[['place:东湾','装不了船'],['place:东湾','合成的事']],2]);assert.equal((await claims()).length,5);
+    await settle('箭头：焊工返乡→东湾新泊位开工时间。\n\n箭头：新码头用钢→全国钢价。\n\n箭头：缺图纸→东湾会审。\n\n箭头：潮位不够→东湾进港。\n\n箭头：浪太大→西湾靠泊。');
+    assert.deepEqual([(await rows()).slice(1).map(({from,placement:{lands,wrong}})=>[from,lands,wrong]).sort(),script.known],[[['新码头用钢',false,null],['焊工返乡',true,null],['缺图纸',true,'合成的不对'],['浪太大',true,'合成的不对']].sort(),[[],['东湾']]]);
+    const shown=await map();assert.deepEqual([spotsOf(shown),shown.edges.map(({to,what})=>[to,what]),shown.unplaced.length],[[['东湾','place',1],['吊机坏了','thing',2],['焊工返乡','thing',2]],[['place:东湾','装不了船'],['place:东湾','合成的事']],3]);assert.equal((await claims()).length,6);
     const notes=async()=>(await pool.query(`SELECT note->>'text' AS text FROM ccl_knowledge_digest_notes WHERE note->>'kind'='not_placed' ORDER BY seq`)).rows.map(({text})=>text);assert.deepEqual(await notes(),['这几个数，判断里没有：9 天']);
-    // What came in for another topic is asked about under that one, and so is what came in for none. The arrow that got no row is asked about with the next source of its own.
-    await settle('箭头：油价涨了→渡轮换电池。',{questionId:other});assert.deepEqual([(await rows()).length,(await rows(other)).some(({from})=>from==='吊机坏了'||from==='油价涨了')],[4,false]);assert.deepEqual([script.known.at(-1),script.seen.at(-1)!.step],[[],'checkPlaces']);
-    script.spots.潮位不够={what:'进不了港'};await settle('事实：合成的闲话。',{questionId:topic});assert.deepEqual([(await rows()).at(-1)!.from,(await map()).nodes.length,script.known.at(-1)],['潮位不够',5,['东湾']]);
+    // What came in for another topic is asked about under that one, and so is what came in for none. The next source of its own asks once more about those that came to nothing.
+    await settle('箭头：油价涨了→渡轮换电池。',{questionId:other});assert.deepEqual([(await rows()).length,(await rows(other)).some(({from})=>from==='吊机坏了'||from==='油价涨了')],[5,false]);assert.deepEqual([script.known.at(-1),script.seen.at(-1)!.step],[[],'checkPlaces']);
+    script.spots.潮位不够={what:'进不了港'};script.turnedDown.delete('缺图纸');await settle('箭头：焊机坏了→东湾新泊位。',{questionId:topic});const line={lands:true,where:'东湾',what:'合成的事',cause:'合成的缘故',sure:true},no='合成的不对';
+    assert.deepEqual([Object.keys(script.tried.at(-1)!)[0],script.tried.at(-1)],['焊机坏了',{焊机坏了:null,潮位不够:{said:{...line,what:'停了 9 天'},why:'这几个数，判断里没有：9 天'},缺图纸:{said:line,why:no},浪太大:{said:{...line,where:'西湾'},why:no}}],'what is new goes first, and the others with what was said of them');
+    assert.deepEqual([(await rows()).slice(5).map(({from,placement})=>[from,placement.wrong]).sort(),(await map()).nodes.filter(({layer})=>layer===2).map(({name})=>name).sort(),script.known.at(-1)],[[['潮位不够',null],['缺图纸',null],['浪太大',no]].sort(),['吊机坏了','焊工返乡','潮位不够','缺图纸'].sort(),['东湾']],'the second row counts, and the first one stays');
+    // Two times is all, right or wrong.
+    script.turnedDown.clear();script.spots.焊机坏了={};await settle('事实：合成的闲话。',{questionId:topic});assert.deepEqual([Object.keys(script.tried.at(-1)!),(await rows()).length],[['焊机坏了'],9]);
+    const asked=script.seen.length;await settle('事实：合成的另一句闲话。',{questionId:topic});assert.deepEqual([script.seen.slice(asked).map(({step})=>step),(await map()).unplaced.length],[['read','propose','review'],2]);
     await assert.rejects(pool.query(`UPDATE ccl_knowledge_placements SET question_id='x'`),/KNOWLEDGE_WRITER_REVOKED|append only/);await assert.rejects(pool.query('DELETE FROM ccl_knowledge_placements'),/KNOWLEDGE_WRITER_REVOKED|append only/);
   });
 });
@@ -180,13 +186,13 @@ dbTest('only the attempt that has the placing now writes it down, no kind of mod
     const begun=async(side:typeof here,from:string)=>{const sourceRef=await keep(`合成的由头 ${++sources}`,side.person);await store.enqueue(side.person,{sourceRef,questionId:null,leaseId:null});const task=(await store.next(side.writer))!;
       const draft=factFrom(side.writer,sourceRef,`${from}，拦着东湾`,{kind:'drives',drives:{from:end(from),to:end(`${from}的那一头`),direction:'holds_back',weight:2,statedIn:[{sourceRef,passage:'p1'}]}});
       const left=await store.finish(side.writer,task,{...DONE,submissions:[{id:'n1',made:{id:randomUUID(),version:randomUUID()},draft,searchedAgainst:null,reviewedDraft:claimFingerprint(draft,null),reviewedBy:{principalId:'library-reviewer',kind:'agent',model:SMALL}}]});return {task,left:left!};};
-    const row=({left:{topic,arrows:[claim]}}:Awaited<ReturnType<typeof begun>>,checker=LARGE):PlacedRow=>({claim:{id:claim!.id,version:claim!.version},questionId:topic.id,lands:true,where:'东湾',what:'合成的事',cause:'合成的缘故',sure:true,by:{principalId:'library-writer',kind:'agent',model:SMALL},reviewedBy:{principalId:'library-reviewer',kind:'agent',model:checker},wrong:null});
+    const row=({left:{topic,arrows:[first]}}:Awaited<ReturnType<typeof begun>>,checker=LARGE):PlacedRow=>({claim:{id:first!.claim.id,version:first!.claim.version},questionId:topic.id,lands:true,where:'东湾',what:'合成的事',cause:'合成的缘故',sure:true,by:{principalId:'library-writer',kind:'agent',model:SMALL},reviewedBy:{principalId:'library-reviewer',kind:'agent',model:checker},wrong:null});
     const taken=(error:{code?:string})=>error.code==='DIGEST_PART_TAKEN',kept=async(side:typeof here,questionId:string)=>(await createPgMap(pool).history(side.person,{questionId})).places.map(({at})=>Date.parse(at)-T0);
     const mine=await topicOf(here),theirs=await topicOf(there),one=await begun(here,'吊机坏了');assert.deepEqual([one.left.topic.id,await job()],[mine,{state:'running',to_place:true,failures:0}]);
     await store.giveBack(here.writer,one.task,'again','SYNTHETIC: synthetic');await assert.rejects(store.place(here.writer,one.task,{rows:[row(one)],notes:[]}),taken);
     // It comes back with nothing to read, and what is left to place is worked out anew.
     const again=(await store.next(here.writer))!;assert.deepEqual([again.job,again.part],[one.task.job,1]);
-    const left=await store.finish(here.writer,again,DONE);assert.deepEqual(left!.arrows.map(({id})=>id),[one.left.arrows[0]!.id]);clock.at-=1000;await store.place(here.writer,again,{rows:[row(one)],notes:[]});await assert.rejects(store.place(here.writer,again,{rows:[row(one)],notes:[]}),taken);
+    const left=await store.finish(here.writer,again,DONE);assert.deepEqual(left!.arrows.map(({claim})=>claim.id),[one.left.arrows[0]!.claim.id]);clock.at-=1000;await store.place(here.writer,again,{rows:[row(one)],notes:[]});await assert.rejects(store.place(here.writer,again,{rows:[row(one)],notes:[]}),taken);
     assert.deepEqual([await kept(here,mine),await kept(there,mine),await kept(there,theirs)],[[0],[],[]],'a clock that was set back dates nothing before what is there');clock.at+=1000;
     const other=await begun(there,'焊工返乡');assert.deepEqual([other.left.topic.id,other.left.arrows.length,other.left.known],[theirs,1,[]],'the arrow next door is none of theirs');
     await store.place(there.writer,other.task,{rows:[row(other,SMALL)],notes:[]});assert.deepEqual([await kept(there,theirs),(await pool.query(`SELECT note->>'kind' AS kind,note->>'text' AS text FROM ccl_knowledge_digest_notes`)).rows],[[],[{kind:'not_placed',text:'归位的和审的是同一家，不收'}]]);

@@ -80,7 +80,7 @@ async function withLibrary(run:(library:Library)=>Promise<void>){
         const submissions=drafts.map((draft,index):NamedSubmission=>({id:`n${index+1}`,made:{id:draft.replaces?.claim.id??randomUUID(),version:randomUUID()},draft,searchedAgainst:null,reviewedDraft:claimFingerprint(draft,null),
           reviewedBy:{principalId:'library-reviewer',kind:'agent',model:'claude-haiku-5-5'}}));
         const left=await store.finish(writer,task,{last:true,submissions,notes:[],unfinished:false}),agent=(model:string)=>({principalId:'library-writer',kind:'agent' as const,model});
-        if(left)await store.place(writer,task,{notes:[],rows:left.arrows.flatMap(({id,version,drives}):PlacedRow[]=>{const said=places[drives!.from.name];if(said===undefined)return [];const where=typeof said==='string'?said:null;
+        if(left)await store.place(writer,task,{notes:[],rows:left.arrows.flatMap(({claim:{id,version,drives}}):PlacedRow[]=>{const said=places[drives!.from.name];if(said===undefined)return [];const where=typeof said==='string'?said:null;
           return [{claim:{id,version},questionId:left.topic.id,lands:where!==null,where,what:where&&'合成的事',cause:'合成的缘故',sure:true,by:agent('claude-haiku-5-5'),reviewedBy:agent('claude-sonnet-5-6'),wrong:null,...typeof said==='object'?said:{}}];})});
         clock.at+=HOUR;assert.equal(await store.next(writer),null);clock.at+=HOUR;
         assert.deepEqual((await pool.query('SELECT note FROM ccl_knowledge_digest_notes')).rows,[],'the gate let all of them in');return submissions.map(item=>item.made);

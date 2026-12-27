@@ -53,24 +53,28 @@ function naming(claims: readonly Drive[], questions: readonly Question[]): (endp
 
 /** The gate lets a version replace another for one of these reasons only if it has the same words and cells. */
 const SAME_WORDS = new Set(['more_support', 'more_opposition', 'less_support']);
-/**
- * The row that counts for a claim in this topic, or null where nobody has placed it yet. A person's word goes before a model's, whichever came first, and then the later row before the earlier.
- * A version with the words of the one before it lies where that one lay. `claims`: whatever versions there are, the replaced ones too; without them only one step back can be taken.
- */
-export function placementFinder(questionId: string, placements: readonly Placement[], claims: readonly Claim[]): (claim: Claim) => Placement | null {
-  const versions = new Map(claims.map(claim => [version(claim), claim])), rows = new Map<string, Placement>();
-  const later = (one: Placement, other: Placement) => (Number(one.by.kind === 'human') - Number(other.by.kind === 'human') || Date.parse(one.at) - Date.parse(other.at)) >= 0 ? one : other;
-  for (const row of placements) if (row.questionId === questionId) { const key = `${row.claim.id}/${row.claim.version}`, seen = rows.get(key); rows.set(key, seen ? later(row, seen) : row); }
+/** The versions of a claim with one and the same words: itself, and back to the first that had them. `claims`: whatever versions there are, the replaced ones too; without them only one step back can be taken. */
+export function sameWordsFinder(claims: readonly Claim[]): (claim: Claim) => string[] {
+  const versions = new Map(claims.map(claim => [version(claim), claim]));
   return claim => {
-    let found: Placement | null = null; const passed = new Set<string>();
+    const passed = new Set<string>();
     for (let at: Claim | undefined = claim, key = version(claim); !passed.has(key); at = versions.get(key)) {
       passed.add(key);
-      const row = rows.get(key); if (row) found = found ? later(found, row) : row;
       if (!at?.replaces || !SAME_WORDS.has(at.replaces.why)) break;
       key = `${at.replaces.claim.id}/${at.replaces.claim.version}`;
     }
-    return found;
+    return [...passed];
   };
+}
+/**
+ * The row that counts for a claim in this topic, or null where nobody has placed it yet. A person's word goes before a model's, whichever came first, and then the later row before the earlier.
+ * A version with the words of the one before it lies where that one lay.
+ */
+export function placementFinder(questionId: string, placements: readonly Placement[], claims: readonly Claim[]): (claim: Claim) => Placement | null {
+  const sameWords = sameWordsFinder(claims), rows = new Map<string, Placement>();
+  const later = (one: Placement, other: Placement) => (Number(one.by.kind === 'human') - Number(other.by.kind === 'human') || Date.parse(one.at) - Date.parse(other.at)) >= 0 ? one : other;
+  for (const row of placements) if (row.questionId === questionId) { const key = `${row.claim.id}/${row.claim.version}`, seen = rows.get(key); rows.set(key, seen ? later(row, seen) : row); }
+  return claim => sameWords(claim).flatMap(key => rows.get(key) ?? []).reduce<Placement | null>((found, row) => found ? later(found, row) : row, null);
 }
 /** Whether a row may move an arrow on the map. What a model placed has to have passed its reviewer, and what somebody was unsure of stays off. */
 export const placementHolds = ({ lands, sure, wrong, by, reviewedBy }: Placement): boolean => lands && sure && wrong === null && (by.kind === 'human' || reviewedBy !== null);

@@ -172,7 +172,7 @@ test('once it is no longer alone it stops at once and writes nothing down, and g
 });
 test('once a source is in, its arrows are placed by one model and checked by another, and counted with the rest of it',async()=>{
   const ref={...scope,domain:'source' as const,objectId:'0',versionId:'v',contentDigest:null},claim={id:'c',version:'v1',text:'缺焊工，拦着青石港的新码头',scope:null,times:{published:null},supports:[{sourceRef:ref,passage:'p1'}],drives:{from:{name:'缺焊工',pageRef:null},to:{name:'青石港的新码头',pageRef:null}}} as never;
-  const toFill:PlacesToFill={topic:{id:'q',text:'什么在拖慢新码头？',about:[]} as never,arrows:[claim],known:[]};let down:string|null=null;
+  const toFill:PlacesToFill={topic:{id:'q',text:'什么在拖慢新码头？',about:[]} as never,arrows:[{claim,tried:null}],known:[]};let down:string|null=null;
   const models=(begin:BeginCall)=>{const asked=async(step:'place'|'checkPlaces',model:string,value:unknown)=>{const {call,end}=await begin({step,model});if(down)throw failed(down as never);await end({cost:cost(),modelReturned:model});calls.push(call.operationId);return {value,misfits:[],model};};
     return {place:()=>asked('place','small',[{n:1,lands:true,where:'青石港',what:'停工',cause:'缺焊工',sure:true}]),checkPlaces:()=>asked('checkPlaces','large',[{n:1,ok:true,wrong:null}])};},calls:string[]=[];
   const source=async({begin}:{begin:BeginCall})=>{const {end}=await begin({step:'read',model:'small'});await end({cost:cost(),modelReturned:'small'});};
