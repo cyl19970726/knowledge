@@ -30,7 +30,7 @@ function setup(plan:object,change:Partial<LocalClaudeConfig>={},more:Partial<Par
   const say=(next:object)=>writeFileSync(join(folder,'plan.json'),JSON.stringify(next));say(plan);
   const config:LocalClaudeConfig={command,ledgerFile:join(folder,'calls.jsonl'),callsPerRound:40,callsPerDay:200,secondsPerCall:20,
     models:{ask:HAIKU,source_plan:HAIKU,wiki_compile:HAIKU,relation_judgment:HAIKU,review_agent:SONNET,
-    source_read:HAIKU,number_compare:HAIKU,claim_write:SONNET,claim_review:HAIKU,arrow_review:SONNET},...change};
+    source_read:HAIKU,number_compare:HAIKU,claim_write:SONNET,claim_review:HAIKU,arrow_review:SONNET,ask_split:SONNET,ask_write:HAIKU,ask_review:SONNET},...change};
   const seen=()=>existsSync(join(folder,'seen.jsonl'))?readFileSync(join(folder,'seen.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line)):[];
   return {config,ports:createLocalClaudePorts({config,...more}),seen,say};
 }
@@ -301,12 +301,13 @@ test('it is off by default, has the agreed limits, and refuses one model for bot
   const base={KNOWLEDGE_CLAUDE_LOCAL_ENABLED:'1',KNOWLEDGE_CLAUDE_LOCAL_LEDGER_FILE:'/private/calls.jsonl'},value=readLocalClaudeConfig(base,['main'])!;
   assert.deepEqual([value.local.callsPerRound,value.local.callsPerDay,value.local.secondsPerCall],[40,200,180]);
   assert.deepEqual(value.local.models,{source_plan:HAIKU,relation_judgment:HAIKU,wiki_compile:HAIKU,ask:HAIKU,review_agent:SONNET,
-    source_read:HAIKU,number_compare:HAIKU,claim_write:SONNET,claim_review:HAIKU,arrow_review:SONNET});
+    source_read:HAIKU,number_compare:HAIKU,claim_write:SONNET,claim_review:HAIKU,arrow_review:SONNET,ask_split:SONNET,ask_write:HAIKU,ask_review:SONNET});
   assert.equal(readLocalClaudeConfig({...base,KNOWLEDGE_CLAUDE_LOCAL_MODELS:`ask=${SONNET}`},['main'])!.local.models.ask,SONNET);
   const bad=(change:object,pattern:RegExp)=>assert.throws(()=>readLocalClaudeConfig({...base,...change},['main']),pattern);
   bad({KNOWLEDGE_CLAUDE_LOCAL_MODELS:`review_agent=${HAIKU}`},/wiki_compile and review_agent must use different models/);
   for(const swapped of [`claim_review=${SONNET}`,`claim_write=${HAIKU}`])bad({KNOWLEDGE_CLAUDE_LOCAL_MODELS:swapped},/claim_write and claim_review must use different models/);
   assert.equal(readLocalClaudeConfig({...base,KNOWLEDGE_CLAUDE_LOCAL_MODELS:`claim_write=${HAIKU},claim_review=${SONNET},arrow_review=${HAIKU}`},['main'])!.local.models.claim_write,HAIKU,'the other way round they are two as well');
+  bad({KNOWLEDGE_CLAUDE_LOCAL_MODELS:`ask_write=${SONNET}`},/ask_write and ask_review must use different models/);assert.equal(readLocalClaudeConfig({...base,KNOWLEDGE_CLAUDE_LOCAL_MODELS:`ask_write=${SONNET},ask_review=${HAIKU}`},['main'])!.local.models.ask_write,SONNET);
   const allowed={...base,KNOWLEDGE_REVIEW_SAME_MODEL_SPACES:'main'};assert.equal(readLocalClaudeConfig({...allowed,KNOWLEDGE_CLAUDE_LOCAL_MODELS:`claim_review=${SONNET},arrow_review=${HAIKU}`},['main'])!.local.models.claim_review,SONNET);
   for(const either of [base,allowed])assert.throws(()=>readLocalClaudeConfig({...either,KNOWLEDGE_CLAUDE_LOCAL_MODELS:`arrow_review=${HAIKU}`},['main']),/claim_review and arrow_review must use different models/,'one model asked twice, whatever the space allows');
   const oneModel={...base,KNOWLEDGE_CLAUDE_LOCAL_MODELS:`review_agent=${HAIKU}`,KNOWLEDGE_REVIEW_SAME_MODEL_SPACES:'trial,exam'};

@@ -7,6 +7,7 @@ import express from 'express';
 import {readPrincipalsFile} from './principals-file.ts';
 import {mountV2Questions} from './v2-questions.ts';
 import {mountV2Claims} from './v2-claims.ts';
+import {mountV2Ask} from './v2-ask.ts';
 import {mountV2Sources} from './v2-sources.ts';
 import type {V2Host} from './v2-route.ts';
 import {libraryIdentities,readLibraryConfig,type LibraryConfig} from './library.ts';
@@ -22,7 +23,7 @@ import type {KnowledgeWriterGrant} from '@commerce/knowledge-core/writer-authori
 import {listWikiPageProfiles,wikiPageProfileFingerprint} from '@commerce/knowledge-core/wiki-page';
 import {createKnowledgeApplication,createSourceApplication,createSyntheticResearchService,createUseFeedbackApplication,createReviewApplication,createFeedbackSourceApplication,
   createAskWikiService,createAskAnswerReader,createAnswerResearchApplication,createSourceIntakeApplication,createWikiCompileApplication,createMaintenanceApplication,createRelationJudgmentApplication,createSourcePlanApplication,createCoordinationProcessor,type SourcePlanner,type CoordinationPolicy,type DecisionProvider,type WikiCompiler,type QueryAnswerer,
-  type KnowledgeApplication,type Principal,type ReadContext,type CapabilityContext,type CapabilityPrincipal,type SyntheticResearchProvider,type SourceOwnerPort} from '@commerce/knowledge-application';
+  type AnswerModels,type KnowledgeApplication,type Principal,type ReadContext,type CapabilityContext,type CapabilityPrincipal,type SyntheticResearchProvider,type SourceOwnerPort} from '@commerce/knowledge-application';
 import {createPgKnowledgeReceiptPort,migrateKnowledgeReadReceipts,createPgKnowledgeOperations,migrateKnowledgeOperations,
   createPgSourceRegistry,migrateManagedSources,createHttpSourceOwner,routeSourceOwners,createPgUseFeedbackPort,migrateKnowledgeUses} from '@commerce/knowledge-service-adapter';
 import {createPgReviewPort,migrateKnowledgeReviews,lookupCapabilityOperation,getCapabilityOperation,createPgFeedbackSourcePort,
@@ -31,7 +32,7 @@ import {createPgSourcePassages} from '@commerce/knowledge-service-adapter';
 import {createModelDisclosureAuthorizer,type ModelDisclosurePolicy,createModelCallService,readClaudeRuntimeConfig,readApiKeyFile,createAnthropicTransport,
   createPgSpendLedger,migrateModelSpend,createClaudeModelPort,createClaudeAnswerer,createClaudeSourcePlanner,createClaudeWikiCompiler,createClaudeDecisionProvider,
   createPgModelCallStore,migrateModelCalls,readRedactionFile,createRedactor,
-  readLocalClaudeConfig,createLocalClaudePorts,type ClaudeModelPort} from '@commerce/knowledge-claude-adapter';
+  readLocalClaudeConfig,createLocalClaudePorts,createClaudeAnswerModels,ANSWER_ROLES,type ClaudeModelPort} from '@commerce/knowledge-claude-adapter';
 import {ExactSetReadSchema,ModelCallRequestSchema,ReviewQueueRequestSchema,CONTRACT_VERSION,CatalogRequestSchema,CompareRequestSchema,GraphRequestSchema,HistoryRequestSchema,KnowledgeRefSchema,QueryRequestSchema,ReadReceiptSchema,
   SourceUpsertSchema,ResearchRequestSchema,CancelRequestSchema,OperationLookupSchema,UseInputSchema,FeedbackInputSchema,ChangesRequestSchema,
   ReviewRequestSchema,ReviewDecisionSchema,FeedbackSourceRequestSchema,AskRequestSchema,SourceEventRequestSchema,EntityMentionExtractionSchema,WikiCompileRequestSchema,MaintenanceCollectRequestSchema,LintRequestSchema,RelationJudgmentRequestSchema,SearchProjectionBuildRequestSchema,SourcePlanRequestSchema,SemanticSweepApiRequestSchema,AnswerResearchRequestSchema} from '@commerce/knowledge-contracts';
@@ -47,6 +48,8 @@ export interface KnowledgeApiConfig {pool:Pool;
   sameModelReviewSpaces?:readonly string[];
   /** Who writes the library's claims and who checks them. Needs `principals` and a writer grant. */
   library?:LibraryConfig;
+  /** The models that answer a question from the library. Needs a writer grant and `modelDisclosure`. Without it the port is not there. */
+  answerModels?:AnswerModels;
   /**
    * What day it is for the library: its questions, claims and rounds. Only whoever builds the API can hand one in. No port, header or variable
    * moves it, and the start script never sets it. Timeouts and the count of model calls stay on the real clock.
@@ -87,6 +90,7 @@ export async function createKnowledgeApi(config:KnowledgeApiConfig):Promise<Know
     if(!config.principals||!config.writerGrant)throw new Error('The library requires its own principals and a trusted writer grant');
     libraryIdentities(config.library,principals,config.sameModelReviewSpaces);
   }
+  if(config.answerModels&&!(config.writerGrant&&config.modelDisclosure))throw new Error('Models that answer from the library need a trusted writer grant, and a policy that says what they may be shown');
   const capabilitiesOf=new Map(principals.map(entry=>[entry.principal.id,entry.capabilities]));
   // Core tables and guard functions must exist before any adapter installs its triggers. Migration does not activate a writer.
   await migrateKnowledge(config.pool);
@@ -351,6 +355,7 @@ export async function createKnowledgeApi(config:KnowledgeApiConfig):Promise<Know
   if(config.writerGrant)await mountV2Claims(v2,{pool:config.pool,writerGrant:config.writerGrant});
   if(config.writerGrant)await mountV2Questions(v2,{pool:config.pool,writerGrant:config.writerGrant,store,reader:service});
   mountV2Sources(v2,{pool:config.pool,writerGrant:config.writerGrant,sources:sourceRegistry,passages,readerIds:config.sourceReaderIds??principals.map(entry=>entry.principal.id)});
+  if(config.answerModels&&config.writerGrant&&config.modelDisclosure)await mountV2Ask(v2,{pool:config.pool,writerGrant:config.writerGrant,sources:sourceRegistry,passages,models:config.answerModels,disclosure:config.modelDisclosure});
   return {app,service,research,coordination,listen:()=>new Promise<ReturnType<typeof createHttpServer>>((resolve,reject)=>{const server=createHttpServer(app);
     if(config.writerGrant){const stop=new AbortController();server.once('close',()=>stop.abort());server.once('listening',()=>void backfillPassages(stop.signal));}
     server.once('error',reject);server.listen(config.port??4311,config.host??'127.0.0.1',()=>resolve(server));})};
@@ -383,7 +388,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
     const redactor=settings.redactionFile?createRedactor(readRedactionFile(settings.redactionFile)):undefined;
     const onRedaction=(event:{role:string;operationId:string;count:number})=>{process.stdout.write(`redaction role=${event.role} operation=${event.operationId} replacements=${event.count}\n`);};
     type Role='ask'|'source_plan'|'wiki_compile'|'relation_judgment';
-    let portFor:(role:Role)=>ClaudeModelPort,modelCalls:Partial<KnowledgeApiConfig>={};
+    let portFor:(role:Role)=>ClaudeModelPort,modelCalls:Partial<KnowledgeApiConfig>={},answerModels:AnswerModels|undefined;
     if(claude){
       await migrateModelSpend(pool);await migrateModelCalls(pool);
       const transport=createAnthropicTransport({apiKey:readApiKeyFile(claude.apiKeyFile)}),ledger=createPgSpendLedger(pool);
@@ -391,9 +396,13 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
       portFor=()=>port;
       // Generic model calls stay unredacted: evaluation arms compare the raw model against the knowledge service.
       if(claude.roles.has('model_call'))modelCalls={modelCalls:createModelCallService({port:createClaudeModelPort({transport,ledger,config:claude.model}),store:createPgModelCallStore(pool)})};
-    }else portFor=createLocalClaudePorts({config:local!.local,redactor,onRedaction}).forRole;
+    }else{const {forRole}=createLocalClaudePorts({config:local!.local,redactor,onRedaction});portFor=forRole;
+      // The API runs one model, and an answer needs two: one that writes and another that checks.
+      const missing=ANSWER_ROLES.filter(role=>!local!.roles.has(role));
+      if(!missing.length)answerModels=createClaudeAnswerModels(forRole);
+      else if(missing.length<ANSWER_ROLES.length)throw new Error(`KNOWLEDGE_CLAUDE_ROLES: answers from the library need ${ANSWER_ROLES.join(', ')} together; ${missing.join(', ')} is not there`);}
     const has=(role:Role)=>(settings.roles as ReadonlySet<string>).has(role);
-    models={modelDisclosure:settings.disclosure,
+    models={modelDisclosure:settings.disclosure,...answerModels?{answerModels}:{},
       ...has('ask')?{answerer:createClaudeAnswerer(portFor('ask'))}:{},
       ...has('source_plan')&&sourceIntakeEnabled?{sourcePlanner:createClaudeSourcePlanner(portFor('source_plan'))}:{},
       ...has('wiki_compile')&&sourceIntakeEnabled?{compiler:createClaudeWikiCompiler(portFor('wiki_compile'))}:{},

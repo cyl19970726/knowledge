@@ -42,7 +42,7 @@ export function readClaudeRuntimeConfig(env:Record<string,string|undefined>):Cla
 }
 
 /** Jobs the local `claude` command may do. The generic model-call route stays on the API, where its money cap means something. */
-export const LOCAL_ROLES=['ask','source_plan','wiki_compile','relation_judgment','review_agent','source_read','claim_write','number_compare','claim_review','arrow_review'] as const;
+export const LOCAL_ROLES=['ask','source_plan','wiki_compile','relation_judgment','review_agent','source_read','claim_write','number_compare','claim_review','arrow_review','ask_split','ask_write','ask_review'] as const;
 export type LocalRole=typeof LOCAL_ROLES[number];
 /** Full names only: a short one moves to the next model by itself, and nobody could say afterwards which model wrote what. */
 const LOCAL_MODELS=['claude-haiku-5-5','claude-sonnet-5-6'] as const;
@@ -56,9 +56,10 @@ export interface LocalClaudeRuntimeConfig extends Pick<ClaudeRuntimeConfig,'disc
 const LOCAL_MODEL_DEFAULTS:Readonly<Record<LocalRole,LocalModel>>={
   source_plan:'claude-haiku-5-5',relation_judgment:'claude-haiku-5-5',ask:'claude-haiku-5-5',
   wiki_compile:'claude-haiku-5-5',review_agent:'claude-sonnet-5-6',
-  source_read:'claude-haiku-5-5',number_compare:'claude-haiku-5-5',claim_write:'claude-sonnet-5-6',claim_review:'claude-haiku-5-5',arrow_review:'claude-sonnet-5-6'};
+  source_read:'claude-haiku-5-5',number_compare:'claude-haiku-5-5',claim_write:'claude-sonnet-5-6',claim_review:'claude-haiku-5-5',arrow_review:'claude-sonnet-5-6',
+  ask_split:'claude-sonnet-5-6',ask_write:'claude-haiku-5-5',ask_review:'claude-sonnet-5-6'};
 /** Who writes, and who checks just that. */
-const WRITTEN_AND_CHECKED=[['wiki_compile','review_agent'],['claim_write','claim_review']] as const;
+const WRITTEN_AND_CHECKED=[['wiki_compile','review_agent'],['claim_write','claim_review'],['ask_write','ask_review']] as const;
 
 /** Off unless explicitly enabled, and never together with the API. `spaces`: every space this process works for. */
 export function readLocalClaudeConfig(env:Record<string,string|undefined>,spaces:readonly string[]):LocalClaudeRuntimeConfig|undefined{
