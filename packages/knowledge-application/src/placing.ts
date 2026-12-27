@@ -40,9 +40,20 @@ export const ARROWS_AT_ONCE=20,PLACES_NAMED=40;
 const DISTRICT=/[省市州县]$/u,ADDRESS=/:\/\/|\bwww\.|\b[a-z0-9-]+\.(?:com|net|org|io|gov|edu|cn|ai|dev|app|co)\b/iu;
 /** 青石 and 青石省 are one place, 青石省 and 青石市 are two. Of a single letter nothing is taken away: 贵州 is not 贵. */
 const oneApart=(short:string,long:string)=>[...short].length>1&&DISTRICT.test(long)&&long.slice(0,-1)===short;
+const COUNTED=['两二','三','四','五','六','七','八','九','十'];
+/** The places that one name puts together: 青石、白沙和东湾, with or without 三省 at the end. 青石、白沙等三省 leaves one out and stays as it is. */
+function placesIn(where:string):{name:string;spot:boolean}[]{
+  const names=nameKey(where).split(/[、,;]|(?<=..)[和及与](?=..)/u).map(name=>name.trim()),counted=/^(.+?)等?([两二三四五六七八九十])个?[省市州县]$/u.exec(names.at(-1)!);
+  if(counted&&COUNTED[names.length-2]?.includes(counted[2]!))names[names.length-1]=counted[1]!;
+  return names.map(name=>{const spot=/^(.+?)的?一处$/u.exec(name);return {name:spot?.[1]??name,spot:spot!==null};});
+}
+/** One spot in a province is never the province, nor are two of its places three. */
+function samePlace(one:string,other:string):boolean{
+  const rest=placesIn(other),mine=placesIn(one),without=(alike:(a:string,b:string)=>boolean)=>({name,spot}:typeof rest[number])=>{const at=rest.findIndex(place=>place.spot===spot&&alike(name,place.name));if(at>=0)rest.splice(at,1);return at<0;};
+  return mine.length===rest.length&&!mine.filter(without((a,b)=>a===b)).some(without((a,b)=>oneApart(a,b)||oneApart(b,a)));
+}
 /** The spelling that is there already, or this one. */
-export const spelledAs=(where:string,known:readonly string[]):string=>{const key=nameKey(where);
-  return known.find(name=>nameKey(name)===key)??known.find(name=>oneApart(key,nameKey(name))||oneApart(nameKey(name),key))??where;};
+export const spelledAs=(where:string,known:readonly string[]):string=>known.find(name=>nameKey(name)===nameKey(where))??known.find(name=>samePlace(where,name))??where;
 /** One line, and nothing in it that a ledger cannot hold. */
 const tidy=(text:string|null)=>text?.replace(/[\s\p{Cc}\p{Cs}]+/gu,' ').trim()||null;
 /** What a program can say against a line before anybody looks at it, or the line as it would be stored. */

@@ -2432,7 +2432,8 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 <li><strong>判断一个字不动</strong>。归位另记一本账 <code>ccl_knowledge_placements</code>，只加不改，每行写着哪条判断、哪道题、谁写的、谁审的、什么时候。</li>
 <li><strong>一行说四样</strong>：落不落得上（<code>lands</code>）、哪一处（<code>where</code>，整样东西写 <code>全部</code>）、那里怎么了（<code>what</code>）、是什么弄的（<code>cause</code>）。说的是后果、是别的东西的，写落不上。</li>
 <li><strong>归到人问的那道题</strong>：从这份原件是为哪道题找的，往上找到最上面那道人问的。没有这样的题就不归。</li>
-<li><strong>已经有的“哪一处”会给它看</strong>，能用就一字不差地用。只差“省、市、州、县”一个字的，程序当成同一处，用先有的写法。</li>
+<li><strong>说多大写多大</strong>：说的是整个省，写省名；说的只是省里的一座码头，写“某省一处”，这是两处。公司、管理局、管片的名字不用，写它管的那一片在哪个省。</li>
+<li><strong>已经有的“哪一处”会给它看</strong>，能用就一字不差地用。只差“省、市、州、县”一个字的，程序当成同一处，用先有的写法；几个地方连着写的，一个一个对，先后不论。</li>
 <li><strong>程序先挡</strong>：编号对不上的、说了两遍的、太长的、带网址的、<code>what</code> 和 <code>cause</code> 里有这条判断没说过的数的，都不收。</li>
 <li><strong>另一家再审</strong>，只答每一行行不行。审说不行的、写的人自己拿不准的，照样记账，不挂到图上。写和审是同一家的不收，分库放开了才收。</li>
 <li><strong>归不成不耽误原件</strong>：判断早就进库了。模型问不了，过一会儿接着归；答得不能用，再试一次，还不行就算了，图照旧按名字挂。没归位的，同一道题下回再来原件时一起补，一次最多 20 根。</li>

@@ -47,7 +47,10 @@ test('a program faults what is too long, has an address in it, says a number the
   assert.deepEqual(fitPlace(line(1,' 东湾\u0000码头 ',{cause:'焊工\ud800返乡'}),welders,[]),{line:line(1,'东湾 码头',{cause:'焊工 返乡'})},'a ledger could not hold these signs');
 });
 test('a place keeps the spelling it was first written with, and a province is not the city of its name',async()=>{
-  for(const [where,known,is] of [['青石',['青石省'],'青石省'],['青石省',['青石'],'青石'],['青石市',['青石省'],'青石市'],['白沙',['青石省'],'白沙'],[' ＡＢ ',['ab'],'ab'],['贵州',['贵'],'贵州'],['青石',['青石市','青石省'],'青石市'],['青石省',['青石','青石省'],'青石省'],['青石省东湾',['青石省'],'青石省东湾']] as const)assert.equal(spelledAs(where,known),is,`${where} among ${known}`);
+  for(const [where,known,is] of [['青石',['青石省'],'青石省'],['青石省',['青石'],'青石'],['青石市',['青石省'],'青石市'],['白沙',['青石省'],'白沙'],[' ＡＢ ',['ab'],'ab'],['贵州',['贵'],'贵州'],['青石',['青石市','青石省'],'青石市'],['青石省',['青石','青石省'],'青石省'],['青石省东湾',['青石省'],'青石省东湾'],
+    // Several named together are one place too, however they are joined, and one spot in a province is not the province.
+    ['青石、白沙、东湾',['青石省、白沙省、东湾省'],'青石省、白沙省、东湾省'],['白沙省和青石省',['青石、白沙'],'青石、白沙'],['青石、白沙、东湾三省',['青石，白沙，东湾'],'青石，白沙，东湾'],['青石、白沙等两省',['青石、白沙'],'青石、白沙'],['青石、白沙等三省',['青石、白沙'],'青石、白沙等三省'],['青石、白沙',['青石、白沙、东湾'],'青石、白沙'],['青石市、白沙',['青石省、白沙'],'青石市、白沙'],
+    ['青石省一处',['青石一处'],'青石一处'],['青石的一处',['青石省一处'],'青石省一处'],['青石一处',['青石','青石省'],'青石一处'],['青石省',['青石省一处'],'青石省'],['平省',['和平省'],'平省']] as const)assert.equal(spelledAs(where,known),is,`${where} among ${known}`);
   const both=await placer([line(1,'东湾市'),line(2,'东湾')]).run(fill(cranes,welders));assert.deepEqual(both.rows.map(({where})=>where),['东湾市','东湾市'],'within one answer too');
   const held=arrow(9,'缺图纸，拦着东湾市的新码头',['缺图纸','东湾新码头图纸会审'],{},4),{asked,run}=placer([line(1,'东湾')]);
   assert.equal((await run({topic,arrows:[cranes],known:[{where:'东湾市',claim:held},{where:'东湾市',claim:held}]})).rows[0]!.where,'东湾市');assert.deepEqual(asked.place!.known,['东湾市']);
