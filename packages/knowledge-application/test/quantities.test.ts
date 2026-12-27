@@ -243,7 +243,8 @@ test('a text says of which months and years it speaks only in part, and whether 
     ['since mid-April 2026',[[2026,4,false]]],['in early April',[[null,4,false]]],['until late 2025',[[2025,null,true]]],['by the end of June 2025',[[2025,6,true]]],['late in April',[[null,4,true]]],['in the spring of 2025',[[2025,null,false]]],
     // Half of another word is no part of a year, and to fall is no season. With 美国 behind it 年中 is one.
     ['2025 年初步统计船多',[]],['2025 年初次停航',[]],['2025 年中美航线减班',[]],['2025 年中期业绩',[]],['2025 年中小码头停工',[]],['2025 年中标的吊机',[]],['2025 年中美国航线减班',[[2025,null,false]]],['2025 年中日本航线减班',[[2025,null,false]]],['2025 年初，船多',[[2025,null,false]]],
-    ['volumes will fall in 2025',[]],['prices fall April 2026',[]],['in the autumn of 2025',[[2025,null,false]]],
+    ['2025 年中期起限流',[[2025,null,false]]],['到 2025 年中期，船多',[[2025,null,false]]],['2025 年中期以前完工',[[2025,null,false]]],['拖到 2025 年中期',[[2025,null,false]]],['2025 年中期选举',[]],['2025 年中期报告',[]],['2025 年中期前景',[]],['2025 年中期就业',[]],['2025 年中期到期的票据',[]],
+    ['volumes will fall in 2025',[]],['prices fall April 2026',[]],['volumes may fall 2025 again',[]],['the fall in 2025 was steep',[]],['in the fall of 2025',[[2025,null,false]]],['Fall 2025 brought fog',[[2025,null,false]]],['since fall 2025',[[2025,null,false]]],['in the autumn of 2025',[[2025,null,false]]],
     ['2025 年中国船多',[]],['2026 年 4 月起限流',[]],['from April 2026',[]],['2026 年 4 月 16 日',[]],['the late ferry left in April 2026',[]]] as const)assert.deepEqual(partsIn(text).map(({year,month,late})=>[year,month,late]),parts,text);
 });
 test('every way to write a day, a month, a quarter, a half and the first months of a year is that block, and those of somebody’s books are not',()=>{
