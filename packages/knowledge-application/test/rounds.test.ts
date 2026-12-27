@@ -73,6 +73,16 @@ function runner(jobs:{texts?:string[];question?:string}[],digest:(input:{begin:B
   const hand=(index:number,where=scope)=>round.onStored({scope:where,purpose} as CapabilityContext,{sourceRef:{...scope,domain:'source',objectId:String(index),versionId:'v',contentDigest:null},questionId:null,leaseId:null});
   return {round,log,reports,time,state,hand,port,hold:(run:()=>Promise<void>)=>{closing=run;}};
 }
+test('what is handed in while somebody looks for work is not worked on twice for it, nor is a pause cut short',async()=>{
+  for(const toWrite of [false,true])for(const code of ['LOCK_LOST','MODEL_RATE_LIMITED']){
+    const made=runner([],async()=>{if(code==='LOCK_LOST')made.state.lost.abort();throw new KnowledgeError(code,'synthetic',503);},{toWrite}),{port,round,log,hand}=made;
+    // The look at the ledger is slow, and tells of what came in meanwhile.
+    let seen!:()=>void;const slow=new Promise<void>(resolve=>{seen=resolve;}),looks=toWrite?'openToConclude' as const:'open' as const;port[looks]=async()=>{await slow;return true;};
+    const ticked=round.tick();await hand(0);await round.idle();seen();await ticked;await round.idle();assert.deepEqual(log.filter(line=>line==='alone'||line.startsWith('later')),['alone',`later j0/0#1${code==='LOCK_LOST'?'':' end'}`],`${code}, ${looks}`);
+    // Nothing is lost by it: with nobody else at work since it looked, whoever looks goes on.
+    made.time.at+=RETRY_MINUTES[0]*60_000;await round.tick();await round.idle();assert.equal(log.filter(line=>line==='alone').length,2);
+  }
+});
 test('a source is worked through part by part, one after the other, and open points are kept',async()=>{
   const parts:string[]=[],long='长'.repeat(PART_CHARS),{round,log}=runner([{texts:[long,'短？']},{}],async({part,first,operation})=>{parts.push(`${part.slice(0,2)} ${first} ${operation}`);});
   await round.tick();await round.idle();

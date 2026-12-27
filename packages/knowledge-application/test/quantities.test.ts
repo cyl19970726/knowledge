@@ -99,7 +99,7 @@ test('a day is read in every way it is written, and is no number',()=>{
     ['今年','2026/?/?'],['去年二季度','2025/Q2/?'],['明年上半年','2027/H1/?'],['前年','2024/?/?'],['后年','2028/?/?'],['next year','2027/?/?'],['last year','2025/?/?'],['次年三月','?/3/?'],['last March','?/3/?'],
     ['3 月到 5 月','2026/3/?','2026/5/?'],['2025 年 3 月到 5 月','2025/3/?','2025/5/?'],['3 月 5 日至 8 日','2026/3/5','2026/3/8'],['3 月 28 日至 2 日','2026/3/28','?/?/2'],['2025 年 5 月到 4 月','2025/5/?','?/4/?'],['2025 年 11 月到 2 月','2025/11/?','?/2/?'],['in March','2026/3/?']] as const)
     {const read=readText(text,OUT);assert.deepEqual([read.days.map(at),read.numbers],[days,[]],text);}
-  for(const text of ['2026项专利','2026 项目标'])assert.deepEqual([readText(text,OUT).days,values(text)],[[],[2026]],text);
+  for(const text of ['2026项专利','2026 项目标','共有 2026 项目','超过2026项目在建','停了 2026 项目'])assert.deepEqual([readText(text,OUT).days,values(text)],[[],[2026]],text);
   for(const text of ['13 月','2026 年 40 月','前三季度','第三方','每日','年内','以前年均','4 March units'])assert.deepEqual(readText(text,OUT).days.filter(day=>day.month!==null||day.quarter!==null||day.half!==null).map(at),text.startsWith('4')?['2026/3/4']:[],text);
 });
 test('a month without a year is that of the nearest year, and only where nothing else is spoken of',()=>{

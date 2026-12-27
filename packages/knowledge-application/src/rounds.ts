@@ -144,6 +144,8 @@ export function createRoundRunner(options:{port:RoundPort;digest:ReturnType<type
   // A round that has not enough calls for one part could never do anything, and neither could the next.
   if(limits.modelCallsPerRound<CALLS_PER_PART)throw new Error(`A round needs at least ${CALLS_PER_PART} model calls`);
   const stopping=new AbortController(),working=new Map<string,Promise<void>>(),again=new Set<string>(),pauses=new Map<string,{failures:number;until:number}>();
+  /** How often each space was looked at since the start. */
+  const woken=new Map<string,number>();
   const keyOf=(scope:Scope)=>`${scope.projectId}/${scope.spaceId}`,served=new Set(scopes.map(keyOf));
   const contextOf=(scope:Scope):ReadContext=>({scope,principal:writer.principal,purpose:writer.principal.purposes[0]!});
   /** Parts that could not even be handed back, by space: the ledger was out of reach, which says nothing about the source. */
@@ -227,14 +229,16 @@ export function createRoundRunner(options:{port:RoundPort;digest:ReturnType<type
   }
   /** Returns at once. Whatever arrives while the space is being worked in is looked at before that ends. */
   function wake(scope:Scope):void{
-    const key=keyOf(scope);if(stopping.signal.aborted)return;
+    const key=keyOf(scope);if(stopping.signal.aborted)return;woken.set(key,(woken.get(key)??0)+1);
     if(working.has(key)){again.add(key);return;}
     working.set(key,(async()=>{do{again.delete(key);await inTurn(()=>run(scope)).catch(error=>report(`The round in ${scope.spaceId} broke off: ${reasonOf(error)}`));}while(again.has(key)&&!stopping.signal.aborted);})()
       .finally(()=>{working.delete(key);}));
   }
   async function tick():Promise<void>{
     for(const scope of scopes){if(stopping.signal.aborted)return;
-      if(!working.has(keyOf(scope))&&(pauses.get(keyOf(scope))?.until??0)<=realNow()&&(await port.open(scope)||await port.openToConclude(contextOf(scope))))wake(scope);}
+      const key=keyOf(scope),before=woken.get(key);if(working.has(key)||(pauses.get(key)?.until??0)>realNow())continue;
+      // What came in while the ledger was asked has woken it already. Once more would try again at once what has just failed, or cut a pause short.
+      if((await port.open(scope)||await port.openToConclude(contextOf(scope)))&&woken.get(key)===before)wake(scope);}
   }
   const idle=async()=>{while(working.size)await Promise.all(working.values());};
   return {
