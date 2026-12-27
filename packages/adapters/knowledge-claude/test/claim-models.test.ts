@@ -157,7 +157,7 @@ test('a writer is told beforehand what a forecast has to lean on, and is not tol
   const line=(prompt:string,start:string)=>prompt.split('\n').find(item=>item.startsWith(start))??'';
   assert.match(line(PROPOSE_PROMPT,'- because：'),/只填这一次真写了的、库里真有的.*howCounted 是 null 的数撑不了别的/);
   assert.match(line(PROPOSE_PROMPT,'- forecast 靠的'),/这一次一起写出来，号填进 because.*说不出靠哪条的，写成 view，不写 forecast/);
-  const [,mend]=MEND_PROMPT.split('## 这一次：改\n');assert.match(line(mend!,'- 只改退回来的'),/不添新的/);assert.match(line(mend!,'- forecast'),/也不另写一条来补，改成 view/);
+  const [,mend]=MEND_PROMPT.split('## 这一次：改\n');assert.match(line(mend!,'- 只改退回来的'),/不添新的/);assert.match(line(mend!,'- forecast'),/也不另写一条来补，改成 view/);assert.match(line(mend!,'- forecast'),/旧的那条是 forecast 的，how 改成 against；旧的那条本来就是 view 的，how 不改/);
   // What the program says of such a claim is what the instructions say.
   const {problems}=draftClaim({...proposed,kind:'forecast',due:'2028-12-31',forecast:{lookAt:'吊机',where:'公告',countsAsTrue:'到了',countsAsFalse:'没到',saidBy:'港务局',saidOdds:null}},{desk:laid(),proposedBy:draft.proposedBy,made:new Map()});
   assert.deepEqual(problems.map(({what,changeTo})=>[what,/改成 view/.test(changeTo??''),/也写成判断/.test(changeTo??'')]),[['forecast 要写靠哪几条判断',true,false]]);

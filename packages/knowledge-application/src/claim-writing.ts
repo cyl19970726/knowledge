@@ -313,8 +313,8 @@ export function draftClaim(proposed:ProposedClaim,{desk,proposedBy,made}:DraftMa
   if(drives&&kind==='drives'&&(drives.direction==='pushes'||drives.direction==='holds_back')&&!stated?.length)
     say('推着、拦着要写明是哪一段说的，statedIn 空着','有一段明说就填上，没有就写 moves_together');
   // Whoever mends may add no claim to lean on. A forecast that leans on nothing is still what somebody thinks, and the other kinds need nothing to lean on.
-  // Nor may a view take the place of a forecast. It can stand against it, and then somebody sees both.
-  const inPlace=!!old&&(proposed.old!.how==='has_changed'||proposed.old!.how==='was_wrong'),otherwise=kind==='forecast'?`就改成 view${inPlace?'，old 的 how 写 against':''}`:kind==='explanation'?'就不写这一条':'because 就空着';
+  // Nor may a view take the place of a forecast. It can stand against it, and then somebody sees both. Of an older view it takes the place.
+  const inPlace=!!old&&(proposed.old!.how==='has_changed'||proposed.old!.how==='was_wrong'),otherwise=kind==='forecast'?`就改成 view${inPlace&&old.kind==='forecast'?'，old 的 how 写 against':''}`:kind==='explanation'?'就不写这一条':'because 就空着';
   const because=[...new Set(proposed.because)].flatMap(label=>{
     const known=label.startsWith('C')?desk.claim(label):undefined,own=made.get(label),on=known??own?.claim;
     if(!on){say(`because 里的 ${label} 不在`,`只写给过你的判断，或者排在前面、自己也站得住的那几条；一条也没有，${otherwise}`);return [];}

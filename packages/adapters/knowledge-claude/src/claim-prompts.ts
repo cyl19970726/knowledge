@@ -105,7 +105,7 @@ export const MEND_PROMPT=`${PROPOSE_PROMPT}
 ## 这一次：改
 下面几条退回来了，每条写着哪里不对。照原文改，改过的整条重写，id 不变。
 - 只改退回来的，不添新的。
-- forecast 的 because 填不出真有的号，也不另写一条来补，改成 view：填 view 那一格，forecast 填 null，because 空着；old 写着 has_changed 或 was_wrong 的，改成 against。
+- forecast 的 because 填不出真有的号，也不另写一条来补，改成 view：填 view 那一格，forecast 填 null，because 空着；old 写着 has_changed 或 was_wrong、旧的那条是 forecast 的，how 改成 against；旧的那条本来就是 view 的，how 不改。
 - 原文撑不住的，不要硬改，claims 里不写它就是不要了。
 - 它说的话你在原文里也找不到，照原文写。
 - 说哪一段不能引的，换一段；没有别的段说这件事，这一条就不要了。`;
