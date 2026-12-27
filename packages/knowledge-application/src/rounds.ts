@@ -1,0 +1,176 @@
+import type {z} from 'zod';
+import {DEFAULT_RULES,type Actor,type Question,type Rules,type Source,type V2_PORTS} from '@commerce/knowledge-contracts/v2';
+import type {Cost,KnowledgeRef,Scope} from '@commerce/knowledge-contracts';
+import {KnowledgeError} from '@commerce/knowledge-core/types';
+import type {ReadContext} from './index.ts';
+import type {OnStored,PutBackJob} from './library-sources.ts';
+import {LANE_ORDER} from './questions.ts';
+import {CALLS_PER_PART,partsOf,type ClaimModels,type DigestNote,type DigestResult,type NamedSubmission,type createSourceDigest} from './source-digest.ts';
+import type {SourceFeaturePort} from './source-features.ts';
+import {authorizeCapability,type CapabilityContext} from './sources.ts';
+
+type PortTypes=typeof V2_PORTS;
+type Request=z.infer<PortTypes['rounds']['request']>;
+type Result=z.infer<PortTypes['rounds']['result']>;
+export type Lane=Question['lane'];
+
+/** The lanes that share what is not kept for people. A call without a lane is in none of them. */
+export const isOtherLane=(lane:Lane|null|undefined):boolean=>!!lane&&lane!=='person';
+/** Of what those lanes share, the library's own wondering gets at most this much, so that something is left to mend what is wrong. */
+export const SELF_SHARE=0.5;
+/**
+ * The one rule behind every ledger, in dollars or in calls. The day's cap holds for everyone. Within it all lanes other than `person`
+ * together stop at `1 − personShare`; a call without a lane, or a day without a share, only knows the cap. Whoever also counts what the
+ * `self` lane has used holds it to its part of that.
+ */
+export function limitReached(input:{used:number;usedByOthers:number;usedBySelf?:number;amount:number;cap:number;lane?:Lane|null;personShare?:number}):'day'|'lane'|null{
+  const {used,usedByOthers,usedBySelf,amount,cap,lane,personShare}=input;
+  if(used+amount>cap)return 'day';
+  if(personShare===undefined||!isOtherLane(lane))return null;
+  // The margin only absorbs binary rounding: a fifth of 200 calls is 40, not 39.
+  const others=cap*(1-personShare)+1e-9;
+  return usedByOthers+amount>others||lane==='self'&&usedBySelf!==undefined&&usedBySelf+amount>others*SELF_SHARE?'lane':null;
+}
+/** Calls made on one day, by lane. */
+export type CallsByLane=Readonly<Record<Lane,number>>;
+/** The lanes in which a whole part still fits into the day, in the order they are served. */
+export function lanesOpen(used:CallsByLane,{modelCallsPerDay:cap,personShare}:Rules['limits'],amount=CALLS_PER_PART):Lane[]{
+  const usedByOthers=used.fix+used.self;
+  return LANE_ORDER.filter(lane=>!limitReached({used:usedByOthers+used.person,usedByOthers,usedBySelf:used.self,amount,cap,lane,personShare}));
+}
+
+/** What several calls came to together. One that is still running, or ended without a word, leaves the total unknown rather than too small. */
+export function sumCost(costs:readonly Cost[],defaultCurrency='USD'):Cost{
+  const count=(key:'tokens'|'modelCalls')=>costs.every(cost=>cost[key].state==='known')?
+    {state:'known' as const,value:costs.reduce((sum,cost)=>sum+(cost[key].state==='known'?cost[key].value:0),0)}:{state:'unknown' as const,reason:'At least one call did not say what it used'};
+  const currencies=new Set(costs.flatMap(({money})=>money.state==='known'&&money.amount>0?[money.currency]:[]));
+  return {modelCalls:count('modelCalls'),tokens:count('tokens'),money:costs.every(({money})=>money.state==='known')&&currencies.size<=1?
+    {state:'known',amount:costs.reduce((sum,{money})=>sum+(money.state==='known'?money.amount:0),0),currency:[...currencies][0]??defaultCurrency,source:'sum_of_calls'}:
+    {state:'unknown',reason:'At least one call has no known price, or currencies differ'}};
+}
+
+/** What a call is for. All of it is required: a call that does not say its lane would eat into what is kept for people. */
+export interface ClaimCall {operationId:string;spaceId:string;lane:Lane;deadline:string;signal:AbortSignal;maxMoneyUsd:number|null}
+export type CallOutcome={cost:Cost;modelReturned:string|null}|{failed:unknown};
+/** Asked right before each call; may refuse it. The function it gives back takes what the call came to. */
+export type BeginCall=(call:{step:keyof ClaimModels;model:string})=>Promise<{call:ClaimCall;end:(outcome:CallOutcome)=>Promise<void>}>;
+/** The models behind a library. `writer` and `reviewer` are the full names of the two that write the claims and check them. `round` lets a ledger beside this one keep its own count. */
+export interface LibraryModels {writer:string;reviewer:string;forRound(round:string,begin:BeginCall):ClaimModels}
+
+/** One part of one source, handed out inside an open round. */
+export interface DigestTask {round:number;job:string;sourceRef:KnowledgeRef;purpose:string;lane:Lane;part:number;
+  /** Tells one attempt from the next, also after a restart. */
+  attempt:number;questions:string[]}
+/** Why a part goes back: `later` once the models can be asked again, `again` because this attempt came to nothing, `never` because no other one would do better. */
+export type GiveBack='later'|'again'|'never';
+/** One round at a time in each space. Every write is one transaction, so whoever stops halfway loses at most one part. */
+export interface RoundPort {
+  /** The same source always leads to the same job. A round is open when this answers. */
+  enqueue(context:CapabilityContext,stored:Parameters<OnStored>[1]):Promise<NonNullable<PutBackJob>>;
+  /** Goes on with the open round, or opens one if a part is waiting that the day still has room for. */
+  open(scope:Scope):Promise<boolean>;
+  /** Runs this only if nobody else is working in the space, and first puts back what they left lying. `lost` tells that somebody else may work there from now on. */
+  alone(scope:Scope,run:(lost:AbortSignal)=>Promise<void>):Promise<boolean>;
+  /** The next part. Null when nothing is left that may be done now; every round has then ended. */
+  next(context:ReadContext):Promise<DigestTask|null>;
+  begin(scope:Scope,task:DigestTask,call:{step:keyof ClaimModels;model:string}):Promise<{end(outcome:CallOutcome):Promise<void>}>;
+  rename(context:ReadContext,names:Parameters<Parameters<typeof createSourceDigest>[0]['rename']>[1]):Promise<void>;
+  /**
+   * The claims, what did not become one, and that the part is done: all of it or nothing. An `unfinished` part keeps its claims and is worked through
+   * once more in a later round; when it stays that way the source is left for a person.
+   */
+  finish(context:ReadContext,task:DigestTask,done:{last:boolean;submissions:readonly NamedSubmission[];notes:readonly DigestNote[];unfinished:boolean}):Promise<void>;
+  /** `reason` begins with a code, and only that is ever told outside. With `endRound` the round ends as well, and leaves the rest in line. */
+  giveBack(scope:Scope,task:DigestTask,why:GiveBack,reason:string,options?:{endRound:boolean}):Promise<void>;
+  rounds(context:ReadContext,request:Request):Promise<Omit<Result,'limits'>>;
+}
+
+/** The models cannot be asked now; that says nothing about the source. */
+const LATER=new Set(['MODEL_LOGIN_REQUIRED','MODEL_RATE_LIMITED','MODEL_UNAVAILABLE','MODEL_CALL_LIMIT_REACHED','MODEL_LANE_BUDGET_EXCEEDED','MODEL_DAILY_BUDGET_EXCEEDED','MODEL_LEDGER_DAMAGED','MODEL_COMMAND_UNCHECKED']);
+/** The writer may not read the source, not show it to a model, or not work for what it was handed in for. No other attempt would change that. */
+const NEVER=new Set(['SOURCE_UNREADABLE','SOURCE_FORBIDDEN','SOURCE_PURPOSE_FORBIDDEN','PURPOSE_FORBIDDEN','MODEL_DISCLOSURE_FORBIDDEN']);
+export function howToGiveBack(error:unknown):GiveBack{
+  if(!(error instanceof KnowledgeError))return 'again';
+  return LATER.has(error.code)?'later':NEVER.has(error.code)?'never':'again';
+}
+/** How long to leave the models alone after they could not be asked, longer each time in a row. */
+export const RETRY_MINUTES=[15,30,60,120,240] as const;
+const MINUTE=60_000;
+const reasonOf=(error:unknown)=>(error instanceof KnowledgeError?`${error.code}: ${error.message}`:`UNEXPECTED_ERROR: ${error instanceof Error?error.message:'no more is known'}`).slice(0,1000);
+
+/**
+ * Works through what was handed in, one part at a time, and never two in one space. `now` is the library's clock and dates what is written;
+ * deadlines and pauses go by the real one.
+ */
+export function createRoundRunner(options:{port:RoundPort;digest:ReturnType<typeof createSourceDigest>;features:Pick<SourceFeaturePort,'readSource'>;
+  mayShare:(source:Source)=>boolean;models:LibraryModels;writer:Omit<CapabilityContext,'purpose'|'scope'>;reviewer:Actor;scopes:readonly Scope[];
+  now:()=>Date;rules?:Rules;report?:(message:string)=>void;realNow?:()=>number}){
+  const {port,digest,features,mayShare,models,writer,reviewer,scopes,now,rules=DEFAULT_RULES,report=()=>undefined,realNow=Date.now}=options,{limits}=rules;
+  // A round that has not enough calls for one part could never do anything, and neither could the next.
+  if(limits.modelCallsPerRound<CALLS_PER_PART)throw new Error(`A round needs at least ${CALLS_PER_PART} model calls`);
+  const stopping=new AbortController(),working=new Map<string,Promise<void>>(),again=new Set<string>(),pauses=new Map<string,{failures:number;until:number}>();
+  const keyOf=(scope:Scope)=>`${scope.projectId}/${scope.spaceId}`,served=new Set(scopes.map(keyOf));
+
+  async function work(scope:Scope,task:DigestTask,halt:AbortSignal):Promise<{last:boolean}&DigestResult>{
+    const context:CapabilityContext={...writer,scope,purpose:task.purpose},operation=`${task.job}/${task.part}/${task.attempt}`;
+    if(!writer.principal.purposes.includes(task.purpose))throw new KnowledgeError('PURPOSE_FORBIDDEN','The writer may not work for the purpose this was handed in for',403);
+    const source=await features.readSource(context,task.sourceRef);
+    if(!source)throw new KnowledgeError('SOURCE_UNREADABLE','The writer cannot read this source',404);
+    if(!mayShare(source))throw new KnowledgeError('MODEL_DISCLOSURE_FORBIDDEN','The rules for using this source do not let a model see it',403);
+    const parts=partsOf(source.passages),part=parts[task.part],last=task.part>=parts.length-1;
+    if(!part)return {last,submissions:[],notes:[],unknowns:[],unfinished:false};
+    let calls=0;
+    const begin:BeginCall=async call=>{
+      halt.throwIfAborted();
+      const {end}=await port.begin(scope,task,call),deadline=realNow()+limits.secondsPerCall*1000;
+      return {call:{operationId:`${operation}/${++calls}`,spaceId:scope.spaceId,lane:task.lane,deadline:new Date(deadline).toISOString(),
+        signal:AbortSignal.any([halt,AbortSignal.timeout(Math.max(1,deadline-realNow()))]),maxMoneyUsd:null},end};};
+    return {last,...await digest({writer:context,reviewer,models:models.forRound(`${keyOf(scope)}/${task.round}`,begin),source,part,first:task.part===0,questions:task.questions,now:now(),operation})};
+  }
+  async function run(scope:Scope):Promise<void>{
+    const key=keyOf(scope),context={scope,principal:writer.principal,purpose:writer.principal.purposes[0]!};
+    await port.alone(scope,async lost=>{
+      const halt=AbortSignal.any([stopping.signal,lost]);
+      for(let task=await port.next(context);task;task=lost.aborted?null:await port.next(context)){
+        try{const {last,submissions,notes,unknowns,unfinished}=await work(scope,task,halt);
+          lost.throwIfAborted();
+          await port.finish({...context,purpose:task.purpose},task,{last,submissions,unfinished,notes:[...notes,...unknowns.map(text=>({kind:'unknown' as const,text,detail:null}))]});
+          pauses.delete(key);
+        }catch(error){
+          // Told to stop, or no longer alone: the round stays open, and whoever looks next goes on with it.
+          if(halt.aborted){await port.giveBack(scope,task,'later',lost.aborted?'LOCK_LOST: The connection that kept others out broke':'SERVICE_STOPPED: The service was stopped');return;}
+          const why=howToGiveBack(error);report(`Digesting ${task.job}, part ${task.part}, came to nothing (${why}): ${reasonOf(error)}`);
+          await port.giveBack(scope,task,why,reasonOf(error),{endRound:why==='later'});
+          if(why==='later'){const failures=(pauses.get(key)?.failures??0)+1;pauses.set(key,{failures,until:realNow()+RETRY_MINUTES[Math.min(failures,RETRY_MINUTES.length)-1]!*MINUTE});return;}
+        }
+      }
+    });
+  }
+  /** Returns at once. Whatever arrives while the space is being worked in is looked at before that ends. */
+  function wake(scope:Scope):void{
+    const key=keyOf(scope);if(stopping.signal.aborted)return;
+    if(working.has(key)){again.add(key);return;}
+    working.set(key,(async()=>{do{again.delete(key);await run(scope).catch(error=>report(`The round in ${scope.spaceId} broke off: ${reasonOf(error)}`));}while(again.has(key)&&!stopping.signal.aborted);})()
+      .finally(()=>{working.delete(key);}));
+  }
+  async function tick():Promise<void>{
+    for(const scope of scopes){if(stopping.signal.aborted)return;
+      if(!working.has(keyOf(scope))&&(pauses.get(keyOf(scope))?.until??0)<=realNow()&&await port.open(scope))wake(scope);}
+  }
+  const idle=async()=>{while(working.size)await Promise.all(working.values());};
+  return {
+    /** Where the writer is not at home nobody would ever do the job, so there is none and the source is only kept. */
+    onStored:(async(context,stored)=>{if(!served.has(keyOf(context.scope)))return null;const job=await port.enqueue(context,stored);wake(context.scope);return job;}) satisfies OnStored,
+    /** Goes on with whatever is open or waiting and fits into the day. To be called at the start and every few minutes. */
+    tick,
+    /** Resolves once nothing is being worked on. */
+    idle,
+    async stop(){stopping.abort();await idle();},
+  };
+}
+export type RoundRunner=ReturnType<typeof createRoundRunner>;
+
+export function createRoundReader(options:{port:Pick<RoundPort,'rounds'>;rules?:Rules}){
+  const {port,rules=DEFAULT_RULES}=options;
+  return async(context:CapabilityContext,request:Request):Promise<Result>=>{authorizeCapability(context,'rounds:read');return {...await port.rounds(context,request),limits:rules.limits};};
+}

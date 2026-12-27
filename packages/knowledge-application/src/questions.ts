@@ -13,11 +13,12 @@ type State=Question['state'];
 type Lane=Question['lane'];
 
 /** Used until a model or a program says otherwise. */
-export const DEFAULT_IMPACT:Question['impact']=2;
 export const DEFAULT_UNCERTAINTY:Question['uncertainty']=3;
 export const DEFAULT_COST_ESTIMATE=5;
 /** After this many rounds in a row that brought nothing new, a question makes room for others. */
 export const DRY_ROUNDS=2;
+/** A question whose digesting ended without a word this many times in a row is put aside, for a person to look at. */
+export const LOST_DIGESTS=3;
 /** Lanes in the order they are served. */
 export const LANE_ORDER:readonly Lane[]=['fix','person','self'];
 const LANE_OF_ORIGIN:Readonly<Record<Origin,Lane>>={person:'person',chat:'person',disputed:'fix',expired:'fix',forecast_due:'fix',unknown:'self',empty_cell:'self'};
@@ -31,8 +32,11 @@ export const QUESTION_MOVES:Readonly<Record<State,readonly State[]>>={
 };
 const KNOWN_CHARS=2000,MISSING_CHARS=1000;
 
-/** What the library may put on the ledger itself; the public port only takes the origins of `QuestionDraft`. */
-export type QuestionSeed=Omit<QuestionDraft,'from'|'wrongClaim'>&{from:Origin}&Partial<Pick<Question,'wrongClaim'|'pageRef'|'impact'|'uncertainty'|'costEstimate'>>;
+/**
+ * What the library may put on the ledger itself; the public port only takes the origins of `QuestionDraft`. `impact` is what a model thinks of it: it
+ * moves what the program worked out by one step at most, and only with `impactWhy`.
+ */
+export type QuestionSeed=Omit<QuestionDraft,'from'|'wrongClaim'>&{from:Origin;impactWhy?:string}&Partial<Pick<Question,'wrongClaim'|'pageRef'|'impact'|'uncertainty'|'costEstimate'>>;
 export interface QuestionPort {
   /** A null key is for callers inside the service: asking the same question twice merges anyway. */
   put(context:CapabilityContext,seed:QuestionSeed,key:string|null):Promise<Result<'putQuestion'>>;
@@ -47,10 +51,18 @@ export function moveQuestion(question:Question,to:State,lease:Question['lease']=
   if(!QUESTION_MOVES[question.state].includes(to))throw new KnowledgeError('QUESTION_MOVE_FORBIDDEN',`A ${question.state} question cannot become ${to}`,409);
   return {...question,state:to,lease};
 }
-export function newQuestion(seed:QuestionSeed,made:Pick<Question,'id'|'createdAt'|'proposedBy'>):Question{
+/** Where a question stands: how many steps down from the one that was asked first, and how many claims lean, however far up, on the one it doubts. */
+export interface Standing {steps:number;leaning:number}
+/** Near the topic counts for one, and so does each of the first and the third claim that would fall with it. A model that was asked got this wrong every time. */
+export const impactOf=({steps,leaning}:Standing):Question['impact']=>Math.min(3,1+(steps<2?1:0)+(leaning>=3?2:leaning>0?1:0)) as Question['impact'];
+/** The program's own number, moved by at most one step towards what a model says, if it says why. */
+export function settleImpact(worked:Question['impact'],{impact:said,impactWhy}:Pick<QuestionSeed,'impact'|'impactWhy'>):Question['impact']{
+  return said===undefined||!impactWhy?.trim()?worked:worked+Math.sign(said-worked) as Question['impact'];
+}
+export function newQuestion(seed:QuestionSeed,made:Pick<Question,'id'|'createdAt'|'proposedBy'>,standing:Standing={steps:0,leaning:0}):Question{
   return {id:made.id,text:seed.text,parent:seed.parent,pageRef:seed.pageRef??null,about:seed.about,wrongClaim:seed.wrongClaim??null,from:seed.from,
     lane:seed.wrongClaim?'fix':LANE_OF_ORIGIN[seed.from],
-    impact:seed.impact??DEFAULT_IMPACT,uncertainty:seed.uncertainty??DEFAULT_UNCERTAINTY,costEstimate:seed.costEstimate??DEFAULT_COST_ESTIMATE,
+    impact:settleImpact(impactOf(standing),seed),uncertainty:seed.uncertainty??DEFAULT_UNCERTAINTY,costEstimate:seed.costEstimate??DEFAULT_COST_ESTIMATE,
     state:'waiting',why:seed.why,proposedBy:made.proposedBy,reviewedBy:null,lease:null,createdAt:made.createdAt};
 }
 /**
@@ -63,12 +75,18 @@ export function askAgain(question:Question,from:Origin):Question{
   const asked:Question=LANE_ORDER.indexOf(lane)<LANE_ORDER.indexOf(question.lane)?{...question,from:question.lane==='self'?from:question.from,lane}:question;
   return asked.state==='answered'||asked.state==='parked'?moveQuestion(asked,'waiting'):asked;
 }
+/** What the ledger remembers beside a question: how many rounds in a row brought nothing, and the impact it had before that lowered it. */
+export interface DryCount {dryRounds:number;impactWas:Question['impact']|null}
+/** Something new came up, or somebody asked again: the question is worth what it was worth before. */
+export const raiseAgain=(question:Question,{impactWas}:Pick<DryCount,'impactWas'>):Question=>impactWas===null?question:{...question,impact:impactWas};
 /** One more round is over and the question stays open. */
-export function afterRound(question:Question,dryRounds:number,foundNew:boolean):{question:Question;dryRounds:number}{
-  const dry=foundNew?0:dryRounds+1;
-  if(dry<DRY_ROUNDS)return {question,dryRounds:dry};
-  return {question:{...question,impact:question.impact===3?2:1},dryRounds:0};
+export function afterRound(question:Question,{dryRounds,impactWas}:DryCount,foundNew:boolean):{question:Question}&DryCount{
+  if(foundNew)return {question:raiseAgain(question,{impactWas}),dryRounds:0,impactWas:null};
+  if(dryRounds+1<DRY_ROUNDS)return {question,dryRounds:dryRounds+1,impactWas};
+  return {question:{...question,impact:question.impact===3?2:1},dryRounds:0,impactWas:impactWas??question.impact};
 }
+/** Whether whoever asks again is a person, or found something wrong. The library only wondering again raises nothing. */
+export const asksInEarnest=(from:Origin):boolean=>LANE_OF_ORIGIN[from]!=='self';
 /** All three abilities can do any question today. */
 export const canTake=(_question:Question,can:Request<'takeQuestion'>['can']):boolean=>can.length>0;
 
@@ -128,10 +146,13 @@ export function createQuestionApplication(options:{port:QuestionPort;rules?:Rule
     return {assignment:{question,lease,known,missing:[excerpt(question.text,MISSING_CHARS)],lookFor:[],tried:[]}};
   }
   return {
-    async putQuestion(context:CapabilityContext,draft:QuestionDraft,key:string){authorizeCapability(context,'questions:write');
+    async putQuestion(context:CapabilityContext,draft:QuestionDraft,key:string,warn:(text:string)=>void=()=>{}){authorizeCapability(context,'questions:write');
       if(LANE_OF_ORIGIN[draft.from]==='person'&&context.principal.actor?.kind!=='human'&&!context.authorization.actions.includes('questions:ask-for-person'))
         throw new KnowledgeError('QUESTION_ORIGIN_FORBIDDEN','Only a person, or whoever may ask for one, can use the person lane',403);
-      return put(context,draft,key);},
+      const {question,merged}=await put(context,draft,key);
+      // Why somebody else asked is for those who may read the questions.
+      if(!merged||question.why===draft.why||context.authorization.actions.includes('questions:read'))return {question,merged};
+      warn('这道题早就有人问过。别人为什么问，你看不到，“为什么问”那一格放的是你这次写的。');return {question:{...question,why:draft.why},merged};},
     async takeQuestion(context:CapabilityContext,request:Request<'takeQuestion'>,key:string,warn?:(text:string)=>void){authorizeCapability(context,'questions:take');return take(context,request,key,undefined,warn);},
     async questions(context:CapabilityContext,request:Request<'questions'>){authorizeCapability(context,'questions:read');
       if(request.purpose!==context.purpose)throw new KnowledgeError('PURPOSE_MISMATCH','Requested purpose differs from authenticated context',403);

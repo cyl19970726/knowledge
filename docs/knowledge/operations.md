@@ -94,7 +94,7 @@ Worker 的维护模式须显式开启，并提供确定的项目、空间、用�
 | `KNOWLEDGE_CLAUDE_LOCAL_CALLS_PER_ROUND` / `..._CALLS_PER_DAY` / `..._SECONDS_PER_CALL` | 一圈最多几次、一天最多几次（按 UTC 日）、一次最长几秒。默认 40、200、180。 |
 | `KNOWLEDGE_CLAUDE_LOCAL_MODELS` | 按角色换模型，只收全名 `claude-haiku-5-5` 和 `claude-sonnet-5-6`，例如 `ask=claude-sonnet-5-6`；写简称启动就报错，错误里有该填的全名。审稿 `review_agent`、提判断 `claim_write`、画箭头的再审一道 `arrow_review`，答问题时拆问题的 `ask_split`、审句子的 `ask_review`，默认用 `claude-sonnet-5-6`；其余用 `claude-haiku-5-5`，填每段听谁说的 `source_read`、比数法 `number_compare`、审判断 `claim_review`、答问题的 `ask_write` 也在里面。写页和审稿、提判断和审判断，哪一对设成同一个，启动就报错，除非这个进程管的每个分库都写在下面的 `KNOWLEDGE_REVIEW_SAME_MODEL_SPACES` 里。审判断和画箭头的再审一道、答问题和审句子，这两对也不能是同一个，分库放开了也不行。 |
 | `KNOWLEDGE_CLAUDE_LOCAL_COMMAND` | 命令的位置，默认 `claude`。 |
-| `KNOWLEDGE_CLAUDE_ROLES` | 同上表，但不含 `model_call`：通用模型调用只走 API。多出 `source_read,claim_write,number_compare,claim_review,arrow_review`，把原件变成判断用的，还没有接到服务上；还有 `ask_split,ask_write,ask_review`，第二版的 `/ask` 用的，要就三个一起要，只写一两个启动就报错。 |
+| `KNOWLEDGE_CLAUDE_ROLES` | 同上表，但不含 `model_call`：通用模型调用只走 API。多出 `source_read,claim_write,number_compare,claim_review,arrow_review`，把原件变成判断用的，要就五个一起要，见下面“谁写判断，谁审判断”；还有 `ask_split,ask_write,ask_review`，第二版的 `/ask` 用的，要就三个一起要，只写一两个启动就报错。 |
 
 **从写简称的旧版升上来：**
 
@@ -130,7 +130,7 @@ KNOWLEDGE_TEST_CLAUDE_COMMAND="$(command -v claude)" node --import tsx --test pa
 
 - 一天的上限先看，到了报 `MODEL_DAILY_BUDGET_EXCEEDED`（API）或 `MODEL_CALL_LIMIT_REACHED`（本机）。只是自己那一份用完，报 `MODEL_LANE_BUDGET_EXCEEDED`。这几种都没有调到模型，不花钱、不算次数。
 - 账里每一笔记着是哪个空间、哪条道。没说是哪条道的，和早先的老账，只算进一天的总数。
-- 现在没有环境变量能设它，启动程序也没传，所以默认不分道，和以前一样。等自己一圈一圈查的那个循环写好再接上。
+- 现在没有环境变量能设它，启动程序也没传，所以这本账默认不分道。库自己一圈一圈做的活另外分，见[接入](integration.md)的“放进去的原件，自己变成判断”。
 
 ## 配置多个调用主体（K5 开发工作树候选）
 
@@ -154,7 +154,7 @@ KNOWLEDGE_TEST_CLAUDE_COMMAND="$(command -v claude)" node --import tsx --test pa
 
 ### 谁写判断，谁审判断
 
-`KNOWLEDGE_LIBRARY_WRITER` 和 `KNOWLEDGE_LIBRARY_REVIEWER` 填主体文件里的两个 ID，要设就一起设，还要有写入权。启动时核四样，有一样不对就不启动：
+`KNOWLEDGE_LIBRARY_WRITER` 和 `KNOWLEDGE_LIBRARY_REVIEWER` 填主体文件里的两个 ID，要设就一起设，还要有写入权。启动时核五样，有一样不对就不启动：
 
 - 是两个主体。这条没有开关。
 - 都登记成 `agent`，都写了 `model`。
@@ -162,7 +162,13 @@ KNOWLEDGE_TEST_CLAUDE_COMMAND="$(command -v claude)" node --import tsx --test pa
 - 不是同一系列的模型。写的人能用的每个分库都列在 `KNOWLEDGE_REVIEW_SAME_MODEL_SPACES` 里，才准相同。
 - 写的人够得着的分库和用途，审的人都够得着。
 
-库的“今天”取服务器的钟。只有用代码调 `createKnowledgeApi` 的人能从外面给一个（`now`），测试和考试用；没有接口、请求头或环境变量能拨它。题的先后、租约和看过去某一天都照这个钟；超时和模型次数照真的钟。
+这时原件只存着。要让它们自己变成判断，再加三样：
+
+- 本机的命令开着（见上面“改用本机的 `claude` 命令”），`source_read`、`claim_write`、`number_compare`、`claim_review`、`arrow_review` 五个角色都在。只去掉几个就不启动，报错里写明缺哪个；五个都去掉，原件只存着。走 API 的那条路只有一个模型，还做不了。
+- 两个主体登记的 `model`，和 `claim_write`、`claim_review` 实际用的一样，不一样就不启动。写的人要有 `sources:features`，也要在能读原件的名单里。
+- `KNOWLEDGE_MODEL_DISCLOSURE_RIGHTS_POLICY_IDS` 写明哪些使用规则的原件准给模型看。没写到的不送，那份活记成没做成。
+
+库的“今天”取服务器的钟。只有用代码调 `createKnowledgeApi` 的人能从外面给一个（`now`），测试和考试用；没有接口、请求头或环境变量能拨它。题的先后和看过去某一天都照这个钟；租约、消化的期限、超时和模型次数照真的钟，拨库的日子动不了它们。
 
 开一个空的分库：把新名字加进 `KNOWLEDGE_API_SPACE_IDS` 和主体的 `spaceIds` 再启动，不用建别的。测试用 `scripts/runtime/knowledge-empty-library.ts`。
 

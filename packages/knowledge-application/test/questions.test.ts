@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {randomUUID} from 'node:crypto';
 import {QuestionSchema,TakeQuestionResultSchema,type Question} from '@commerce/knowledge-contracts/v2';
-import {DEFAULT_COST_ESTIMATE,DEFAULT_IMPACT,DEFAULT_UNCERTAINTY,DRY_ROUNDS,QUESTION_MOVES,afterRound,askAgain,createQuestionApplication,moveQuestion,newQuestion,questionKey,questionScope} from '../src/questions.ts';
+import {DEFAULT_COST_ESTIMATE,DEFAULT_UNCERTAINTY,DRY_ROUNDS,QUESTION_MOVES,afterRound,askAgain,asksInEarnest,createQuestionApplication,impactOf,moveQuestion,newQuestion,questionKey,questionScope,settleImpact,type DryCount} from '../src/questions.ts';
 import type {CapabilityContext} from '../src/sources.ts';
 import {seededRandom} from '../../../scripts/runtime/test-random.ts';
 
@@ -66,8 +66,8 @@ test('the lane follows the origin and unset values take the named defaults',()=>
   assert.deepEqual((['person','chat','disputed','expired','forecast_due','unknown','empty_cell'] as const).map(from=>QuestionSchema.parse(make(from)).lane),
     ['person','person','fix','fix','fix','self','self']);
   const made=make('unknown');
-  assert.deepEqual([made.impact,made.uncertainty,made.costEstimate],[DEFAULT_IMPACT,DEFAULT_UNCERTAINTY,DEFAULT_COST_ESTIMATE]);
-  assert.deepEqual([DEFAULT_IMPACT,DEFAULT_UNCERTAINTY,DEFAULT_COST_ESTIMATE],[2,3,5]);
+  assert.deepEqual([made.impact,made.uncertainty,made.costEstimate],[2,DEFAULT_UNCERTAINTY,DEFAULT_COST_ESTIMATE]);
+  assert.deepEqual([DEFAULT_UNCERTAINTY,DEFAULT_COST_ESTIMATE],[3,5]);
 });
 test('a question only moves along the table',()=>{
   const states=Object.keys(QUESTION_MOVES) as Question['state'][],moved:string[]=[];
@@ -109,12 +109,31 @@ test('something found wrong reopens the question and puts it in the fix lane, wh
     assert.deepEqual(askAgain({...mistake,state:'answered'},from),mistake);assert.equal(askAgain(mistake,from),mistake);
   }
 });
+test('the program says how much a question matters, and a model moves that by one step if it says why',()=>{
+  const worked=(steps:number,...leaning:number[])=>leaning.map(count=>impactOf({steps,leaning:count}));
+  assert.deepEqual([worked(0,0,1,2,3,900),worked(1,0,1),worked(2,0,1,2,3),worked(99,0,3)],[[2,3,3,3,3],[2,3],[1,2,2,3],[1,3]],'near the first question, and under how many claims');
+  const said=(impact:1|2|3|undefined,impactWhy?:string)=>([1,2,3] as const).map(base=>settleImpact(base,{impact,impactWhy}));
+  assert.deepEqual([said(3,'合成'),said(2,'合成'),said(1,'合成')],[[2,3,3],[2,2,2],[1,1,2]]);
+  for(const silent of [said(3),said(3,''),said(1,' \n'),said(undefined,'合成')])assert.deepEqual(silent,[1,2,3],'without a reason nothing moves');
+  const made=newQuestion({text:'合成',parent:null,about:[],from:'unknown',why:'synthetic',impact:3,impactWhy:'合成'},{id:randomUUID(),createdAt:at,proposedBy:{principalId:'synthetic',kind:'service',model:null}},{steps:4,leaning:0});
+  assert.deepEqual([made.impact,'impactWhy' in QuestionSchema.parse(made)],[2,false]);
+});
+test('whoever may only ask does not hear why somebody else asked the same',async()=>{
+  const unused=async()=>{throw new Error('Not part of this test');},first={...make('person'),why:'合成：别人的由头'},scope={projectId:'synthetic',spaceId:'synthetic-space'};
+  const ask=async(actions:string[],merged:boolean,why='合成：我的由头')=>{const said:string[]=[],app=createQuestionApplication({port:{put:async()=>({question:first,merged}),take:unused,settle:unused,list:unused},readPage:unused,readClaim:unused});
+    const context:CapabilityContext={scope,principal:{id:'synthetic',clientInstallationId:'synthetic',projectId:scope.projectId,spaceIds:[scope.spaceId],purposes:['exploration_reading'],actor:{kind:'human',model:null}},purpose:'exploration_reading',authorization:{actions:['questions:write',...actions],adapterIds:[],rightsPolicyIds:[]}};
+    const answer=await app.putQuestion(context,{text:first.text,parent:null,about:[],from:'person',why,wrongClaim:null},'key',text=>void said.push(text));assert.deepEqual(answer,{merged,question:{...first,why:answer.question.why}});return [answer.question.why,said.length];};
+  assert.deepEqual([await ask([],true),await ask(['questions:read'],true),await ask([],false),await ask([],true,first.why)],[['合成：我的由头',1],[first.why,0],[first.why,0],[first.why,0]]);
+});
 test('two rounds in a row without anything new lower a question by one step, never below the lowest',()=>{
-  let question:Question={...make('person'),impact:3},dryRounds=0;const seen:[number,number][]=[];
-  for(const foundNew of [false,true,false,false,false,false,false,false]){({question,dryRounds}=afterRound(question,dryRounds,foundNew));seen.push([question.impact,dryRounds]);}
+  let question:Question={...make('person'),impact:3},dry:DryCount={dryRounds:0,impactWas:null};const seen:[number,number][]=[];
+  const round=(foundNew:boolean)=>{const {question:next,...rest}=afterRound(question,dry,foundNew);question=next;dry=rest;return [question.impact,dry.dryRounds] as [number,number];};
+  for(const foundNew of [false,true,false,false,false,false,false,false])seen.push(round(foundNew));
   assert.equal(DRY_ROUNDS,2);
   assert.deepEqual(seen,[[3,1],[3,0],[3,1],[2,0],[2,1],[1,0],[1,1],[1,0]]);
   assert.deepEqual({...question,impact:3},{...make('person'),id:question.id,impact:3},'nothing else moves');
+  assert.deepEqual([dry.impactWas,round(true),dry.impactWas],[3,[3,0],null],'something new, and it is worth again what it was worth at first');
+  assert.deepEqual([...['person','chat','disputed','expired','forecast_due','unknown','empty_cell'] as const].map(asksInEarnest),[true,true,true,true,true,false,false]);
 });
 test('an assignment fits the contract, with the page a question hangs on and texts of any allowed length',async()=>{
   const scope={projectId:'synthetic',spaceId:'synthetic-space'},pageRef={...scope,domain:'knowledge' as const,objectId:randomUUID(),versionId:randomUUID(),contentDigest:null},now={...pageRef,versionId:randomUUID()};

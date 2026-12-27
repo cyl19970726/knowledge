@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CONTRACT_VERSION } from '../src/index.js';
-import { AnswerSchema, CONTRACT_VERSION_V2, countIndependent, ClaimDraftSchema, ClaimSchema, DEFAULT_RULES, DriverMapSchema, EnvelopeV2Schema, PageDraftSchema, PageSchema, PutBackRequestSchema, QuestionDraftSchema, QuestionSchema, RoundSchema, PutBackResultSchema, ReadDraftResultSchema, ReadSourceRequestSchema, RulesSchema, SearchResultSchema, SourceSchema, StateChangeSchema, TakeQuestionResultSchema, V2_PORTS, claimsToReview, confidenceOf, driveIsBacked, isComparable, latestSame, saysTheSame, saysTheSameAgainstMore, saysTheSameWithLess, uncertaintyOf, type Backing, type Claim, type PageDraft } from '../src/v2/index.js';
+import { AnswerSchema, CONTRACT_VERSION_V2, countIndependent, ClaimDraftSchema, ClaimSchema, DEFAULT_RULES, DriverMapSchema, EnvelopeV2Schema, PageDraftSchema, PageSchema, PutBackRequestSchema, QuestionDraftSchema, QuestionSchema, RoundSchema, PutBackResultSchema, ReadDraftResultSchema, ReadSourceRequestSchema, RulesSchema, SearchResultSchema, SourceSchema, StateChangeSchema, TakeQuestionResultSchema, UnfinishedSchema, V2_PORTS, claimsToReview, confidenceOf, driveIsBacked, isComparable, latestSame, saysTheSame, saysTheSameAgainstMore, saysTheSameWithLess, uncertaintyOf, type Backing, type Claim, type PageDraft } from '../src/v2/index.js';
 import { SYNTHETIC_NOTICE, createDemo } from '../src/v2/demo.js';
 
 const demo = createDemo();
@@ -26,7 +26,7 @@ test('the demo is synthetic, valid, and every passage and claim it points at is 
   for (const item of [...demo.claims, ...demo.moments.flatMap(moment => moment.claims)]) ClaimSchema.parse(item);
   for (const page of demo.pages) PageSchema.parse(page);
   for (const question of demo.questions) QuestionSchema.parse(question);
-  for (const round of demo.rounds) RoundSchema.parse(round);
+  for (const round of demo.rounds) RoundSchema.parse(round); UnfinishedSchema.parse(demo.unfinished);
   for (const change of demo.changes) StateChangeSchema.parse(change);
   for (const map of [demo.map, ...demo.moments.map(moment => moment.map)]) DriverMapSchema.parse(map);
   RulesSchema.parse(demo.rules);
@@ -377,6 +377,16 @@ test('whatever points at a page is called pageRef', () => {
   };
   walk(demo, '');
   assert.deepEqual([...seen].filter(key => !others.has(key)), ['pageRef']);
+});
+
+test('what is left names every source or the first hundred, and says why in one word that fits its state', () => {
+  const [failed, running] = demo.unfinished.items, left = (count: number, items: unknown[]) => ok(UnfinishedSchema, { count, items }), item = (over: object) => left(1, [{ ...running, ...over }]);
+  assert.deepEqual([left(0, []), left(1, [running]), left(100, Array(100).fill(running)), left(250, Array(100).fill(running))], [true, true, true, true]);
+  assert.deepEqual([left(1, []), left(0, [running]), left(250, Array(99).fill(running)), left(101, Array(101).fill(running))], [false, false, false, false]);
+  for (const why of ['in_line', 'next_round', 'day_used_up', 'models_unavailable']) assert.equal(item({ state: 'queued', why }), true, why);
+  for (const over of [{ state: 'failed' }, { state: 'failed', why: 'in_line' }, { state: 'queued' }, { why: 'needs_person' }, { why: 'in_line' }, { state: 'done' }, { state: 'queued', why: 'needs_person' }]) assert.equal(item(over), false, JSON.stringify(over));
+  assert.equal(left(1, [failed]), true); assert.deepEqual([item({ reason: 'MODEL_RATE_LIMITED' }), item({ reason: 'The passage said: 合成' })], [true, false], 'a code, never words of the source');
+  assert.equal(ok(V2_PORTS.rounds.result, { rounds: [], limits: DEFAULT_RULES.limits }), false, 'nobody may leave it out');
 });
 
 test('every port has its own path and tool name', () => {

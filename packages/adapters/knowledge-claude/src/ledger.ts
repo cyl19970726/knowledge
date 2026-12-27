@@ -3,7 +3,9 @@ import {readFile,appendFile} from 'node:fs/promises';
 import type {Pool} from 'pg';
 import type {Question} from '@commerce/knowledge-contracts/v2';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
+import {isOtherLane,limitReached} from '@commerce/knowledge-application';
 import type {TokenUsage} from './pricing.ts';
+export {isOtherLane,limitReached};
 
 /**
  * Every model call is reserved at its worst-case price before dispatch and settled afterwards.
@@ -32,19 +34,8 @@ export interface SpendLedger {
 }
 export const spendDay=(now:Date)=>now.toISOString().slice(0,10);
 export type SpendLane=Question['lane'];
-/** The lanes that share what is not kept for people. A call without a lane is in none of them. */
-export const isOtherLane=(lane:SpendLane|null|undefined):boolean=>!!lane&&lane!=='person';
 export function assertPersonShare(share:number|undefined):void{
   if(share!==undefined&&!(share>=0&&share<=1))throw new Error('The share kept for people must be between 0 and 1');
-}
-/**
- * The one rule behind every ledger, in dollars or in calls. The day's cap holds for everyone. Within it all lanes other than `person`
- * together stop at `1 − personShare`; a call without a lane, or a day without a share, only knows the cap.
- */
-export function limitReached(input:{used:number;usedByOthers:number;amount:number;cap:number;lane?:SpendLane|null;personShare?:number}):'day'|'lane'|null{
-  if(input.used+input.amount>input.cap)return 'day';
-  // The margin only absorbs binary rounding: a fifth of 200 calls is 40, not 39.
-  return input.personShare!==undefined&&isOtherLane(input.lane)&&input.usedByOthers+input.amount>input.cap*(1-input.personShare)+1e-9?'lane':null;
 }
 function assertWithinBudget(input:SpendRequest,spent:{used:number;usedByOthers:number}):void{
   const {reservedUsd:amount,dailyCapUsd:cap,lane,personShare}=input,over=limitReached({...spent,amount,cap,lane,personShare});

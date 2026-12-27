@@ -1,27 +1,27 @@
 import {z} from 'zod';
-import type {Cost} from '@commerce/knowledge-contracts';
-import {ComparisonSchema,ProposalSchema,ReadingSchema,ReviewSchema,groundsOf,siftAnswer,type Answer,type ClaimForReview,type ClaimModels,type Desk,type Misfit} from '@commerce/knowledge-application';
+import {ComparisonSchema,ProposalSchema,ReadingSchema,ReviewSchema,groundsOf,siftAnswer,type Answer,type BeginCall,type ClaimForReview,type ClaimModels,type Desk,type LibraryModels,type Misfit} from '@commerce/knowledge-application';
 import {knowledgeCost,type ClaudeModelPort} from './model-port.ts';
 import type {LocalRole} from './config.ts';
-import type {SpendLane} from './ledger.ts';
 import {LIST,asWritten,cells,escape,fenced,lay,outputFormat} from './model-text.ts';
 import {invalidOutput,parseOutput} from './providers.ts';
 import {COMPARE_PROMPT,MEND_PROMPT,PROPOSE_PROMPT,READ_PROMPT,REVIEW_PROMPT} from './claim-prompts.ts';
 
-/** What a call is for. All of it is required: a call that does not say its lane would eat into what is kept for people. */
-export interface ClaimCall {operationId:string;spaceId:string;lane:SpendLane;deadline:string;signal:AbortSignal;maxMoneyUsd:number|null}
-/** Asked right before each call; may refuse it. The function it gives back takes what the call came to. */
-export type BeginCall=(call:{step:keyof ClaimModels;model:string})=>Promise<{call:ClaimCall;end:(outcome:{cost:Cost;modelReturned:string|null}|{failed:unknown})=>Promise<void>}>;
-
 /** Each step has its own job, and each job its own model. */
 const ROLES={read:'source_read',propose:'claim_write',mend:'claim_write',compare:'number_compare',review:'claim_review',recheck:'arrow_review'} as const satisfies Record<keyof ClaimModels,LocalRole>;
 export type ClaimRole=typeof ROLES[keyof typeof ROLES];
+/** A library needs every one of them. */
+export const CLAIM_ROLES:readonly ClaimRole[]=[...new Set(Object.values(ROLES))];
 
 const HOW={same:'说的是同一件事，多一家撑它',against:'说反了',has_changed:'那条当时对，现在变了',was_wrong:'那条本来就错'} as const;
 const forReviewer=(claim:ClaimForReview)=>[`<判断 id="${claim.id}">`,escape(claim.draft.text),...cells(claim.draft),...claim.statedIn.length?[`${claim.draft.view?'这句是在哪一段说的':'箭头写在哪一段'}：${LIST(claim.statedIn)}`]:[],`撑它的：${LIST(claim.supports)}`,`说反话的：${LIST(claim.opposes)}`,
   ...claim.because.length?[`靠着：${LIST(claim.because)}`]:[],...claim.old?[`和 ${claim.old.label}“${escape(claim.old.text)}”：${HOW[claim.old.how]}`]:[],`搜来的：${LIST(claim.found)}`,'</判断>'].join('\n');
 const known=(desk:Desk)=>desk.claims().map(({label,claim})=>`${label}（${claim.kind}）${escape(claim.text)}｜撑它的：${LIST(groundsOf(claim).flatMap(cite=>desk.at(cite)??[]))}`).join('\n')||'（没有）';
 
+/** Every job through the command on this machine, whose own ledger counts the calls of each round once more. Whoever writes the claims and whoever checks them stand for the two sides. */
+export function createLocalLibraryModels(forRole:(role:ClaimRole,round:string|null)=>ClaudeModelPort):LibraryModels{
+  return {writer:forRole('claim_write',null).config.model,reviewer:forRole('claim_review',null).config.model,
+    forRound:(round,begin)=>createClaudeClaimModels({portFor:role=>forRole(role,round),begin})};
+}
 /** `portFor` gives each job its model. Every call says beforehand what it is for, and afterwards what it cost. */
 export function createClaudeClaimModels(options:{portFor:(role:ClaimRole)=>ClaudeModelPort;begin:BeginCall}):ClaimModels{
   async function ask<T>(step:keyof ClaimModels,system:string,schema:z.ZodType,sift:(raw:unknown)=>{value:T;misfits:Misfit[]}|null,material:string,prompt:string):Promise<Answer<T>>{

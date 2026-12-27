@@ -10,5 +10,5 @@ export function mountV2Sources(host:V2Host,options:{pool:Pool;writerGrant?:Knowl
   mountV2(host,'readSource',createReadSource(createPgSourceFeatures(pool,{sources,passages,leaningOn:createPgClaimLookup(pool).leaningOn})));
   const search=createLibrarySearch(passages);
   mountV2(host,'search',(context,input,_key,warn)=>search(context,input,warn));
-  if(writerGrant)mountV2(host,'putBack',createPutBack({port:createPgLibrarySources(pool,{writerGrant,readerIds,now:host.now}),onStored}));
+  if(writerGrant)mountV2(host,'putBack',createPutBack({port:createPgLibrarySources(pool,{writerGrant,readerIds}),onStored}));
 }
