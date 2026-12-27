@@ -98,7 +98,9 @@ const excerpt=(text:string,max:number)=>text.slice(0,max).replace(/[\ud800-\udbf
 /** One ledger per space: what the library still has to look up, whoever asked. */
 export function createQuestionApplication(options:{port:QuestionPort;rules?:Rules;
   /** The page as it stands now, under the rights of a page read; null when this reader gets none. */
-  readPage:(context:ReadContext,pageRef:KnowledgeRef)=>Promise<{ref:KnowledgeRef;title:string;body:string}|null>}){
+  readPage:(context:ReadContext,pageRef:KnowledgeRef)=>Promise<{ref:KnowledgeRef;title:string;body:string}|null>;
+  /** Told when that read broke: the question still goes out, so nobody else would hear of it. */
+  onUnread?:(questionId:string,error:unknown)=>void}){
   const {port}=options,{selfQuestionsPerRound:perRound,modelCallsPerRound,secondsPerCall}=(options.rules??DEFAULT_RULES).limits;
   /** No round can take longer than all its calls at full length. Whoever digests longer than that has died. */
   const digestSeconds=modelCallsPerRound*secondsPerCall;
@@ -113,7 +115,7 @@ export function createQuestionApplication(options:{port:QuestionPort;rules?:Rule
     if(!taken)return {assignment:null};
     const {question,lease}=taken;
     // From here on the question is out under this lease, so nothing that goes wrong may keep it from whoever took it.
-    const page=question.pageRef&&await options.readPage(context,question.pageRef).catch(()=>null);
+    const page=question.pageRef&&await options.readPage(context,question.pageRef).catch((error:unknown)=>{options.onUnread?.(question.id,error);return null;});
     if(question.pageRef&&!page)warn('这道题挂在一张页上，这次没读到那张页，所以“已经知道的”是空的。');
     const known:Assignment['known']=page?[{text:excerpt(`${page.title}\n\n${page.body}`,KNOWN_CHARS),claim:null,pageRef:page.ref}]:[];
     return {assignment:{question,lease,known,missing:[excerpt(question.text,MISSING_CHARS)],lookFor:[]}};

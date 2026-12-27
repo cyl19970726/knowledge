@@ -2128,7 +2128,6 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 <li><strong>说哪一句错了</strong>：<code>wrongClaim</code> 填那条判断的号和版本，题直接进“改错的”；没有就写 <code>null</code>，不能不写。只有 <code>from</code> 是 <code>person</code> 或 <code>chat</code> 的能填，指着不同判断的算两道。那条判断在不在，这一步还不核。</li>
 <li><strong>租约</strong>：租约号只在领题的回话里给，题上只写谁领着、到几点。过了期题自动放回去，拿旧租约再来退 <code>QUESTION_LEASE_INVALID</code>，换一个新的幂等键重新领。</li>
 <li><strong>消化</strong>：交回去以后有期限，等于一圈最多几次模型调用乘每次最长几秒，过了期题也自动放回去。</li>
-<li><strong>说哪一句错了</strong>：<code>wrongClaim</code> 填那条判断的号和版本，题直接进“改错的”。只有人能填，指着不同判断的算两道。</li>
 <li><strong>带出来的页</strong>：题挂在某一页上，领的时候带上那页现在的正文，前提是领的人读得到。没读到，题照样给，<code>known</code> 空着，回话的 <code>warnings</code> 里说一句。</li>
 <li><strong>要不要原样再试</strong>：新口只有 503 的 <code>retryable</code> 是 <code>true</code>。409 是撞上了，不改点什么，再送一遍还是撞。</li>
 <li>账不改 epoch，不让任何页失效。</li>
@@ -2163,7 +2162,7 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 <li><strong>现在只收原件</strong>。<code>what</code> 填 <code>report</code> 或 <code>withdraw</code>，退 <code>PUT_BACK_KIND_UNSUPPORTED</code>。只存地址的原件和调用者反馈切不成段，正文全是空白的没东西可读，都退 <code>PUT_BACK_TEXT_REQUIRED</code>。</li>
 <li><strong>存不下的字先拒</strong>：空字符、半个表情（落单的代理项）数据库存不下，退 <code>TEXT_NOT_STORABLE</code>，写明是哪一格、第几个字。老的登记接口也一样。</li>
 <li><strong>一起成一起败</strong>：核题、存原件、标题、特征在一个事务里。存好以后才起后面的活；后面的活没起来，回 <code>PUT_BACK_UNFINISHED</code>，<code>commitStatus</code> 是 <code>committed</code>，拿原来的键再送一次就补上。</li>
-<li><strong>同一份再送一次</strong>：同一个人、内容没变，就回原来那一份，只改标题和特征，不出新版本，不让任何页失效。<code>expectedSourceHead</code> 填 <code>null</code> 也行，不用知道现在是哪一版。内容变了又没写现在是哪一版，退 <code>SOURCE_HEAD_CONFLICT</code>，话里写明现在是哪一版，只有放它的人听得到。改了发布者，<code>record.provenance</code> 里仍是当初报的，特征里才是新的。发布者和日期也算特征，改了照收；没填的不算改。同一版的内容变了，退 <code>SOURCE_VERSION_CONFLICT</code>。</li>
+<li><strong>同一份再送一次</strong>：同一个人、内容没变，就回原来那一份，不出新版本，不让任何页失效。<code>expectedSourceHead</code> 填现在这一版，标题和特征照新送的改；填 <code>null</code> 也收，但没看过现在是什么样，只补还空着的，不盖已有的。内容变了又没写现在是哪一版，退 <code>SOURCE_HEAD_CONFLICT</code>，话里写明现在是哪一版，只有放它的人听得到。改了发布者，<code>record.provenance</code> 里仍是当初报的，特征里才是新的。发布者和日期也算特征，改了照收；没填的不算改。同一版的内容变了，退 <code>SOURCE_VERSION_CONFLICT</code>。</li>
 <li><strong>送新的一版</strong>：靠着上一版的页要重新看，和老的登记接口一样。</li>
 <li><strong>特征记在谁名下</strong>：人填的，后来的模型和程序都改不动，别人再送一次也改不动。模型只能改自己填的，人可以改模型填的。没登记型号的智能体不能带特征，退 <code>FEATURE_MODEL_REQUIRED</code>。没采用的不会单说，读一次就看得到。</li>
 <li><strong>读不到的</strong>：没有这份、撤回了、不在读者名单里，回的都是同一句 <code>NOT_FOUND</code>。这一段是听另一份原件说的、而那一份读不到，<code>heardFrom</code> 就空着，<code>limitations</code> 里写“另有出处，你看不到”，不给它的号。</li>
@@ -3555,7 +3554,7 @@ make docs-knowledge-check
 <li>有一份切不了，就跳过它，接着切别的。跳过的原件号和原因写在服务的错误输出里，下次启动再试一次。</li>
 <li>搜的时候会带回两样：还有几份看得到的原件没切完、没搜到（<code>uncut</code>）；问得太长，有词没用上（<code>termsDropped</code>，最多用 64 个词）。</li>
 <li>这张表是算出来的，删掉可以重切。每份原件记着自己是用哪一版切法切的（<code>passage_cut</code>），重切用那一版；空着的算第 1 版。所以切法只能加新版本，不能改老的。</li>
-<li>现在只有里面的口（按一句话搜、按段号取），还没有 HTTP 接口。</li>
+<li>读一份原件、按段号取走 <code>/read-source</code>；按一句话搜还只有里面的口，没有 HTTP 接口。</li>
 </ul>
 <h2 id="knowledge-operations--原件的特征和独立来源开发工作树候选">原件的特征和独立来源（开发工作树候选）</h2>
 <p>特征是语言、发布日期、发布者、指纹、种类、立场、提到了谁，和原话分开存：<code>ccl_knowledge_source_features</code> 存特征，<code>ccl_knowledge_source_heard_from</code> 存每一段是听谁说的。改它们不出新版本，不改 epoch，不让任何页失效。</p>
@@ -3564,7 +3563,7 @@ make docs-knowledge-check
 <li>发布者和日期是放原件的人报的，记在他名下：人放的记人，智能体放的记它的型号，模型以后能改。服务放的记“程序”，模型改不动，只有人能改。主体文件里没写清是谁的，记成 <code>undeclared</code>，也能改。没报的空着，不算有人填过。</li>
 <li>提议要有 <code>sources:features</code> 这个权限动作，现有的主体配置都没带，要用的人单独加。模型盖不掉人填的，也盖不掉程序填实的；人填的要由身份是人的主体来写。没盖成的格子在返回的 <code>kept</code> 里。</li>
 <li>数独立来源按说话的人数，<strong>说不准就算查不到</strong>：同一个说话人写几份、名字换种写法都算一个，转述的算到原来那个人。照抄的几份先并成一份，几份说得不一样就算查不到。同一份原件的几个版本不会越加越多。有名字的说话人各算一个，可能是同一个人的只算一个，只有他自己的原件或数据才算第一手。查不到的合起来最多加一个；它可能的那个人已经数过了，就不加。</li>
-<li>现在只有里面的口，还没有 HTTP 接口。</li>
+<li>放原件时带上走 <code>/put-back</code>，读走 <code>/read-source</code>；事后的提议还只有里面的口，没有 HTTP 接口。</li>
 </ul>
 <h2 id="knowledge-operations--修改文档后的检查">修改文档后的检查</h2>
 <pre><code class="language-sh">make docs

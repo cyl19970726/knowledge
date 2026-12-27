@@ -133,9 +133,9 @@ test('an assignment fits the contract, with the page a question hangs on and tex
   // The question is out under a lease by then, so whoever took it gets it whatever becomes of the page.
   const able={...context,authorization:{...context.authorization,actions:['questions:take']}},want={taker:'synthetic',can:['find_sources' as const],leaseSeconds:60};
   for(const [readPage,pageRefOf,warned] of [[broken,pageRef,1],[async()=>null,pageRef,1],[broken,null,0]] as const){
-    const app=createQuestionApplication({port:{put:unused,settle:unused,list:unused,take:async()=>({question:{...taken,pageRef:pageRefOf},lease:{id:leaseId,...lease}})},readPage}),warnings:string[]=[];
+    const app=createQuestionApplication({port:{put:unused,settle:unused,list:unused,take:async()=>({question:{...taken,pageRef:pageRefOf},lease:{id:leaseId,...lease}})},readPage,onUnread:id=>void unread.push(id)}),warnings:string[]=[],unread:string[]=[];
     const {assignment}=TakeQuestionResultSchema.parse(await app.takeQuestion(able,want,'key',text=>void warnings.push(text)));
-    assert.deepEqual([assignment!.lease.id,assignment!.known,warnings.length],[leaseId,[],warned]);
+    assert.deepEqual([assignment!.lease.id,assignment!.known,warnings.length,unread],[leaseId,[],warned,readPage===broken&&pageRefOf?[taken.id]:[]]);
   }
   await assert.rejects(internal.put(context,{text:'合成',parent:null,about:[{name:'别处',pageRef:{...pageRef,spaceId:'synthetic-other'}}],from:'unknown',why:'synthetic'}),(error:{code?:string})=>error.code==='REF_SCOPE_MISMATCH');
 });
