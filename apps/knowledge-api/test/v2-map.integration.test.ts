@@ -4,9 +4,10 @@ import {createHash,randomUUID} from 'node:crypto';
 import type {Server} from 'node:http';
 import pg from 'pg';
 import {SourceUpsertSchema,type KnowledgeRef} from '@commerce/knowledge-contracts';
-import {EnvelopeV2Schema,V2_PORTS,buildDriverMap,type Claim,type ClaimRef,type DriverMap,type Endpoint,type Question} from '@commerce/knowledge-contracts/v2';
+import {ClaimDraftSchema,EnvelopeV2Schema,QuestionSchema,V2_PORTS,buildDriverMap,type Claim,type ClaimRef,type DriverMap,type Endpoint,type Question} from '@commerce/knowledge-contracts/v2';
 import {claimFingerprint,createClaimApplication,type CapabilityContext,type NamedSubmission,type WrittenClaim} from '@commerce/knowledge-application';
 import {createPgClaims,createPgLibrarySources,createPgRounds,createPgSourceRegistry} from '@commerce/knowledge-service-adapter';
+import {assertKnowledgeWriterAuthority} from '@commerce/knowledge-core/writer-authority';
 import {readTestDatabase} from '../../../scripts/runtime/test-database.mjs';
 import {openEmptyLibrary} from '../../../scripts/runtime/knowledge-empty-library.ts';
 import {createKnowledgeApi,tokenSha256,type ApiPrincipal} from '../src/index.ts';
@@ -26,7 +27,9 @@ interface Library {clock:{at:number};ask:(text:string,about:string[],from?:'pers
   /** Takes a source back and works everything out again, outside of any round. */
   withdraw:(sourceRef:KnowledgeRef)=>Promise<Claim[]>;
   send:(who:string,name:'map'|'claims'|'questions'|'putQuestion',body:object,options?:{base?:string;space?:string})=>Promise<{status:number;code?:string;data:any}>;
-  map:(who:string,questionId:string,asOf?:string)=>Promise<DriverMap>;readOnly:()=>Promise<string>}
+  map:(who:string,questionId:string,asOf?:string)=>Promise<DriverMap>;readOnly:()=>Promise<string>;
+  /** That many claims, each an arrow to an earlier thing, one question for every ten of them, and rounds of an hour in which they came. Put into the tables as they are, past the gate. */
+  fill:(sourceRef:KnowledgeRef,claims:number,rounds:number)=>Promise<void>}
 /** `half` is no reader of the sources that are kept from it; `blind` may read claims but no questions. */
 async function withLibrary(run:(library:Library)=>Promise<void>){
   const admin=new pg.Pool({connectionString:url!,max:2}),schema=`v2_map_${randomUUID().replaceAll('-','')}`;
@@ -52,7 +55,21 @@ async function withLibrary(run:(library:Library)=>Promise<void>){
         contentDigest:createHash('sha256').update(`${name}里的一段。`).digest('hex'),custody:{mode:'managed_copy',text:`${name}里的一段。`},sourceKind:'document',author:null,publisher:name,acquirer:'v2-map-test',publishedAt:hour(-24),obtainedAt:hour(0),
         assertionKind:'source_claim',sourceGroups:[],anchors:[],actualCoverage:[],limitations:['Synthetic test'],rightsPolicyRef:'synthetic-local-only'})},randomUUID(),()=>undefined);
     let rounds=0;
-    await run({clock,keep,send,readOnly:()=>start(false),
+    const fill:Library['fill']=async(sourceRef,count,ended)=>{
+      const thing=(index:number)=>index?`合成的东西 ${index}`:'合成的收成',at=(index:number)=>new Date(clock.at+(Math.floor(index*ended/count)+.5)*HOUR).toISOString(),round=(index:number)=>Math.floor(index*ended/count)+1;
+      const standing={independent:1,confidence:'low',state:'standing',replacedBy:null,replacedWhy:null,judgedBy:null},reviewed={principalId:'library-reviewer',kind:'agent',model:'claude-haiku-5-5'};
+      const claims=Array.from({length:count},(_,index)=>{const draft=arrow(thing(index+1),thing(Math.floor(index/3)),sourceRef);return {id:randomUUID(),version:randomUUID(),at:at(index),round:round(index),draft:ClaimDraftSchema.parse({...draft,times:{...draft.times,learned:at(index)}})};});
+      const questions=claims.filter((_,index)=>index%10===0).map(({at,round,draft})=>{const id=randomUUID();return {at,round,id,question:QuestionSchema.parse({id,text:`合成的缺口 ${id}？`,parent:null,pageRef:null,about:[draft.drives!.from],from:'unknown',lane:'self',impact:1,uncertainty:1,costEstimate:12,state:'waiting',why:'synthetic',proposedBy:reviewed,reviewedBy:null,lease:null,createdAt:at})};});
+      const client=await pool.connect(),args=[projectId,spaceId];
+      try{await client.query('BEGIN');await assertKnowledgeWriterAuthority(client,projectId,writerGrant);
+        await client.query(`INSERT INTO ccl_knowledge_rounds(project_id,space_id,round,started_at,ended_at,step) SELECT $1,$2,n,$3::timestamptz+(n-1)*interval '1 hour',$3::timestamptz+n*interval '1 hour','judge' FROM generate_series(1,$4::int) n`,[...args,new Date(clock.at),ended]);
+        await client.query(`INSERT INTO ccl_knowledge_claims(project_id,space_id,id,version,at,draft,reviewed_by) SELECT $1,$2,x->>'id',x->>'version',(x->>'at')::timestamptz,x->'draft',$4 FROM jsonb_array_elements($3::jsonb) WITH ORDINALITY r(x,n) ORDER BY n`,[...args,JSON.stringify(claims),reviewed]);
+        await client.query(`INSERT INTO ccl_knowledge_claim_changes(project_id,space_id,claim_id,claim_version,at,standing,round) SELECT $1,$2,x->>'id',x->>'version',(x->>'at')::timestamptz,$4,(x->>'round')::int FROM jsonb_array_elements($3::jsonb) WITH ORDINALITY r(x,n) ORDER BY n`,[...args,JSON.stringify(claims),standing]);
+        await client.query(`INSERT INTO ccl_knowledge_question_changes(project_id,space_id,question_id,at,round,question) SELECT $1,$2,x->>'id',(x->>'at')::timestamptz,(x->>'round')::int,x->'question' FROM jsonb_array_elements($3::jsonb) WITH ORDINALITY r(x,n) ORDER BY n`,[...args,JSON.stringify(questions)]);
+        await client.query('COMMIT');clock.at+=ended*HOUR;
+      }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
+    };
+    await run({clock,keep,send,fill,readOnly:()=>start(false),
       withdraw:async sourceRef=>{await createPgSourceRegistry(pool,{writerGrant}).revoke(person,sourceRef,1,randomUUID());return createClaimApplication({port:createPgClaims(pool,{writerGrant,now})}).internal.restate(writer);},
       ask:async(text,about,from='person')=>(await good(send('person','putQuestion',{text,parent:null,about:about.map(named),from,why:'synthetic',wrongClaim:null}))).question.id,
       map:async(who,questionId,asOf)=>good(send(who,'map',{questionId,...asOf?{asOf}:{}})),
@@ -106,4 +123,11 @@ dbTest('only who may read both lists gets a map, of a question that was there, a
     send('person','map',{questionId:topicId},{space:'synthetic-other-space'})]);
   assert.deepEqual(answers.map(answer=>[answer.status,answer.code]),[[403,'CAPABILITY_FORBIDDEN'],[404,'QUESTION_UNKNOWN'],[404,'QUESTION_UNKNOWN'],[400,'INVALID_REQUEST'],[403,'SCOPE_FORBIDDEN']]);
   assert.equal((await send('person','map',{questionId:topicId},{base:await readOnly()})).status,404);
+}));
+
+for(const [claims,rounds] of [[1_000,50],[3_000,200]] as const)dbTest(`a map of ${claims} claims and ${rounds} rounds comes while somebody waits for it`,{timeout:90_000},async t=>withLibrary(async({clock,ask,keep,fill,map})=>{
+  const topicId=await ask('合成：收成往哪走？',['合成的收成']),sourceRef=await keep('合成甲刊');clock.at+=HOUR;await fill(sourceRef,claims,rounds);
+  const took:number[]=[];let shown!:DriverMap;for(let time=0;time<3;time++){const began=performance.now();shown=await map('person',topicId);took.push(Math.round(performance.now()-began));}
+  t.diagnostic(`${claims} claims, ${rounds} rounds: ${took.join(', ')} ms from asking to the checked answer`);
+  assert.equal(shown.round,rounds);assert.ok(shown.hidden>0&&shown.goBackTo.length>1);assert.ok(Math.min(...took)<10_000,'far from it, but no measure for a busy machine');
 }));
