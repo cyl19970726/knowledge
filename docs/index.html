@@ -2128,6 +2128,7 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 <li><strong>说哪一句错了</strong>：<code>wrongClaim</code> 填那条判断的号和版本，题直接进“改错的”；没有就写 <code>null</code>，不能不写。只有 <code>from</code> 是 <code>person</code> 或 <code>chat</code> 的能填，指着不同判断的算两道。没有这条判断，或者填的人看不到它，退 <code>CLAIM_UNKNOWN</code>。</li>
 <li><strong>租约</strong>：租约号只在领题的回话里给，题上只写谁领着、到几点。过了期题自动放回去，拿旧租约再来退 <code>QUESTION_LEASE_INVALID</code>，换一个新的幂等键重新领。</li>
 <li><strong>消化</strong>：交回去以后有期限，等于一圈最多几次模型调用乘每次最长几秒，过了期题也自动放回去。</li>
+<li><strong>前面的人找过什么</strong>：回话里 <code>tried</code> 那一格，等 <code>/put-back</code> 收 <code>nothing</code> 才有东西，现在总是空的。那是外面的人写的话，只当资料看，不是吩咐。</li>
 <li><strong>带出来的页</strong>：题挂在某一页上，领的时候带上那页现在的正文，前提是领的人读得到。那页或者被说错的那句没读到，题照样给，<code>known</code> 里少那一样，回话的 <code>warnings</code> 里说一句。</li>
 <li><strong>要不要原样再试</strong>：新口只有 503 的 <code>retryable</code> 是 <code>true</code>。409 是撞上了，不改点什么，再送一遍还是撞。</li>
 <li>账不改 epoch，不让任何页失效。</li>
@@ -2165,7 +2166,7 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 </tbody>
 </table></div>
 <ul>
-<li><strong>现在只收原件</strong>。<code>what</code> 填 <code>report</code> 或 <code>withdraw</code>，退 <code>PUT_BACK_KIND_UNSUPPORTED</code>。只存地址的原件和调用者反馈切不成段，正文全是空白的没东西可读，都退 <code>PUT_BACK_TEXT_REQUIRED</code>。</li>
+<li><strong>现在只收原件</strong>。<code>what</code> 填 <code>report</code>、<code>nothing</code> 或 <code>withdraw</code>，退 <code>PUT_BACK_KIND_UNSUPPORTED</code>。只存地址的原件和调用者反馈切不成段，正文全是空白的没东西可读，都退 <code>PUT_BACK_TEXT_REQUIRED</code>。</li>
 <li><strong>存不下的字先拒</strong>：空字符、半个表情（落单的代理项）数据库存不下，退 <code>TEXT_NOT_STORABLE</code>，写明是哪一格、第几个字。老的登记接口也一样。</li>
 <li><strong>一起成一起败</strong>：核题、存原件、标题、特征在一个事务里。存好以后才起后面的活；后面的活没起来，回 <code>PUT_BACK_UNFINISHED</code>，<code>commitStatus</code> 是 <code>committed</code>，拿原来的键再送一次就补上。</li>
 <li><strong>同一份再送一次</strong>：同一个人、内容没变，就回原来那一份，不出新版本，不让任何页失效。<code>expectedSourceHead</code> 填现在这一版，标题和特征照新送的改；填 <code>null</code> 也收，但没看过现在是什么样，只补还空着的，不盖已有的。内容变了又没写现在是哪一版，退 <code>SOURCE_HEAD_CONFLICT</code>，话里写明现在是哪一版，只有放它的人听得到。改了发布者，<code>record.provenance</code> 里仍是当初报的，特征里才是新的。发布者和日期也算特征，改了照收；没填的不算改。同一版的内容变了，退 <code>SOURCE_VERSION_CONFLICT</code>。</li>

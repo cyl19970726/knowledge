@@ -75,7 +75,7 @@ const sources = Object.entries(SOURCES).map(([name, [title, publisher, published
 
 const TOPIC = '屋顶菜园';
 /** Things with a page, in the order of their page numbers. One thing on the map has none. */
-const PAGES = [TOPIC, '收成', '种菜的人', '改造的钱', '能用的屋顶', '共享的种植箱', '楼板承重', '物业的顾虑', '漏水的官司', '防水层', '楼顶的水', '上一轮阳台种菜热', '鸟来啄', '城市屋顶菜园往哪走'];
+const PAGES = [TOPIC, '收成', '种菜的人', '改造的钱', '能用的屋顶', '共享的种植箱', '楼板承重', '物业的顾虑', '漏水的官司', '防水层', '楼顶的水', '上一轮阳台种菜热', '鸟来啄', '城市屋顶菜园往哪走', '城市屋顶菜园的报告'];
 const pageRef = (name: string) => { const index = PAGES.indexOf(name) + 1; return { ...DEMO_SCOPE, domain: 'knowledge' as const, objectId: uuid(1, index), versionId: uuid(101, index), contentDigest: sha(1, index) }; };
 const thing = (name: string): Endpoint => ({ name, pageRef: PAGES.includes(name) ? pageRef(name) : null });
 
@@ -187,14 +187,26 @@ const pages: Page[] = [{
     { id: 's3', text: '新报名的屋顶，防水排到了明年春天。', cites: [cite('news-november#p5')], claim: null },
     { id: 's4', text: '也有不同的说法：再带出两支工队，很快就不用排。', cites: [cite('brief-november#p2')], claim: null },
   ],
-  unknowns: [{ text: dispute.text, questionId: dispute.id }], answer: null,
+  sections: [], unknowns: [{ text: dispute.text, questionId: dispute.id }], answer: null,
 }, {
   ...published(pageRef(topic.text)), kind: 'question', title: topic.text, identity: { key: topic.text, aliases: [] }, now: ['s1'],
   sentences: [
     { id: 's1', text: '眼下最拦着的是能用的屋顶不够，屋顶又被防水和水拦着。', cites: [], claim: claimRef('topic-answer/1') },
     { id: 's2', text: '物业的顾虑也在拦着。', cites: [], claim: claimRef('worry-topic/1') },
   ],
-  unknowns: [{ text: gap.text, questionId: gap.id }], answer: claimRef('topic-answer/1'),
+  sections: [], unknowns: [{ text: gap.text, questionId: gap.id }], answer: claimRef('topic-answer/1'),
+}, {
+  ...published(pageRef('城市屋顶菜园的报告')), kind: 'report', title: '城市屋顶菜园的报告', identity: { key: '城市屋顶菜园的报告', aliases: [] }, now: ['s1', 's2'],
+  sentences: [
+    { id: 's1', text: '合起来看，眼下最拦着菜园的，是能用的屋顶不够。', cites: [], claim: claimRef('topic-answer/1') },
+    { id: 's2', text: '防水排不上，是屋顶不够的一头。', cites: [], claim: claimRef('seal-roof/2') },
+    { id: 's3', text: '收成好还在推着菜园多起来，力气比去年小了。', cites: [], claim: claimRef('harvest-topic/2') },
+    { id: 's4', text: '水接不上去，屋顶就用不起来。', cites: [], claim: claimRef('water-roof/1') },
+    { id: 's5', text: '物业怕出事，拦着菜园往更多楼里开。', cites: [], claim: claimRef('worry-topic/1') },
+    { id: 's6', text: '园艺小组丙说，再带出两支工队，很快就不用排防水。', cites: [cite('brief-november#p2')], claim: null },
+  ],
+  sections: [{ title: '什么推着它', sentences: ['s3'] }, { title: '什么拦着它', sentences: ['s4', 's5'] }, { title: '谁不同意', sentences: ['s6'] }],
+  unknowns: [{ text: gap.text, questionId: gap.id }], answer: null,
 }];
 
 const spent = (calls: number, tokens: number, amount: number): Round['spent'] => ({ modelCalls: { state: 'known', value: calls }, tokens: { state: 'known', value: tokens }, money: { state: 'known', amount, currency: 'CNY', source: SYNTHETIC_NOTICE } });

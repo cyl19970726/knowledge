@@ -26,7 +26,7 @@ The production preview listens on `127.0.0.1:4312` and proxies to the same local
 
 `home.html` is a separate entry for the new home page: a map of what is driving the topic, and what is driving that. The existing `index.html` is unchanged. With the dev server running, open `/home.html`.
 
-It shows only the contract's synthetic demo (`createDemo()` from `@commerce/knowledge-contracts/v2/demo`), and says so on the page. It reads no API yet. `src/driver-map/demo.ts` answers from memory in the shape of the `map`, `read_page` and `read_source` ports; replace it when the server has them. The demo writes out two pages, so the others are put together there from the claims that name them. The contract has no port that lists pages or sources, so the row types of the two lists are the page's own (`src/driver-map/types.ts`).
+It shows only the contract's synthetic demo (`createDemo()` from `@commerce/knowledge-contracts/v2/demo`), and says so on the page. It reads no API yet. `src/driver-map/demo.ts` answers from memory in the shape of the `map`, `read_page` and `read_source` ports; replace it when the server has them. The demo writes out three pages, so the others are put together there from the claims that name them. The contract has no port that lists pages or sources, so the row types of the two lists are the page's own (`src/driver-map/types.ts`).
 
 There are three ways in:
 

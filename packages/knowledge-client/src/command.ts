@@ -13,8 +13,8 @@ import { EnvelopeV2Schema, V2_BASE_PATH, V2_PORTS } from '@commerce/knowledge-co
  * It checks both against the contract, passes on what the library says, and knows nothing about any subject.
  */
 type PortName = keyof typeof V2_PORTS;
-/** The five ports, plus the two reads that work outside needs. */
-const OPEN = ['ask', 'readPage', 'readSource', 'search', 'putBack', 'putQuestion', 'takeQuestion'] as const satisfies readonly PortName[];
+/** The five ports, plus the reads that work outside needs. */
+const OPEN = ['ask', 'readPage', 'readSource', 'search', 'claims', 'readDraft', 'putBack', 'putQuestion', 'takeQuestion'] as const satisfies readonly PortName[];
 export const COMMANDS: ReadonlyMap<string, PortName> = new Map(OPEN.map(name => [V2_PORTS[name].path.slice(1), name]));
 /** These start or change something, so they carry a key: the same key again gives the same answer and never does it twice. */
 const KEYED: ReadonlySet<PortName> = new Set(['ask', 'putBack', 'putQuestion', 'takeQuestion']);
