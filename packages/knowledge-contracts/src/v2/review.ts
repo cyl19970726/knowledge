@@ -17,14 +17,15 @@ export const latestSame = <T extends Judged>(ref: ClaimRef, claims: readonly T[]
 
 /**
  * Every claim in force that must become `needs_review` because something it leans on no longer holds, or itself has to be looked at again
- * for that reason, all the way up. Something holds no longer when its latest version that says the same was replaced, withdrawn or came false.
+ * for that reason, all the way up. Something holds no longer when its latest version that says the same was replaced, withdrawn or
+ * came false, or when it came true and was put right since.
  * Pass every version, the replaced ones too: a version that is missing counts as one that does not hold.
  */
 export function claimsToReview(claims: readonly Judged[]): ClaimRef[] {
   const versions = byKey(claims), review = new Set<string>();
   const leaning = claims.filter(claim => claim.state === 'standing' || claim.state === 'contested' || claim.state === 'needs_review')
     .map(claim => ({ key: keyOf(claim), claim, on: claim.because.map(ref => follow(ref, versions)) }));
-  const fell = (item: Judged | null) => !item || item.state === 'replaced' || item.state === 'withdrawn' || item.state === 'came_false' || review.has(keyOf(item));
+  const fell = (item: Judged | null) => !item || item.state === 'replaced' || item.state === 'withdrawn' || item.state === 'came_false' || (item.state === 'came_true' && !!item.replacedBy) || review.has(keyOf(item));
   // Only ever adds, so claims that lean on each other in a ring end it too.
   for (let before = -1; before !== review.size;) {
     before = review.size;

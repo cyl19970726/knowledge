@@ -188,7 +188,7 @@ async function weigher(ledger:ClaimLedger,counted:readonly Cite[],lookedAt:reado
 function fallenUnder(claims:readonly Claim[],revoked:(cite:Cite)=>boolean=()=>false):(claim:Claim)=>NonNullable<StateChange['because']>|null{
   const {latest}=versionsOf(claims),lost=new Map(claims.filter(inForce).flatMap(claim=>{const cite=groundsOf(claim).find(revoked);return cite?[[keyOf(claim),cite.sourceRef] as const]:[];}));
   const marked=new Set(claimsToReview(claims.map(claim=>lost.has(keyOf(claim))?{...claim,state:'withdrawn' as const}:claim)).map(keyOf));
-  const holds=(on:Claim|null)=>on!==null&&!lost.has(keyOf(on))&&!marked.has(keyOf(on))&&(inForce(on)||on.state==='came_true');
+  const holds=(on:Claim|null)=>on!==null&&!lost.has(keyOf(on))&&!marked.has(keyOf(on))&&(inForce(on)||on.state==='came_true'&&!on.replacedBy);
   return claim=>{
     const sourceRef=lost.get(keyOf(claim));if(sourceRef)return {sourceRef};
     const ref=marked.has(keyOf(claim))?claim.because.find(item=>!holds(latest(item))):undefined;return ref?{claim:refOf(latest(ref)??ref)}:null;
