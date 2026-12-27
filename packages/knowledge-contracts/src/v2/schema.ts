@@ -497,7 +497,10 @@ export const RoundsRequestSchema = z.strictObject({ questionId: IdSchema, limit:
  */
 export const RoundsResultSchema = z.strictObject({ rounds: List(RoundSchema, 100), limits: RulesSchema.shape.limits });
 
-/** Everything in the space that the caller may read, a part at a time: whatever came in first is listed first, and a newer version keeps the place of the first. */
+/**
+ * Everything in the space that the caller may read, a part at a time: whatever came in first is listed first. Claims are listed
+ * version by version; for pages, sources and questions there is one line, and a newer version keeps the place of the first.
+ */
 export const ListRequestSchema = z.strictObject({ purpose: Purpose, asOf: TimestampSchema.optional(), cursor: Text(500).optional(), limit: z.int().min(1).max(200) });
 const nextCursor = Text(500).nullable();
 export const ClaimsResultSchema = z.strictObject({ claims: List(ClaimSchema, 200), nextCursor });
