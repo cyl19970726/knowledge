@@ -55,6 +55,21 @@ test('what is not in the passages is named as the sentence writes it, once',()=>
   assert.deepEqual(missing('来了 5 台','3 月 5 日来了'),['5 台'],'the number of a day counts nothing');assert.deepEqual(missing('装了 2019 台','2019 年装的'),['2019 台']);
   assert.deepEqual(missing('停了 5 日','一共 5 天'),[],'and five days are no fifth of a month');assert.deepEqual(missing('停了 5 日','一共 5 台'),['5 日']);
 });
+test('so many points between two shares may be percentage points, and are still what they are called; points of anything else are not',()=>{
+  const gap='The day crew met its target on 71% of shifts and the night crew on 43%, a 28-point gap in output.',said=(words:string,text:string)=>missing(words,text).length===0;
+  assert.deepEqual([said('白班比夜班高 28 个百分点',gap),maySay('28 个百分点','a 28-point gap',{text:gap,publishedAt:OUT}),missing(claim('',{amounts:['28 个百分点']}),gap)],[true,true,[]]);
+  for(const text of ['a 28-point gap','a 28 point lead','a gap of 28 points','a lead of about 28 points','a twenty-eight-point margin','the 28-point output gap'])assert.equal(said('差 28 个百分点',`Of the day crew 71% came, of the night crew 43%, ${text}`),true,text);
+  // By whatever name the passage has it, it is there as well.
+  for(const words of ['a 28-point gap','差距 28 点','领先 28 分','28-point gap (71% against 43%)'])assert.deepEqual([said(words,gap),maySay('28 点','a 28-point gap',{text:gap,publishedAt:OUT})],[true,true],words);
+  // Another number, a share, a share of something else, and shares that are not so far apart or stand in another sentence.
+  for(const [words,text] of [['差 27 个百分点',gap],['差 28%',gap],['差 28 个百分点','71% came, 44% stayed, a 28-point gap'],['差 28 个百分点','71% came, a 28-point gap'],['差 28 个百分点','71% came. Of the others 43% did. A 28-point gap was left.'],['差 28 个百分点','71% 的人来了；43% 没来。a 28-point gap'],
+    ['差 28 个百分点','71% came, 43% stayed, a 28-point plan'],['差 28 个百分点','71% came, 43% stayed, and the index fell 28 points'],['差 28 个百分点','71% came, 43% stayed, and she had 28 points to lead the table'],['差 28 个百分点','71% came, 43% stayed, and 28 points later they lead'],['差 28 个百分点','71% came, 43% stayed, 28 points lead to a prize'],['差 28 个百分点','71% came, 43% stayed, and 28-point plans lead nowhere'],['差 28 个百分点','The rate went from 4.5% to 4.78%, a 28-point gap'],['差 28 个百分点','up 10 percentage points and 38 percentage points, a 28-point gap'],['差 71 个百分点','The index fell 28% and rose 43%, a 15-point gap']] as const)assert.equal(said(words,text),false,`${words} in ${text}`);
+  assert.equal(said('差 71 个百分点','Sales rose 43% at one pier and fell 28% at the other, a 71-point gap'),true,'up and down are that far apart');assert.equal(said('差 15 个百分点','Sales rose 43% at one pier and fell 28% at the other, a 15-point gap'),false);
+  // Points of a game, of an index, of a score, of a yield, and those of a plan: what the passage says stays there, and no percentage points come of it.
+  for(const [points,text] of [[30,'Smith scored 30 points to lead the team, shooting 55%'],[85,'The index added 85 points to lead gains in Asia, up 0.2%'],[12,'The team shot 45% from the field and held a 12-point lead at halftime'],[10,'A 10-point plan to lead the market; sales rose 5%'],[40,'The yield stood at 4.5%, a 40-point gap over the older bond'],
+    [100,'The index has a 100-point lead, up 2%'],[8,'Of those asked 61% answered; a gap of 8 points on a scale of 100'],[30,'The chip uses 20% less power and has a 30 point lead in the benchmark'],[28,'a 28-point lead'],[28,'a lead of 28 points'],[28,'a twenty-eight-point lead']] as const)
+    assert.deepEqual([said(`${points} 点`,text),said(`${points} 分`,text),said(`${points} 个百分点`,text),said(`${points}%`,text),maySay(`${points} 点`,text,{text,publishedAt:OUT}),maySay(`${points} 个百分点`,text,{text,publishedAt:OUT})],[true,true,false,false,true,false],text);
+});
 test('words that only look like numbers are none',()=>{
   for(const text of ['十分紧张','万一停工','一直在等','统一口径','四处打听','一样的话','不成立','成本高了','统一成本','统一成立','百分之零五','千万别信','someone often waits','第一','只有一处','一家说了','七上八下','她俩去了','一一核对'])assert.deepEqual([values(text),missing(text,'别的')],[[],[]],text);
 });

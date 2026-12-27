@@ -103,6 +103,13 @@ function countedBy(before:string,after:string):{of:Quantity['of'];lead:string;by
 const MARKS=new RegExp(['(?<=(?:^|[\\n。;；])\\s{0,4})(?:\\(\\d{1,2}\\)|\\d{1,2}(?:[.、)]))(?!\\s{0,2}\\d)','[\\[【]\\d{1,3}(?:\\s?[-,–]\\s?\\d{1,3}){0,9}[\\]】]',
   `(?:图|(?<![代发外填报列手仪])表|附件|(?<![关投])注)\\s?\\d{1,3}(?:[-.]\\d{1,3})?(?![\\d.]|\\s*(?:%|${COUNTED}|[${NUMERAL}]))`,'\\b(?:fig(?:ure|s)?\\.?|tables?|charts?|exhibits?|notes?|appendix|section|chapter|items?|pages?)\\s?\\d{1,3}(?:[-.]\\d{1,3})?\\b(?!\\s*(?:%|percent|[a-z]+illion))',
   '(?<![\\d:])(?:[01]?\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d)?(?![\\d:])',`(?:\\d{1,2}|[${NUMERAL}]{1,3})\\s?[点點](?:[钟鐘半]|\\s?(?:\\d{1,2}|[${NUMERAL}]{1,3})\\s?分)`,'\\b\\d{1,2}\\s?[ap]\\.?m\\b','(?<![\\d.])(?:[2-6]G|[23]D)(?![a-z])'].join('|'),'giu');
+/** "A 28-point gap" is said of shares, of a game and of an index, but "28 points to lead" and "28-point plans lead" of no gap at all. */
+const POINTS=/^[\s-]points?\b/iu,GAP_AFTER=(()=>{const gap='(?:gap|margin|advantage|deficit)\\b',word='(?!(?:to|or|and|but|that|which|who|in|on|at|of|for|from|by|with|as|will|would|can|could|may|it|is|was|are|were|the|an?)\\b)[a-z]+';
+  return new RegExp(`^[\\s-](?:point(?:\\s+${word}){0,2}\\s+(?:${gap}|(?<!s\\s+)lead\\b)|points\\s+${gap})`,'iu');})(),GAP_BEFORE=/\b(?:gap|lead|margin|advantage|deficit)\s+of\s+(?:(?:about|around|roughly|nearly|almost|some|just)\s+)?$/iu;
+const END='[。！？!?；;\\n]|(?<!\\b[A-Z])\\.\\s+(?=[A-Z"“(])',SENTENCE=new RegExp(END,'u'),SENTENCES=new RegExp(END,'gu'),SENTENCE_WITHIN=400;
+/** The signs around a number that are of its own sentence, or as many of them as anybody has to read. */
+const sentenceAround=(plain:string,{at,end}:Place):Place=>{const from=Math.max(0,at-SENTENCE_WITHIN),last=[...plain.slice(from,at).matchAll(SENTENCES)].at(-1),after=plain.slice(end,end+SENTENCE_WITHIN).search(SENTENCE);
+  return {at:last?from+last.index+last[0].length:from,end:end+(after<0?SENTENCE_WITHIN:after)};};
 /** What says roughly how many, or says it in a way that is not read here: 十几, 两三百, 三十多, 两年半, 一半, 伍万, twice. No value is guessed at. Every run has an end, or a source that is one long row of numerals would hold up everything. */
 const ROUGH=(()=>{
   const digit='[一二两兩三四五六七八九]',size='[十百千万萬亿億]',many=`(?:\\d{1,12}(?:\\.\\d{1,6})?|[${NUMERAL}]{1,9})`,formal='壹贰貳叁叄肆伍陆陸柒捌玖';
@@ -113,8 +120,9 @@ const ROUGH=(()=>{
 const TO=/^\s*(?:到|至|[-–—~～]|to)\s*(?:[$€£¥])?$/iu;
 type Found=Quantity&Place;
 type Rough=Place&{said:string;mark:boolean};
-/** `perTokens`: for how many tokens a price is said, and `inThem` the numbers read there: the 百万 of 每百万 token says how much the price is, and is no number of its own. */
-function scan(plain:string,{free,take}=pages(plain.length)):{numbers:Found[];rough:Rough[];perTokens:ReturnType<typeof forTokens>;inThem:Found[]}{
+/** `perTokens`: for how many tokens a price is said, and `inThem` the numbers read there: the 百万 of 每百万 token says how much the price is, and is no number of its own.
+ * `gaps`: numbers that may be so many percentage points as well as what they are among `numbers`, because two shares in the same sentence are just that far apart. */
+function scan(plain:string,{free,take}=pages(plain.length)):{numbers:Found[];rough:Rough[];perTokens:ReturnType<typeof forTokens>;inThem:Found[];gaps:Found[]}{
   const found:(Found&{lead:string;tail:string;size:number;over:number})[]=[],rough:Rough[]=[];
   for(const way of [MARKS,ROUGH])for(const {index:at,0:said} of plain.matchAll(way))if(free(at,at+said.length)){take(at,at+said.length);rough.push({said,at,end:at+said.length,mark:way===MARKS});}
   for(const [as,read,part] of WAYS)for(const match of plain.matchAll(as)){
@@ -139,7 +147,13 @@ function scan(plain:string,{free,take}=pages(plain.length)):{numbers:Found[];rou
     Object.assign(first,{value:near(first.value*last.size),unit:last.unit,of:last.of,said:`${first.said}${last.tail}`.trim(),tail:last.tail});}
   const perTokens=forTokens(plain),numbers:Found[]=[],inThem:Found[]=[];
   for(const {lead:_lead,tail:_tail,size:_size,over:_over,...number} of found)(perTokens.some(({at,end})=>number.at>=at&&number.end<=end)?inThem:numbers).push(number);
-  return {numbers,rough,perTokens,inThem};
+  const shares=numbers.filter(({unit,said})=>unit===PART&&!/[点點]|point|bp/iu.test(said)),gaps:Found[]=[];let first=0;
+  for(const number of numbers){
+    const {unit,value,at,end}=number;if(unit||value<=0||!POINTS.test(plain.slice(end,end+8))||!GAP_AFTER.test(plain.slice(end,end+60))&&!GAP_BEFORE.test(plain.slice(Math.max(0,at-40),at)))continue;
+    const around=sentenceAround(plain,number),apart=new Set<number>();while(first<shares.length&&shares[first]!.at<around.at)first++;
+    for(let index=first;index<shares.length&&shares[index]!.end<=around.end;index++)apart.add(near(shares[index]!.value*(shares[index]!.way<0?-100:100)));
+    if([...apart].some(share=>apart.has(near(share+value))))gaps.push({...number,value:near(value/100),unit:PART,of:null});}
+  return {numbers,rough,perTokens,inThem,gaps};
 }
 /** Everything a text says in numbers, in the order it stands there, those of its days as well. */
 export const numbersIn=(text:string):Quantity[]=>scan(legible(text)).numbers.map(({at:_at,end:_end,...number})=>number);
@@ -293,6 +307,8 @@ const comparable=(a:Counted,b:Counted)=>!(a.way>0&&b.way<0||a.way<0&&b.way>0)&&(
 /** In the plain unit where both have one, and else as they are written. */
 const inFull=(a:Counted,b:Counted):[number,number]=>{if(!a.unit||!b.unit)return [a.value,b.value];const [one,other]=sizesOf(a.unit,b.unit);return [near(a.value*one),near(b.value*other)];};
 const same=(a:Counted,b:Counted)=>{const [one,other]=inFull(a,b);return one===other&&comparable(a,b)&&!(a.way===-2&&b.way===0||b.way===-2&&a.way===0);};
+/** 28 个百分点, and not 28%: only this may be a gap of 28 points. */
+const inPoints=({said}:Pick<Quantity,'said'>)=>/百分点|percentage[ -]points?/iu.test(said);
 /** Those that none of these passages has, each once, by the words in which somebody will be asked for them. */
 export function notFound({words,amounts,spans,due}:Named,grounds:readonly Ground[]):string[]{
   const read=grounds.map(({text,publishedAt})=>readAll(text,publishedAt,true)),there:Day[]=read.flatMap(({days,also})=>[...days,...also]),books=read.some(item=>item.books);
@@ -303,7 +319,8 @@ export function notFound({words,amounts,spans,due}:Named,grounds:readonly Ground
   const counted=amounts.map(text=>{const plain=legible(text),[first]=scan(plain).numbers;return {number:first&&!inYears(plain,first.value)?[first]:[],rest:first?plain.slice(first.end):plain};});
   // This year is the year in which its passages came out, if that is one year.
   const [out,...others]=new Set(grounds.map(({publishedAt})=>publishedAt?.slice(0,4)??null)),cells=[...words,...counted.map(({rest})=>rest)],said=cells.map(text=>readAll(text,out&&!others.length?grounds[0]!.publishedAt:null,false)),missing:Quantity[]=[];
-  for(const number of [...said.flatMap(item=>item.numbers),...counted.flatMap(({number})=>number)])if(!among(numbers,number)&&!among(missing,number))missing.push(number);
+  const gaps=read.flatMap(item=>item.gaps);
+  for(const number of [...said.flatMap(item=>item.numbers),...counted.flatMap(({number})=>number)])if(!among(numbers,number)&&!(inPoints(number)&&among(gaps,number))&&!among(missing,number))missing.push(number);
   // 每千 token 3 美元 is a thousand times 每百万 token 3 美元. Where the price itself was held against one for so many tokens, that has been seen to.
   const all=[...said.flatMap(item=>item.numbers),...counted.flatMap(({number})=>number)],forMany=said.flatMap(item=>item.perTokens).filter(({value})=>{
     const priced=all.filter(({unit})=>unit?.per?.kind==='token'&&unit.per.size===value),bare={value,of:null,unit:null,way:0} as const;
@@ -403,7 +420,7 @@ export function maySay(said:string,quote:string,{text,publishedAt}:Ground):boole
   if(!asked.numbers.length&&!asked.days.length&&asked.perTokens.length)return asked.perTokens.every(({value})=>[...inside(there.perTokens),...inside(there.numbers),...inside(there.inThem)].some(other=>other.value===value));
   const amounts:Quantity[]=[...asked.numbers,...asked.days.flatMap(day=>inDay(day).map(count=>({...count,said:day.said,bare:count.value})))],told:Quantity[]=[...inside(there.numbers),...inside(there.inThem),...inside(there.days).flatMap(day=>inDay(day).map(count=>({...count,said:day.said,bare:count.value})))];
   const loose=inside(spokenIn(plain)),names=quote.match(/[、,，/&和与及]|\band\b/giu)?.length??0,above=SIZES_ABOVE.flatMap(([word,size])=>word.test(plain)?[size]:[]),[day]=asked.days;
-  if(amounts.some(number=>told.some(other=>canBe(number,other,above))||loose.some(other=>crosses(other,number)&&(other.of!==null||(other.share?[other.lo,other.or].includes(number.value):about(number.value,other.lo))))))return true;
+  if(amounts.some(number=>[...told,...inPoints(number)?inside(there.gaps):[]].some(other=>canBe(number,other,above))||loose.some(other=>crosses(other,number)&&(other.of!==null||(other.share?[other.lo,other.or].includes(number.value):about(number.value,other.lo))))))return true;
   if(!day&&amounts.length)return !told.length&&!loose.length&&!inside(there.rough).some(({mark})=>!mark)&&amounts.some(({value,of,unit,said})=>Number.isInteger(value)&&(value===0?/[没沒无無未]|\b(?:no|none|not|never)\b/iu.test(quote):value<=10&&names>=Math.min(value-1,2))&&!unit&&(of===null||of==='thing')&&!/倍$/u.test(said));
   if(!day){
     if(standsIn(words,as))return true;
