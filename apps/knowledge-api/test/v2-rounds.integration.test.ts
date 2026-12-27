@@ -44,7 +44,7 @@ function scripted(before:(step:keyof ClaimModels,text:string,signal:AbortSignal)
         return [{id:`n${index+1}` as ProposedClaim['id'],text:other??said!,kind:'fact',scope:null,happened:null,due:null,supports:[at] as ProposedClaim['supports'],opposes:[],because:[],
           old:mark==='事实'?null:{claim:known as `C${number}`,how:mark==='不对'?'against':'same'},drives:null,number:null,forecast:null,view:null}];})})),
       mend:step('mend',()=>'',()=>({claims:[],unknowns:[],commandPassages:[]})),compare:step('compare',()=>'',()=>({howCountedA:null,howCountedB:null,same:'unknown' as const,differsIn:[]})),
-      review:step('review',()=>'',({claims})=>claims.map(claim=>({claimId:claim.id as `n${number}`,verdict:'pass' as const,arrow:'not_an_arrow' as const,arrowQuote:null,mustFix:[],minor:[],missedOpposes:[],lookedAt:[]}))),
+      review:step('review',()=>'',({claims})=>claims.map(claim=>({claimId:claim.id as `n${number}`,verdict:'pass' as const,arrow:'not_an_arrow' as const,arrowQuote:null,mustFix:[],minor:[],missedOpposes:[],numbers:[],lookedAt:[]}))),
       recheck:step('recheck',()=>'',()=>assert.fail('there is no arrow here')),
     };}});
   return {models,seen};

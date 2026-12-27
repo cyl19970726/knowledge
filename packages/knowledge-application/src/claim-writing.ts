@@ -4,6 +4,8 @@ import {ClaimDraftSchema,ClaimKindSchema,DriveDirectionSchema,SourceFeaturesSche
   type Actor,type Cite,type Claim,type ClaimRef,type Source} from '@commerce/knowledge-contracts/v2';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {claimFingerprint,groundsOf,type ClaimSubmission,type WrittenClaim} from './claims.ts';
+import {maySay,notFound,type Named} from './quantities.ts';
+import {MONEY_IN_FRONT} from './units.ts';
 
 /** S1, S2 … stand for sources and C1, C2 … for claims on the ledger, so a model never copies an id. `S1 p3` is one passage. */
 const At=z.string().regex(/^S[1-9]\d* p[1-9]\d*$/),Known=z.string().regex(/^C[1-9]\d*$/),Fresh=z.string().regex(/^n[1-9]\d*$/);
@@ -42,6 +44,8 @@ export const VerdictSchema=z.object({
   mustFix:z.array(Finding.extend({what:z.string(),changeTo:z.string()})),
   minor:z.array(z.object({what:z.string(),at:At})),
   missedOpposes:z.array(Finding.extend({claim:Known.nullable()})),
+  /** One line for every number and day that a program could not find. No passage and an empty quote mean that the sources do not have it. */
+  numbers:z.array(z.object({said:z.string(),at:At.nullable(),quote:z.string()})),
   lookedAt:z.array(At),
 });
 export type Verdict=z.infer<typeof VerdictSchema>;
@@ -49,7 +53,7 @@ export const ReviewSchema=z.object({verdicts:z.array(VerdictSchema)});
 const readable=<T>(schema:z.ZodType<T>)=>z.array(z.unknown()).catch([]).transform(list=>list.flatMap(raw=>{const {success,data}=schema.safeParse(raw);return success?[data]:[];}));
 /** What can still be read of a line with a bad cell. That cell is a misfit, so the line lets nothing through, but what it holds against the claim counts. */
 const TornVerdictSchema=z.object({claimId:Fresh,verdict:VerdictSchema.shape.verdict.catch('fix'),arrow:VerdictSchema.shape.arrow.catch('not_an_arrow'),arrowQuote:VerdictSchema.shape.arrowQuote.catch(null),
-  mustFix:readable(VerdictSchema.shape.mustFix.element),minor:readable(VerdictSchema.shape.minor.element),missedOpposes:readable(VerdictSchema.shape.missedOpposes.element),lookedAt:readable(At)});
+  mustFix:readable(VerdictSchema.shape.mustFix.element),minor:readable(VerdictSchema.shape.minor.element),missedOpposes:readable(VerdictSchema.shape.missedOpposes.element),numbers:readable(VerdictSchema.shape.numbers.element),lookedAt:readable(At)});
 /** Where two numbers may differ: the cells of a number and how far its claim reaches. `revised`: one of them was corrected later, which is no other way of counting. */
 const DifferenceSchema=z.enum(['of','unit','scope','period','howCounted','revised']);
 export const ComparisonSchema=z.object({howCountedA:z.string().nullable(),howCountedB:z.string().nullable(),same:z.enum(['yes','no','unknown']),differsIn:z.array(DifferenceSchema)});
@@ -134,8 +138,8 @@ export function quoteIsThere(quote:string,passage:string|undefined):boolean{cons
 /** Something to mend, in words for the writer. `at` and `quote` are null when a program found it, or when the sources simply do not have it. */
 export interface Problem {what:string;changeTo:string|null;at:string|null;quote:string|null}
 /** Something a reviewer said that does not count. For the record only: the writer never sees it. */
-export interface VoidFinding {part:'verdict'|'must_fix'|'arrow'|'missed_opposes';what:string;at:string|null;quote:string;
-  why:'no_such_passage'|'quote_not_there'|'looked_nowhere'|'holds_commands'|'said_twice'|'contradicts_itself'|'unreadable'}
+export interface VoidFinding {part:'verdict'|'must_fix'|'arrow'|'missed_opposes'|'number';what:string;at:string|null;quote:string;
+  why:'no_such_passage'|'quote_not_there'|'looked_nowhere'|'holds_commands'|'said_twice'|'contradicts_itself'|'unreadable'|'left_out'|'not_asked'|'another_number'}
 export interface Judgement {
   /** `again`: what is left does not carry the verdict, so nobody has checked this claim yet. What did count is in `against` all the same. */
   outcome:'pass'|'mend'|'again';problems:Problem[];
@@ -144,10 +148,24 @@ export interface Judgement {
   void:VoidFinding[];
 }
 /** What a verdict is held against: the draft as it would be stored, not what the writer handed in. `statedIn` is null when it is no arrow. */
-export interface Checked {supports:readonly string[];statedIn:readonly string[]|null}
-export function checkedAs({supports,drives}:Pick<WrittenClaim,'supports'|'drives'>,desk:Pick<Desk,'at'>):Checked{
-  const labels=(cites:readonly Cite[])=>cites.flatMap(cite=>desk.at(cite)??[]);
-  return {supports:labels(supports),statedIn:drives&&(drives.direction==='pushes'||drives.direction==='holds_back')?labels(drives.statedIn??[]):null};
+export interface Checked {supports:readonly string[];statedIn:readonly string[]|null;
+  /** Its numbers and days that a program found in none of the passages that have to carry them, and those passages. */
+  unsaid:readonly string[];own:readonly string[]}
+type Spoken=Pick<WrittenClaim,'text'|'scope'|'number'|'forecast'|'drives'|'times'>;
+/** Everything in which a claim can say a number or a day. What stands in a cell is as good as said, and what was sent back in a sentence would else come back in a cell. What makes a number larger often stands in its unit: 80 and 万箱. */
+function namedIn({text,scope,number,forecast,drives,times}:Spoken):Named{
+  const [money='']=number?MONEY_IN_FRONT.exec(number.unit)??[]:[],unit=number?.unit.slice(money.length)??'';
+  return {words:[text,scope,number?.of,number?.howCounted,drives?.from.name,drives?.to.name,forecast?.lookAt,forecast?.countsAsTrue,forecast?.countsAsFalse].flatMap(cell=>cell??[]),spans:[times.happened,number?.period].flatMap(span=>span??[]),due:times.due,
+    amounts:[...number?[`${money.trim()}${number.value}${/^[a-z]/iu.test(unit)?' ':''}${unit}`]:[],...typeof forecast?.saidOdds==='number'?[String(forecast.saidOdds)]:[]]};
+}
+/** `beneath`: the claims it leans on, and those beneath them. An explanation and a forecast may take a number from the passages behind those, but not from their words alone: nobody may have looked for it there. */
+export function checkedAs(draft:Spoken&Pick<WrittenClaim,'supports'|'view'|'kind'|'replaces'>,desk:Pick<Desk,'at'|'text'|'source'|'claims'>,beneath:readonly Pick<WrittenClaim,'supports'|'view'|'drives'>[]=[]):Checked{
+  const {supports,drives,kind,replaces}=draft,labels=(cites:readonly Cite[])=>[...new Set(cites.flatMap(cite=>desk.at(cite)??[]))];
+  // The words of the library with more behind them: the new passages have to say the same, for the old ones did already.
+  const before=replaces&&(replaces.why==='more_support'||replaces.why==='more_opposition')?desk.claims().find(({claim})=>claim.version===replaces.claim.version)?.claim:undefined;
+  const behind=labels(without(groundsOf(draft),before?groundsOf(before):[])),own=[...new Set([...behind,...kind==='explanation'||kind==='forecast'?beneath.flatMap(claim=>labels(groundsOf(claim))):[]])];
+  return {supports:labels(supports),statedIn:drives&&(drives.direction==='pushes'||drives.direction==='holds_back')?labels(drives.statedIn??[]):null,
+    unsaid:before&&!behind.length?[]:notFound(namedIn(draft),own.map(at=>({text:desk.text(at)!,publishedAt:desk.source(at)!.publishedAt}))),own};
 }
 export const bothWays=(at:string,quote:string|null):Problem=>({what:`${at} 既撑着这句，又和它说反了`,changeTo:null,at,quote});
 /** Each of them once. */
@@ -155,9 +173,9 @@ export const distinct=<T>(items:readonly T[]):T[]=>[...new Map(items.map(item=>[
 /**
  * A program reads all that was said of one claim: a finding counts when its words stand in the passage it names, whatever else is wrong with the lines.
  * Only a pass can be void as a whole: when a finding does not count, when one line lets through what another may not, or when a line speaks against
- * itself. `unreadable`: something else was said that may have been about this claim, and nobody can tell what.
+ * itself, or when a number that no program found is not shown either. `unreadable`: something else was said that may have been about this claim, and nobody can tell what.
  */
-export function judgeVerdict({supports,statedIn}:Checked,said:readonly Verdict[],desk:Pick<Desk,'text'|'distrusted'>,unreadable=false):Judgement{
+export function judgeVerdict({supports,statedIn,unsaid,own}:Checked,said:readonly Verdict[],desk:Pick<Desk,'text'|'distrusted'|'source'>,unreadable=false):Judgement{
   const problems:Problem[]=[],against:Judgement['against']=[],void_:VoidFinding[]=[],[only]=said;
   const noPass=(why:VoidFinding['why'])=>{void_.push({part:'verdict',what:said.map(item=>item.verdict).join(', '),at:null,quote:'',why});};
   // What cannot be read may be the line that sends it back, whatever the others say.
@@ -176,6 +194,17 @@ export function judgeVerdict({supports,statedIn}:Checked,said:readonly Verdict[]
     for(const finding of verdict.missedOpposes){const why=flaw(finding),{at,quote,claim:known}=finding;
       if(why)void_.push({part:'missed_opposes',what:'',at,quote,why});
       else{against.push({at,claim:known});if(supports.includes(at))problems.push(bothWays(at,quote));}}
+    const left=new Map(unsaid.map(as=>[sentenceOf(as),as])),asked=new Map(left);
+    for(const {said:named,at,quote} of verdict.numbers){
+      const as=asked.get(sentenceOf(named)),absent=quote.trim()==='';left.delete(sentenceOf(named));
+      // Nobody asked for this one, because it is there.
+      if(as===undefined&&!absent)continue;
+      const why=as===undefined?'not_asked' as const:absent?own.every(passage=>looked.includes(passage))?null:'looked_nowhere' as const
+        :at===null||!own.includes(at)?'no_such_passage' as const:flaw({at,quote})??(maySay(as,quote,{text:desk.text(at)!,publishedAt:desk.source(at)!.publishedAt})?null:'another_number' as const);
+      if(why)void_.push({part:'number',what:as??named,at,quote,why});
+      else if(absent)problems.push({what:`“${as}”，${own.join('、')||'它靠的段'} 里没有`,changeTo:'照原文写；原文没有的数和日子不写。写了 same 的，这几段说的不是那件事，就别写 same',at:null,quote:null});
+    }
+    for(const as of left.values())void_.push({part:'number',what:as,at:null,quote:'',why:'left_out'});
     if(statedIn&&verdict.arrow==='stated'){
       const quoted=verdict.arrowQuote,why=!quoted?'quote_not_there' as const:statedIn.length&&!statedIn.includes(quoted.at)?'no_such_passage' as const:flaw(quoted);
       if(why)void_.push({part:'arrow',what:'stated',at:quoted?.at??null,quote:quoted?.quote??'',why});else arrowHolds=true;
@@ -228,10 +257,16 @@ const cellsOf=({kind,scope,happened,due,drives,number,forecast,view}:Beside):Rec
   ...kind==='forecast'?{看什么:forecast?.lookAt,去哪看:forecast?.where,怎样算对:forecast?.countsAsTrue,怎样算错:forecast?.countsAsFalse,谁说的:forecast?.saidBy,说有几成:forecast?.saidOdds?.toString()}:{},
   ...kind==='view'?{谁说的:view?.saidBy}:{},
 }).flatMap(([name,value])=>{const said=sentenceOf(value??'');return said?[[name,said]]:[];}));
-/** Its writer calls it the same as an old one, copies the words and has no passage to add: all it can bring is what stands beside them. So it is held against the library like any other. */
-export function addsNothing({text,old,supports,opposes}:ProposedClaim,desk:Pick<Desk,'cite'|'claim'>):boolean{
-  const same=old?.how==='same'?desk.claim(old.claim):undefined;if(!same||sentenceOf(same.text)!==sentenceOf(text))return false;
-  return without([...supports,...opposes].flatMap(at=>desk.cite(at)??[]),[...groundsOf(same),...same.opposes]).length===0;
+/**
+ * Its writer calls it the same as an old one, copies the words and has no passage to add: all it can bring is what stands beside them. So it is held against
+ * the library like any other. Its writer was told to name new passages only, so where it names none it stands on those of the old one.
+ */
+export function heldAsNew(proposed:ProposedClaim,desk:Pick<Desk,'at'|'cite'|'claim'|'distrusted'>):ProposedClaim{
+  const {text,old,supports,opposes,drives}=proposed,same=old?.how==='same'?desk.claim(old.claim):undefined;
+  if(!same||sentenceOf(same.text)!==sentenceOf(text)||without([...supports,...opposes].flatMap(at=>desk.cite(at)??[]),[...groundsOf(same),...same.opposes]).length)return proposed;
+  const those=(own:readonly string[]|null|undefined,cites:readonly Cite[])=>own?.length?own:cites.flatMap(cite=>{const at=desk.at(cite);return at===undefined||desk.distrusted(at)?[]:[at];});
+  return {...proposed,old:null,supports:those(supports,same.supports) as ProposedClaim['supports'],
+    drives:drives&&same.drives?.statedIn?{...drives,statedIn:those(drives.statedIn,same.drives.statedIn) as typeof drives.statedIn}:drives};
 }
 /** A claim of the library in the same words that nothing here speaks against, and what this one says beside them that it does not. */
 export interface Alike {claim:Claim;more:string[]}
@@ -337,14 +372,15 @@ const MONEY='(?:(?:us|hk|nt|[acs])?\\p{Sc}|\\b(?:usd|eur|gbp|cny|rmb|jpy|hkd))',
 /** What is counted, without how many of them go into one. */
 const bareUnit=(text:string)=>plain(text.normalize('NFKC').trim().replace(SIZE,''));
 const TIMES:Readonly<Record<string,number>>={十:10,百:100,千:1e3,万:1e4,萬:1e4,亿:1e8,億:1e8,吉:1e9,hundred:100,thousand:1e3,million:1e6,mn:1e6,mln:1e6,m:1e6,billion:1e9,bn:1e9,bln:1e9,b:1e9,trillion:1e12,tn:1e12,trn:1e12,t:1e12,k:1e3,kn:1e3,g:1e9,p:1e15};
-/** How many of them there are, with the size that went into the unit: 5 万箱 and 50 千箱 are 50,000, and 100 MW is not 100 GW. */
+/** How many of them there are, with the size that went into the unit: 5 万箱 and 50 千箱 are 50,000, and 100 MW is not 100 GW. What stands under the stroke makes it smaller: 5 元/千克 are 0.005 元/克. */
 function allOf({value,unit}:{value:number;unit:string}):number{
-  const text=unit.normalize('NFKC').trim(),size=[...text.matchAll(SIZE)].reduce((size,{0:sign,index})=>{
+  const text=unit.normalize('NFKC').trim(),under=text.search(/[/每]|\bper\b/iu),size=[...text.matchAll(SIZE)].reduce((all,{0:sign,index})=>{
+    const times=(size:number)=>under>=0&&index>under?all/size:all*size;
     const rest=text.slice(index+sign.length),name=sign.toLowerCase().replace(/(?<=hundred|thousand|illion)s$/u,'');
     // 兆 is a million in 兆瓦, and a million millions of money. Ki and Mi go by 1,024, and mW is a thousandth.
-    if(sign==='兆')return size*(/^\p{Script=Han}{0,3}[元圆圓円币幣]/u.test(rest)?1e12:1e6);
-    if(/^[kmgtp]i$/u.test(name))return size*1024**('kmgtp'.indexOf(name[0]!)+1);
-    return size*(sign==='m'&&/^(?:wh?|hz)/iu.test(rest)?1e-3:TIMES[name]!);
+    if(sign==='兆')return times(/^\p{Script=Han}{0,3}[元圆圓円币幣]/u.test(rest)?1e12:1e6);
+    if(/^[kmgtp]i$/u.test(name))return times(1024**('kmgtp'.indexOf(name[0]!)+1));
+    return times(sign==='m'&&/^(?:wh?|hz)/iu.test(rest)?1e-3:TIMES[name]!);
   },1);
   return Number((value*size).toPrecision(12));
 }
