@@ -234,6 +234,8 @@ export async function publishClaim({draft:handedIn,searchedAgainst,reviewedBy,re
     if(!old)refuse('CLAIM_REPLACED_UNKNOWN',`No version ${version} is on the ledger`);
     if(old.replacedBy)refuse('CLAIM_ALREADY_REPLACED',`Version ${version} was already replaced by ${old.replacedBy.version}`,409);
     if(old.kind!==draft.kind)refuse('CLAIM_REPLACED_KIND',`A ${old.kind} claim cannot become a ${draft.kind} claim`);
+    // What leans on a forecast that came true goes on to lean on its new version, which would then hold itself up.
+    if(old.state==='came_true'&&under.some(claim=>keyOf(claim)===keyOf(old)))refuse('CLAIM_LEANS_ON_REPLACED','What this claim leans on rests on the claim it replaces');
     if(why==='more_support'){if(!saysTheSame(old,draft))refuse('CLAIM_NOT_MORE_SUPPORT','More support means the same words and cells, no support lost, and nothing else moved');}
     else if(why==='more_opposition'){if(!saysTheSameAgainstMore(old,draft))refuse('CLAIM_NOT_MORE_OPPOSITION','More opposition means the same words and cells, no support lost, and at least one more passage against them');}
     else if(why==='less_support'){
