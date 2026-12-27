@@ -179,8 +179,8 @@ dbTest('the same key answers the same and stores once; another version, another 
   await stored(send,'finder',{...body,source:same,title:'合成的另一个标题'});assert.deepEqual((await send('finder','putBack',body,{key})).body.data,first.body.data);
   assert.equal((await readBack(send,'finder',ref)).title,'合成的另一个标题','a late repeat does not bring the old title back');
 
-  const now=await everything(pool),blind=(over:object={},version='合成的另一个叫法')=>send('finder','putBack',{...body,source:{...source,externalIdentity:{...source.externalIdentity,externalVersion:version},...over}});
-  for(const again of [send('finder','putBack',body),blind()])assert.deepEqual((await again).body.data.sourceRef,ref,'the same words again need not say which version is there');
+  const now=await everything(pool),blind=(over:object={},version='合成的另一个叫法')=>send('finder','putBack',{...body,title:'合成的另一个标题',source:{...source,externalIdentity:{...source.externalIdentity,externalVersion:version},...over}});
+  for(const again of [blind({},source.externalIdentity.externalVersion),blind()])assert.deepEqual((await again).body.data.sourceRef,ref,'the same words again need not say which version is there');
   assert.deepEqual(await everything(pool),now,'and make no new one');
   const other=await blind({custody:{mode:'managed_copy',text:`${TEXT}。`},contentDigest:sourceOf(`${TEXT}。`).contentDigest});
   assert.deepEqual([other.status,other.body.code,other.body.retryable,other.body.message.includes(ref.versionId)],[409,'SOURCE_HEAD_CONFLICT',false,true],'other words do, and hear which one it is');
