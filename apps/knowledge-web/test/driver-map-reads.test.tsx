@@ -379,7 +379,9 @@ test('while a day is read, another day can still be picked: on a phone the map r
   const [waits, bar] = [layers('.dm-wait'), layers('.dm-time')];
   assert.ok(waits.length > 0 && bar.length > 0);
   assert.ok(Math.max(...waits) < Math.min(...bar), `${waits} under ${bar}`);
+  assert.deepEqual(layers('.dm-day'), [], 'what holds the map has no layer of its own to lift all of it over the bar');
   // The word about waiting stays on the screen, however long the map is.
+  assert.match(css, /^\.dm:not\(\[data-wide\]\) \.dm-wait \{ place-items: start center; \}$/m);
   assert.match(css, /^\.dm:not\(\[data-wide\]\) \.dm-wait \.dm-kind \{ position: sticky; top: 40dvh; \}$/m);
 });
 
