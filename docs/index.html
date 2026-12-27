@@ -2201,16 +2201,17 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 </tbody>
 </table></div>
 <ul>
-<li><strong>怎么答</strong>：一个模型把问题拆成最多 5 点；程序一点一点去搜原文、挑判断；第二个模型照着写；程序先核一遍，第三个模型再审；不过的退回去改一次，还不过就删。平常叫 3 次模型，最多 5 次。写的和审的是两个型号。</li>
-<li><strong>一句一个出处</strong>：每句都带着段号或判断号，两样都没有的当场删。写的人还要从那一段抄一小截原话，抄得不对也不算。句子里的数和日期，它靠的原文和判断里要找得到。</li>
+<li><strong>怎么答</strong>：一个模型把问题拆成最多 5 点；程序一点一点去搜原文、挑判断；再叫模型照着写；程序先核一遍，换一个型号的模型再审；不过的退回去改一次，还不过就删。平常叫 3 次模型，最多 5 次。拆问题的和审的默认是同一个型号；写的和审的一定是两个，看的是真正答话的型号，<code>KNOWLEDGE_REVIEW_SAME_MODEL_SPACES</code> 放不开这一条，撞上了退 <code>ANSWER_SAME_MODEL</code>。</li>
+<li><strong>一句一个出处</strong>：每句都带着段号或判断号，两样都没有的当场删。写的人还要从那一段抄一小截原话，抄得不对也不算。句子里的数和日期，它靠的原文和判断里要找得到。原文写“去年、上个月、昨天”的，程序按那份原件发的日子算成年月日再对；句子里还留着这种词，就退回去写明年月。</li>
 <li><strong>预测、计划、看法照原样说</strong>：点名了一条预测或看法，或者句子里的数正是那条预测算对的数，句子里就要有说的人的名字，这个由程序查。同一段里还有别人的预测或看法的，程序分不清，摆给审的模型看，问它这句是不是把那些写成了已经发生的事：答是，退回去改；说不准，句子留着，<code>warnings</code> 里写明那一段里有谁的预测。原文带着“如果”的，句子里也要有。</li>
-<li><strong>答没答全由程序数</strong>：每一点都有一句答全的、翻到的判断里又没有还争着的，才是 <code>answered</code>。缺的一条一条写在 <code>missing</code> 里，并配一道现成的题（<code>questionDrafts</code>），原样送给 <code>/put-question</code> 就能放进账里。它自己不放题，也不往库里写判断。</li>
+<li><strong>答没答全由程序数</strong>：每一点都有一句答全的、翻到的判断里又没有还争着的，才是 <code>answered</code>。缺的一条一条写在 <code>missing</code> 里，写明是没找到、使用规矩不让给模型看、翻到了没答到，还是写出来没过审，并配一道现成的题（<code>questionDrafts</code>），原样送给 <code>/put-question</code> 就能放进账里。它自己不放题，也不往库里写判断。</li>
 <li><strong>谁在问，看登录的身份</strong>：身份是人的，走给人留的那份额度；别的都走库自己的那份。话里自称是人没有用。</li>
-<li><strong>能给模型看的才上桌</strong>：使用规矩不在 <code>KNOWLEDGE_MODEL_DISCLOSURE_RIGHTS_POLICY_IDS</code> 里的原件，不给模型看，靠它的判断也不说。有几份没用上，写在 <code>warnings</code> 里，不说是哪几份。</li>
+<li><strong>能给模型看的才上桌</strong>：使用规矩不在 <code>KNOWLEDGE_MODEL_DISCLOSURE_RIGHTS_POLICY_IDS</code> 里的原件，不给模型看，靠它的判断也不说；它们也不占位子，排在后面的照样轮得到。有几份没用上，写在 <code>warnings</code> 里，不说是哪几份。</li>
 <li><strong>原文里夹着写给模型的命令</strong>，那一段就不能靠，<code>warnings</code> 里说一句。</li>
 <li><strong>问过去的一天</strong>（<code>asOf</code>）：只用那天站着的判断和它们引的原文，不另外搜。</li>
-<li><strong><code>budget</code></strong>：<code>maxModelCalls</code> 不到 3 退 <code>ASK_BUDGET_TOO_SMALL</code>，不到 5 就不改第二次；<code>maxMoney</code> 只收美元；<code>deadline</code> 过了退 <code>ASK_DEADLINE_PASSED</code>。不填也最多等 9 分钟。</li>
-<li><strong>同一个幂等键</strong>：答好了就回存着的那一份，不重算；答案看过的原件里有一份后来撤回了、或者不让他看了，退 <code>ANSWER_SOURCE_CLOSED</code>，换个新键重问。正在答，退 <code>ASK_STILL_RUNNING</code>，过一会儿原样再送。中途坏了，原样再送就重来一遍。同一个键换了问题，退 <code>IDEMPOTENCY_CONFLICT</code>。</li>
+<li><strong><code>budget</code></strong>：<code>maxModelCalls</code> 不到 3 退 <code>ASK_BUDGET_TOO_SMALL</code>，不到 5 就不改第二次；<code>maxMoney</code> 只收美元，用本机命令的时候不起作用（现在 <code>/ask</code> 只有本机命令能开）；<code>deadline</code> 过了，又没有存好的答案，退 <code>ASK_DEADLINE_PASSED</code>。不填也最多等 9 分钟。管的是一趟；<code>cost</code> 是同一个键几趟加起来的。</li>
+<li><strong>同一个幂等键</strong>：答好了就回存着的那一份，过了 <code>deadline</code> 也回，不重算；答案看过的原件里有一份后来撤回了、或者不让他看了，退 <code>ANSWER_SOURCE_CLOSED</code>，换个新键重问。正在答，退 <code>ASK_STILL_RUNNING</code>，过一会儿原样再送。中途坏了，原样再送就重来一遍。正写着的时候有一份原件撤回了，不再给模型看，也不交答案，退 <code>ANSWER_SOURCE_CLOSED</code>。同一个键换了问题，退 <code>IDEMPOTENCY_CONFLICT</code>。</li>
+<li><strong>“今天”按 UTC 算</strong>：问“昨天、上个月”，在半夜和月头差几个小时就会差一天、一个月，写明年月日最稳。</li>
 <li><strong><code>conversationId</code> 现在不起作用</strong>：每一问单独答，不接上一句，<code>warnings</code> 里会说。</li>
 <li>程序认不出所有的错：计划被写成了事实、审的模型也没看出来，就会漏过去。要紧的，点开出处对一眼。</li>
 </ul>
@@ -3567,7 +3568,7 @@ make docs-knowledge-check
 </tr>
 <tr>
 <td><code>KNOWLEDGE_CLAUDE_LOCAL_MODELS</code></td>
-<td>按角色换模型，只收全名 <code>claude-haiku-5-5</code> 和 <code>claude-sonnet-5-6</code>，例如 <code>ask=claude-sonnet-5-6</code>；写简称启动就报错，错误里有该填的全名。审稿 <code>review_agent</code>、提判断 <code>claim_write</code>、画箭头的再审一道 <code>arrow_review</code>，答问题时拆问题的 <code>ask_split</code>、审句子的 <code>ask_review</code>，默认用 <code>claude-sonnet-5-6</code>；其余用 <code>claude-haiku-5-5</code>，填每段听谁说的 <code>source_read</code>、比数法 <code>number_compare</code>、审判断 <code>claim_review</code>、答问题的 <code>ask_write</code> 也在里面。写页和审稿、提判断和审判断、答问题和审句子，哪一对设成同一个，启动就报错，除非这个进程管的每个分库都写在下面的 <code>KNOWLEDGE_REVIEW_SAME_MODEL_SPACES</code> 里。审判断和画箭头的再审一道也不能是同一个，分库放开了也不行。</td>
+<td>按角色换模型，只收全名 <code>claude-haiku-5-5</code> 和 <code>claude-sonnet-5-6</code>，例如 <code>ask=claude-sonnet-5-6</code>；写简称启动就报错，错误里有该填的全名。审稿 <code>review_agent</code>、提判断 <code>claim_write</code>、画箭头的再审一道 <code>arrow_review</code>，答问题时拆问题的 <code>ask_split</code>、审句子的 <code>ask_review</code>，默认用 <code>claude-sonnet-5-6</code>；其余用 <code>claude-haiku-5-5</code>，填每段听谁说的 <code>source_read</code>、比数法 <code>number_compare</code>、审判断 <code>claim_review</code>、答问题的 <code>ask_write</code> 也在里面。写页和审稿、提判断和审判断，哪一对设成同一个，启动就报错，除非这个进程管的每个分库都写在下面的 <code>KNOWLEDGE_REVIEW_SAME_MODEL_SPACES</code> 里。审判断和画箭头的再审一道、答问题和审句子，这两对也不能是同一个，分库放开了也不行。</td>
 </tr>
 <tr>
 <td><code>KNOWLEDGE_CLAUDE_LOCAL_COMMAND</code></td>

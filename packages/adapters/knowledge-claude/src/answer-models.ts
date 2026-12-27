@@ -35,6 +35,6 @@ export function createClaudeAnswerModels(portFor:(role:AnswerRole)=>ClaudeModelP
     split:({question,today},call)=>ask('split',SPLIT_PROMPT,SplitSchema,undefined,asked(question,today),call),
     write:({question,today,desk,points,returned},call)=>ask('write',returned.length?ANSWER_MEND_PROMPT:ANSWER_PROMPT,WrittenSchema,laidOut(desk),
       `${task(question,today,desk,points)}${returned.length?`\n\n退回来的：\n${returned.map(({sentence,problems})=>`${sentenceOf(sentence)}\n${problems.map(problem=>`- ${escape(problem)}`).join('\n')}`).join('\n\n')}`:''}`,call),
-    review:({question,today,desk,points,sentences},call)=>ask('review',ANSWER_REVIEW_PROMPT,AnswerReviewSchema,laidOut(desk),`${task(question,today,desk,points)}\n\n要审的句子：\n${sentences.map(item=>sentenceOf(item,others(item))).join('\n\n')}`,call),
+    review:({question,today,desk,points,sentences,left},call)=>ask('review',ANSWER_REVIEW_PROMPT,AnswerReviewSchema,laidOut(desk),`${task(question,today,desk,points)}${left.length?`\n\n已经记下、这次不答的几点：\n${left.map(asks=>`- ${escape(asks)}`).join('\n')}`:''}\n\n要审的句子：\n${sentences.map(item=>sentenceOf(item,others(item))).join('\n\n')}`,call),
   };
 }

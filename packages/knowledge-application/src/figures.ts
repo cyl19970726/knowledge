@@ -48,8 +48,10 @@ function plainOf(text:string):string{
     .replace(QUARTER,(_,first,second,third)=>` ${first?1:second?2:third?3:4}季度 `).replace(WORDS,(_,tens,one,alone)=>SPELT+(tens?(TENS.indexOf(tens)+2)*10+ONES.indexOf(one)+1:ONES.indexOf(alone)+1)).replace(ORDINAL,(_,word)=>SPELT+(ORDINALS.indexOf(word)+1))
     .replace(/\u2060?(?<![\d.,])(\d{1,2})\shundred(?![a-z])(?:\sand\s\u2060?(\d{1,2})(?!\d))?/gu,(_,number,rest)=>`${Number(number)*100+Number(rest??0)}`).replace(/\u2060?(?<![\d.,])(\d{1,2})[\s-]decades?(?![a-z])/gu,(_,number)=>`${Number(number)*10}年 `).replace(/(?<![a-z])decade(?![a-z])/gu,' 10年 ')
     .replace(/(?<=\d)[\s-]years?(?![a-z]|[\s-]old)/gu,'年 ').replace(/(?<!\d)((?:19|20)\d{2})\s?(?=财年|财政年度|[上下]半年)/gu,' $1年 ')
-    .replace(/(?<![a-z0-9])q([1-4])(?![a-z0-9])/gu,' $1季度 ').replace(/(?<![a-z0-9.])([1-4])q(\d{2})(?![a-z0-9])/gu,' 20$2年$1季度 ')
+    .replace(/(?<![a-z0-9.])(?:20(\d{2})\s?|(\d{2}))q([1-4])(?![a-z0-9])/gu,(_,full,short,quarter)=>` 20${full??short}年${quarter}季度 `).replace(/(?<![a-z0-9])q([1-4])(?![a-z0-9])/gu,' $1季度 ').replace(/(?<![a-z0-9.])([1-4])q(\d{2})(?![a-z0-9])/gu,' 20$2年$1季度 ')
     .replace(/(?<![a-z0-9])(?:[fc]y\s?(?:20)?|[12]h(?:20)?)(\d{2})e?(?![a-z0-9])/gu,' 20$1年 ');
+  // Q1 2026 comes out as 2026Q1 does.
+  plain=plain.replace(/([1-4])季度[\s']*(20\d{2}|(?<=')\d{2})(?![\d年]|[.,]\d)/gu,(_,quarter,year)=>` 20${year.slice(-2)}年${quarter}季度 `);
   MONTHS.forEach(({dayFirst,dayLast,alone},index)=>{plain=plain.replace(dayFirst,` ${index+1}月$1日 `).replace(dayLast,(_,from,to)=>` ${index+1}月${from}日 ${to?`${to}日 `:''}`).replace(alone,` ${index+1}月 `);});
   plain=plain.replace(/(?<![\d.])(\d{4})([-/.])(\d{1,2})\2(\d{1,2})(?!\d)/gu,'$1年$3月$4日').replace(/(?<![\d.])((?:19|20)\d{2})[-/.](0[1-9]|1[0-2])(?!\d|\s?[十百千万亿%$]|\s?(?:thousand|million|billion|trillion))/gu,'$1年$2月');
   // 5-6月 speaks of two months, 1、2、3日 of three days, and $90-95 billion twice of billions.
@@ -94,6 +96,25 @@ export function figuresIn(text:string):Figure[]{
   }
   return figures;
 }
+
+/** Words that say when, counted from the day a text came out: how many years, months, quarters or days from there. */
+const FROM_THERE:[RegExp,number,number,number,number][]=[
+  [/(?<![以目之此当从])前年/u,-2,0,0,0],[/(?<!过)去年|(?<!以)上年|(?<![a-z])(?:last year|a year (?:ago|earlier)|year-earlier)/iu,-1,0,0,0],[/(?<![说声证表])明年|(?<![未近历将从本原以往])来年|(?<![a-z])next year/iu,1,0,0,0],[/(?<![以之今最])后年/u,2,0,0,0],
+  [/(?<!以)上个?月|(?<![a-z])last month/iu,0,-1,0,0],[/(?<!以)下个?月|(?<![a-z])next month/iu,0,1,0,0],[/(?<!以)上个?季|(?<![a-z])last quarter/iu,0,0,-1,0],[/(?<!基)本季|这个?季|(?<![a-z])this quarter/iu,0,0,0,0],[/(?<!以)下个?季|(?<![a-z])next quarter/iu,0,0,1,0],
+  [/(?<![以目之此当从])前[天日]/u,0,0,0,-2],[/昨[天日晚夜]|(?<![a-z])yesterday/iu,0,0,0,-1],[/(?<![说声证表])明[天日]|(?<![a-z])tomorrow/iu,0,0,0,1],[/(?<![以之今天最])后天/u,0,0,0,2]];
+/** The same said in full, so that 去年 in a text of June 2026 bears out 2025 年. */
+export function saidInFull(text:string,publishedAt:string|null):string[]{
+  const found=/^(\d{4})-(\d{2})-(\d{2})/.exec(publishedAt??''),ends=[...(/年[底末]|(?<![a-z])(?:year[- ]end|end of (?:the|this|last|next) year)/iu.test(text)?['12月']:[]),.../年初/u.test(text)?['1月']:[]];
+  if(!found)return ends;
+  const [year,month,day]=found.slice(1).map(Number) as [number,number,number];
+  return [...ends,...FROM_THERE.flatMap(([words,years,months,quarters,days])=>{
+    if(!words.test(text))return [];
+    if(years)return [`${year+years}年`];
+    const at=new Date(Date.UTC(year,months||quarters?month-1+months+quarters*3:month-1,months||quarters?1:day+days)),y=at.getUTCFullYear(),m=at.getUTCMonth()+1;
+    return [months?`${y}年${m}月`:days?`${y}年${m}月${at.getUTCDate()}日`:`${y}年${Math.ceil(m/3)}季度`];})];
+}
+/** The word in a sentence that leaves open when it was, once it no longer stands beside its source. */
+export const leftOpen=(text:string):string|null=>/今年/u.exec(text)?.[0]??FROM_THERE.flatMap(([words])=>words.exec(text)?.[0]??[])[0]??null;
 
 const same=(a:number,b:number)=>Math.abs(a-b)<=Math.abs(a)*1e-9;
 const meet=(there:readonly number[],here:readonly number[])=>there.some(a=>here.some(b=>same(a,b)));

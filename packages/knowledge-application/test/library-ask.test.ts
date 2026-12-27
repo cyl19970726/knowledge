@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import type {Cost} from '@commerce/knowledge-contracts';
 import {ClaimSchema,type Claim,type Source} from '@commerce/knowledge-contracts/v2';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {createLibraryAsk,type AnswerModels,type AskCall,type AskRequestV2,type StoredAnswer} from '../src/library-ask.ts';
@@ -27,11 +28,11 @@ const STOPPED=line('q1','2026 年 5 月，青石港停航了 12 天。','停航 
 type Draft=ReturnType<typeof line>;type Judge=(sentence:{id:string;text:string})=>Partial<SentenceVerdict>|null;
 const unusable=()=>new ProviderOutputError('PROVIDER_OUTPUT_INVALID','not JSON',{cost:COST(),modelReturned:'made-up',requestId:null});
 
-interface Script {hangs?:boolean;split?:unknown;writes?:(Draft[]|Error)[];judges?:(Judge|Error)[];missed?:string[];apart?:object[];commands?:{write?:string[];review?:string[];again?:string[]}}
+interface Script {hangs?:boolean;who?:Partial<Record<keyof AnswerModels,string>>;during?:(step:string)=>void;split?:unknown;writes?:(Draft[]|Error)[];judges?:(Judge|Error)[];missed?:string[];apart?:object[];commands?:{write?:string[];review?:string[];again?:string[]}}
 function library(script:Script={},held:{sources?:Source[];claims?:Claim[];uncut?:number;dropped?:boolean;gone?:number[];broken?:boolean}={}){
-  const all=held.sources??[PORT],calls:string[]=[],seen:{step:string;input:any;call:AskCall}[]=[],searched:string[]=[],listed:any[]=[],rows=new Map<string,{digest:string;state:string;done?:StoredAnswer}>(),freed:string[]=[];
-  const turn=(step:string)=>calls.filter(name=>name===step).length-1,reply=(raw:unknown)=>({raw,model:'made-up',cost:COST()});
-  const enter=(step:string,input:any,call:AskCall)=>{calls.push(step);seen.push({step,input,call});};
+  const all=held.sources??[PORT],calls:string[]=[],seen:{step:string;input:any;call:AskCall}[]=[],searched:string[]=[],listed:any[]=[],rows=new Map<string,{digest:string;state:string;done?:StoredAnswer;spent:Cost|null}>(),freed:string[]=[];
+  const turn=(step:string)=>calls.filter(name=>name===step).length-1,reply=(raw:unknown)=>{const step=calls.at(-1) as keyof AnswerModels;return {raw,model:script.who?.[step]??(step==='write'?'claude-haiku-5-5':'claude-sonnet-5-6'),cost:COST()};};
+  const enter=(step:string,input:any,call:AskCall)=>{calls.push(step);seen.push({step,input,call});script.during?.(step);};
   const labelOf=(desk:any,words:string)=>desk.passages().find((item:{text:string})=>item.text.includes(words))?.at??'S9 p9';
   const models:AnswerModels={
     async split(input,call){enter('split',input,call);if(script.hangs)return new Promise<never>(()=>{});if(script.split instanceof Error)throw script.split;return reply(script.split??TWO);},
@@ -49,8 +50,8 @@ function library(script:Script={},held:{sources?:Source[];claims?:Claim[];uncut?
     passages:{async search(_context,query,limit=10){searched.push(query);const pairs=[...query].map((_,at)=>query.slice(at,at+2)).filter(pair=>pair.trim().length===2);
       const hits=all.flatMap(item=>item.passages.map(({id:passage,text})=>({sourceRef:item.record.ref,title:item.title,passage,text,score:pairs.filter(pair=>text.includes(pair)).length}))).filter(hit=>hit.score>0).sort((a,b)=>b.score-a.score);
       return {hits:hits.slice(0,limit),uncut:held.uncut??0,termsDropped:held.dropped??false};}},
-    port:{async begin(_context,key,request){const row=rows.get(key);if(row?.done)return {done:structuredClone(row.done)};rows.set(key,{digest:JSON.stringify(request),state:'running'});return {taken:{id:id(500),attempt:'1'}};},
-      async finish(_context,_taken,done){for(const row of rows.values())if(row.state==='running'){row.state='done';row.done=structuredClone(done);}},async giveUp(_context,_taken,reason){freed.push(reason);rows.clear();}}});
+    port:{async begin(_context,key,request,until){const row=rows.get(key);if(row?.done)return {done:structuredClone(row.done)};if(until.getTime()<=Date.now())return null;rows.set(key,{digest:JSON.stringify(request),state:'running',spent:null});return {taken:{id:id(500),attempt:'1',spent:row?.spent??null}};},
+      async finish(_context,_taken,done){for(const row of rows.values())if(row.state==='running'){row.state='done';row.done=structuredClone(done);}},async giveUp(_context,_taken,reason,spent){freed.push(reason);for(const row of rows.values())if(row.state==='running'){row.state='failed';row.spent=spent;}}}});
   const run=async(more:Partial<AskRequestV2>={},context=reader(),key='one')=>{const warnings:string[]=[],answer=await ask(context,{question:QUESTION,purpose:'reading',...more},key,text=>void warnings.push(text));return {answer,warnings,texts:answer.statements.map(item=>item.text)};};
   return {run,calls,seen,searched,listed,freed,rows};
 }
@@ -82,7 +83,7 @@ test('what a program or the reviewer finds wrong goes back once, and what is no 
     const judged:Judge=sentence=>sentence.text===draft.text?judge(sentence):{};
     const {run,calls,seen}=library({writes:[[draft,DEARER],[draft]],judges:[judged,judged]}),{answer,texts,warnings}=await run();
     assert.deepEqual([texts,answer.state,calls],[[DEARER.text],'partial',['split','write','review','write']],name);
-    assert.deepEqual(answer.missing,['青石港 2026 年停航了几天？：翻到的几段都没有答到这件事'],name);assert.deepEqual(warnings,['有 1 句没有出处，或者没有过审，都删掉了。'],name);
+    assert.deepEqual(answer.missing,['青石港 2026 年停航了几天？：写出来的句子没有过审'],name);assert.deepEqual(warnings,['有 1 句没有出处，或者没有过审，都删掉了。'],name);
     const back=seen[3]!.input.returned;assert.equal(back.length,1,name);assert.equal(back[0].sentence.text,draft.text);assert.ok(back[0].problems.length>0,name);
     const mended=library({writes:[[draft,DEARER],[STOPPED]],judges:[judged,judged]}),better=await mended.run();
     assert.deepEqual([better.texts,better.answer.state,mended.calls.length,better.warnings],[[STOPPED.text,DEARER.text],'answered',5,[]],`${name}, mended`);assert.deepEqual(mended.seen[4]!.input.sentences.map((item:{text:string})=>item.text),[STOPPED.text],'only what is new is looked at again');
@@ -94,7 +95,7 @@ test('a sentence that nobody looked at is looked at again as it is, and the writ
   assert.deepEqual([calls,answer.state],[['split','write','review','review'],'answered']);assert.deepEqual(seen[3]!.input.sentences.map((item:{id:string})=>item.id),['a1']);
   const bad=line('q1','青石港停航了 15 天。','停航 12 天'),both=library({writes:[[bad,DEARER],[STOPPED]],judges:[({text})=>text===bad.text?null:{}]});await both.run();assert.deepEqual(both.calls,['split','write','review','write','review'],'with something wrong in it, it goes to the writer');
   const spoilt=library({judges:[unusable()]});assert.equal((await spoilt.run()).answer.state,'answered','an unreadable review is asked for again');
-  const never=library({judges:[unusable(),unusable()]}),none=await never.run();assert.deepEqual([none.answer.state,none.texts,none.warnings],['unanswered',[],['退回去改的那几句没有改成（PROVIDER_OUTPUT_INVALID）。','有 2 句没有出处，或者没有过审，都删掉了。']]);
+  const never=library({judges:[unusable(),unusable()]}),none=await never.run();assert.ok(none.answer.missing.every(text=>text.endsWith('：写出来的句子没有审成')));assert.deepEqual([none.answer.state,none.texts,none.warnings],['unanswered',[],['退回去改的那几句没有改成（PROVIDER_OUTPUT_INVALID）。','有 2 句没有出处，或者没有过审，都删掉了。']]);
 });
 
 test('no more is written the second time than was sent back',async()=>{
@@ -116,12 +117,22 @@ test('what passed stands when the second round breaks off, and the first round d
 test('with nothing found, or nothing that may be shown, no more models are asked',async()=>{
   const empty=library({},{sources:[]}),{answer}=await empty.run();
   assert.deepEqual([empty.calls,answer.state,answer.missing],[['split'],'unanswered',['青石港 2026 年停航了几天？：没找到','青石港票价涨了多少？：没找到']]);assert.equal(answer.questionDrafts.length,2);
-  const silent=library({writes:[[]]}),said=await silent.run();assert.deepEqual([silent.calls,said.answer.state],[['split','write'],'unanswered']);
+  const silent=library({writes:[[]]}),said=await silent.run();assert.deepEqual([silent.calls,said.answer.state],[['split','write'],'unanswered']);assert.ok(said.answer.missing.every(text=>text.endsWith('：翻到的几段都没有答到这件事')));
   const rootless=await library({writes:[[line('q1','前景很好。',null),STOPPED,DEARER]]}).run();assert.deepEqual([rootless.texts,rootless.warnings],[[STOPPED.text,DEARER.text],['有 1 句没有出处，或者没有过审，都删掉了。']]);
   await assert.rejects(library({},{broken:true}).run(),refused('SOURCE_STORE_DOWN'),'a store that is down is not an empty one');
   const secret=claim(21,'青石港停航 12 天'),closed=library({},{sources:[source(1,['青石港停航 12 天，票价没动。'],'closed')],claims:[secret]}),shut=await closed.run();
   assert.deepEqual([closed.calls,shut.answer.state],[['split'],'unanswered']);assert.deepEqual(shut.warnings,['翻到的原件里有 1 份，使用规矩不让给模型看，没有用上。','翻到的判断里有 1 条，靠的原文没能都给模型看，没有用上。']);
-  assert.equal(JSON.stringify(shut.answer).includes('12 天'),false);
+  assert.equal(JSON.stringify(shut.answer).includes('12 天'),false);assert.deepEqual(new Set(shut.answer.missing.map(text=>text.split('：')[1])),new Set(['翻到的原件，使用规矩不让给模型看']),'the library has it, so nobody need go and look for it');
+  const small=await library().run({budget:{maxModelCalls:5,maxReadBytes:1,deadline:'2099-01-01T00:00:00.000Z',maxMoney:null}});assert.ok(small.answer.missing.every(text=>text.endsWith('没有轮到')));
+});
+
+test('what no model may see takes nobody else\'s place',async()=>{
+  const shut=source(2,Array.from({length:12},(_,index)=>`青石港 2026 年停航了几天？第 ${index} 份。`),'closed'),open=source(3,['青石港停航 12 天。']),{run,seen}=library({writes:[[STOPPED]],split:{points:[point(QUESTION)]}},{sources:[shut,open]}),{answer,warnings}=await run();
+  assert.deepEqual(seen[1]!.input.desk.passages().map((item:{text:string})=>item.text),['青石港停航 12 天。']);assert.equal(answer.state,'unanswered','the day is not in it');assert.deepEqual(warnings.slice(0,1),['翻到的原件里有 1 份，使用规矩不让给模型看，没有用上。']);
+  const near=Array.from({length:8},(_,index)=>claim(30+index,QUESTION,{supports:[cite(2)]})),far=claim(50,'青石港停航 12 天',{supports:[cite(3)]}),told=library({},{sources:[shut,open],claims:[...near,far]});await told.run();
+  assert.deepEqual(told.seen[1]!.input.desk.claims().map((item:{claim:Claim})=>item.claim.id),[id(50)]);
+  const adrift=near.map(item=>({...item,supports:[],kind:'explanation' as const,because:[{id:id(99),version:id(199)}]})),still=library({},{sources:[open],claims:[...adrift,far]});await still.run();assert.deepEqual(still.seen[1]!.input.desk.claims().map((item:{claim:Claim})=>item.claim.id),[id(50)],'nor does one whose ground is gone');
+  const plenty=library({},{sources:[source(2,Array.from({length:12},(_,index)=>`青石港停航 ${index} 天，票价没动。`))]});await plenty.run();assert.equal(plenty.seen[1]!.input.points[0].passages.length,8,'and there are never more than a few');
 });
 
 test('a claim comes with everything under it, or not at all',async()=>{
@@ -130,6 +141,7 @@ test('a claim comes with everything under it, or not at all',async()=>{
   assert.ok(desk.claims().some((item:{claim:Claim})=>item.claim.id===follows.id));assert.ok(desk.passages().some((item:{text:string})=>item.text==='三号吊机坏了。'));
   for(const held of [{sources:[PORT,source(2,['三号吊机坏了。'],'closed')],claims:[fact,follows]},{sources:[PORT],claims:[fact,follows]},{sources:[PORT,open],claims:[follows]}]){
     const {run,seen}=library({},held),{warnings}=await run();assert.deepEqual(seen[1]!.input.desk.claims(),[]);assert.match(warnings.join(),/靠的原文没能都给模型看/);}
+  const wide=library({},{sources:[PORT,source(2,['三号吊机坏了。'+'长'.repeat(500)])],claims:[claim(21,'青石港停航，吊机坏了',{supports:[cite(2)]})]}),cut=await wide.run({budget:{maxModelCalls:5,maxReadBytes:700,deadline:'2099-01-01T00:00:00.000Z',maxMoney:null}});assert.deepEqual(wide.seen[1]!.input.desk.claims(),[],'what is under it did not fit');assert.match(cut.warnings.join(),/靠的原文没能都给模型看/);
   const old=library({},{claims:[claim(23,'青石港停航 9 天',{state:'withdrawn'}),claim(24,'青石港停航 8 天',{state:'needs_review'}),claim(25,'白沙灯塔刷了漆',{supports:[cite(3)]}),claim(26,'青石港停航 12 天')],sources:[PORT,source(3,['灯塔刷了漆。'])]});await old.run();
   assert.deepEqual(old.seen[1]!.input.desk.claims().map((item:{claim:Claim})=>item.claim.id),[id(26)],'what no longer stands, and what has nothing to do with it, stays out');assert.equal(old.listed.length,2,'every page of the list is read');
   const told=async(claims:Claim[],sources=[PORT])=>{const {run,seen}=library({},{claims,sources});await run();return seen[1]!.input.desk.claims().map((item:{claim:Claim})=>item.claim.id);};
@@ -201,13 +213,42 @@ test('a budget bounds the calls and the money, and one that is too small is refu
   const {run,seen}=library(script);await run({budget});assert.deepEqual(seen.map(({call})=>call.maxMoneyUsd),[2,1.5,1,0.5,0]);
   const once=library(script),{answer}=await once.run({budget:{...budget,maxModelCalls:4}});assert.deepEqual([once.calls.length,answer.state],[3,'partial'],'no second round that cannot be finished');
   const none=library();await assert.rejects(none.run({budget:{...budget,maxModelCalls:2}}),refused('ASK_BUDGET_TOO_SMALL'));await assert.rejects(none.run({budget:{...budget,maxMoney:{amount:2,currency:'EUR'}}}),refused('MONEY_CURRENCY_UNSUPPORTED'));assert.deepEqual([none.calls,none.rows.size],[[],0]);
-  const late=library();await assert.rejects(late.run({budget:{...budget,deadline:'2020-01-01T00:00:00.000Z'}}),refused('ASK_DEADLINE_PASSED'));assert.equal(late.rows.size,0);
+  const late=library();await assert.rejects(late.run({budget:{...budget,deadline:'2020-01-01T00:00:00.000Z'}}),refused('ASK_DEADLINE_PASSED'));assert.deepEqual([late.rows.size,late.calls],[0,[]]);
+  const soon={budget:{...budget,deadline:new Date(Date.now()+400).toISOString()}},kept=library(),first=await kept.run(soon);await new Promise(resolve=>setTimeout(resolve,450));assert.deepEqual([await kept.run(soon),kept.calls.length],[first,3],'what is there already comes back whatever the hour');
   const slow=library({hangs:true});await assert.rejects(slow.run({budget:{...budget,deadline:new Date(Date.now()+50).toISOString()}}),refused('PROVIDER_OUTCOME_UNKNOWN'));assert.deepEqual([slow.freed,slow.seen[0]!.call.signal.aborted],[['PROVIDER_OUTCOME_UNKNOWN'],true]);
 });
 
 test('the same key gives the same answer, until a source behind it is closed',async()=>{
   const gone:number[]=[],{run,calls}=library({writes:[[STOPPED]]},{gone,uncut:2}),first=await run(),again=await run();assert.deepEqual([again,calls.length],[first,3]);assert.equal(first.warnings.length,1);
   gone.push(1);await assert.rejects(run(),refused('ANSWER_SOURCE_CLOSED'));assert.equal(calls.length,3);
+});
+
+test('a source that is closed while the answer is being written ends it, and no model is told more of it',async()=>{
+  for(const [step,calls] of [['split',['split','write','review']],['write',['split','write']],['review',['split','write','review']]] as const){
+    const gone:number[]=[],{run,...seen}=library({during:now=>{if(now===step)gone.push(1);}},{gone});
+    if(step==='split'){await assert.rejects(run(),refused('ANSWER_SOURCE_CLOSED'));assert.deepEqual(seen.calls,['split']);}
+    else{await assert.rejects(run(),refused('ANSWER_SOURCE_CLOSED'));assert.deepEqual(seen.calls,calls);}
+    assert.deepEqual([seen.freed,seen.rows.get('one')!.done],[['ANSWER_SOURCE_CLOSED'],undefined]);}
+  const gone:number[]=[],bad=line('q1','青石港停航了 15 天。','停航 12 天');let writes=0;const again=library({writes:[[bad,DEARER],[STOPPED]],during:now=>{if(now==='write'&&++writes===2)gone.push(1);}},{gone});
+  await assert.rejects(again.run(),refused('ANSWER_SOURCE_CLOSED'),'nor does what had passed before stand');assert.equal(again.calls.length,4);
+});
+
+test('what earlier tries came to is told with the answer',async()=>{
+  const limit=new ProviderOutputError('MODEL_LANE_BUDGET_EXCEEDED','no calls left',{cost:COST(0),modelReturned:null,requestId:null}),{run,rows}=library({writes:[limit,[STOPPED,DEARER]]});
+  await assert.rejects(run(),refused('MODEL_LANE_BUDGET_EXCEEDED'));assert.deepEqual(rows.get('one')!.spent,{modelCalls:{state:'known',value:2},tokens:{state:'known',value:200},money:COST(0.5).money});
+  const {answer}=await run();assert.deepEqual([answer.cost.modelCalls,answer.cost.money],[{state:'known',value:5},COST(2).money]);
+  const down=library({},{broken:true});await assert.rejects(down.run());assert.equal(down.rows.get('one')!.spent!.modelCalls.state,'known');
+  const slow=library({hangs:true});await assert.rejects(slow.run({budget:{maxModelCalls:5,maxReadBytes:1000,maxMoney:null,deadline:new Date(Date.now()+40).toISOString()}}));assert.equal(slow.rows.get('one')!.spent!.modelCalls.state,'unknown','a call that was cut off may have cost something');
+});
+
+test('whoever wrote it does not check it, whatever was asked for',async()=>{
+  for(const who of [{review:'claude-haiku-5-5'},{review:'claude-haiku-9'},{write:'made-up'}]){const {run,freed}=library({who});await assert.rejects(run(),refused('ANSWER_SAME_MODEL'),JSON.stringify(who));assert.deepEqual(freed,['ANSWER_SAME_MODEL']);}
+  const {run,rows}=library();await run();assert.deepEqual(rows.get('one')!.done!.models,{split:['claude-sonnet-5-6'],write:['claude-haiku-5-5'],review:['claude-sonnet-5-6']});
+  const bad=line('q1','青石港停航了 15 天。','停航 12 天'),script:Script={writes:[[bad,DEARER],[STOPPED]]},turned=library({...script,get who(){return turned.calls.filter(name=>name==='write').length>1?{write:'claude-sonnet-5-6'}:{};}});await assert.rejects(turned.run(),refused('ANSWER_SAME_MODEL'),'the second time round as well');
+});
+
+test('points beyond the limit are told to the reviewer, so that nobody misses them twice',async()=>{
+  const points=Array.from({length:7},(_,index)=>point(`青石港第 ${index} 件事？`)),{run,seen}=library({split:{points}});await run();assert.deepEqual(seen.find(item=>item.step==='review')!.input.left,['青石港第 5 件事？','青石港第 6 件事？']);
 });
 
 test('asking takes the right to ask and the right to read claims, for the purpose of the login',async()=>{

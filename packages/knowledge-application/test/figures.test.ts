@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {figuresIn,sharesAmount,strayFigures} from '../src/figures.ts';
+import {figuresIn,leftOpen,saidInFull,sharesAmount,strayFigures} from '../src/figures.ts';
 
 /** Every number and every sentence here is made up. */
 const read=(text:string)=>figuresIn(text).filter(figure=>!figure.soft).map(({values,unit})=>`${values.join('/')}${unit??''}`).join(' ');
@@ -10,7 +10,7 @@ test('a number comes out the same however it is written',()=>{
     ['1200000000','12亿','12 亿','1.2 billion','$1.2B','US$1.2bn','十二亿','1,200 million','USD1.2 billion','RMB12亿'],['12000','1万2千','1.2万','一万二千','12,000','12 thousand'],
     ['350000000','3亿5千万','三亿五千万','3.5亿'],['12000000000000','12万亿','十二万亿','$12 trillion'],['30000000','3千万','三千万','30 million'],['1050','一千零五十','1,050'],['12','12','十二艘','12 艘','twelve ferries'],['200','200','两百','two hundred ferries'],['150','one hundred and fifty'],['300000000','3亿','three hundred million'],['2','第二代','第二轮','第二期','2'],
     ['30%','三成','3 成','30%','30％','30 percent','百分之三十','百分之 30','300‰'],['10% 15%','10-15%','10%至15%','10% to 15%'],['90000000000 95000000000','$90-95 billion','900亿到950亿','900-950亿','$90B to $95B'],
-    ['2026年','2026年','二〇二六年','FY2026','fy26'],['2026年 5月','2026年5月','2026-05','2026/05','2026.05'],['5月 2026','May 2026','5月，2026'],['2季','Q2','second quarter'],['3季','Q3','第三季度','3季度','the third quarter'],['4季','Q4','fourth-quarter','4th quarter'],['1季','Q1','第一季度','一季度','the first quarter','1st fiscal quarter'],['2026年 1季','2026 年第一季度','1Q26','2026年Q1'],['10年','10 年','十年','10 years','a 10-year loan','ten years','over the past decade'],['20年','二十年','two decades','a two-decade low'],['8','8 weeks','eight weeks','八周','八星期','八个多月'],['2年','两年','two years'],['25年','25 years','twenty-five years'],
+    ['2026年','2026年','二〇二六年','FY2026','fy26'],['2026年 5月','2026年5月','2026-05','2026/05','2026.05'],['5月 2026','May 2026','5月，2026'],['2季','Q2','second quarter'],['3季','Q3','第三季度','3季度','the third quarter'],['4季','Q4','fourth-quarter','4th quarter'],['1季','Q1','第一季度','一季度','the first quarter','1st fiscal quarter'],['2026年 1季','2026 年第一季度','1Q26','2026年Q1','2026Q1','2026 Q1','26Q1','Q1 2026','Q1 2026 营收',"Q1'26",'first quarter 2026'],['10年','10 年','十年','10 years','a 10-year loan','ten years','over the past decade'],['20年','二十年','two decades','a two-decade low'],['8','8 weeks','eight weeks','八周','八星期','八个多月'],['2年','两年','two years'],['25年','25 years','twenty-five years'],
     ['2026年','2026 财年','2026财年','CY2026','FY26E','1H26','2026 上半年'],['3','三个月','3 months'],['3.2','3.2 个百分点','3.2 percentage points','3.2pp'],['10%','一成','10%'],['9.5%','百分之九点五','9.5%'],['1250000000','十二点五亿','12.5亿','$1.25 B'],['9900000000','KRW99亿','99亿'],
     ['5月 3日 5日','May 3-5','5月3日、5日'],['195012000000','1950.12 亿元'],
     ['5月 12日','5月12日','May 12','12 May','12th of May','五月十二日','5 月 12 号'],['1月 1日','一月一日','Jan 1','1 月 1 号'],['1月 2月 3月','1、2、3月','1月、2月、3月'],['3月 4月','3和4月','3-4月'],['30 40 5月','从 30 增至 40，5月起'],['3 4 5月','从 3 增至 4，5月起'],['40 5月','40 和 5月'],['2025 30000000000','in 2025 to $30 billion'],['2024 12%','in 2024 to 12%'],
@@ -49,6 +49,14 @@ test('a long table is cut up, and its header speaks for every part of it',()=>{
   const header='| 码头 | 收入（亿元） | 增速（%） |\n| 西港 | 9 | 1 |',rest='| 东港 | 12.5 | 8.4 |',text='东港收入 12.5 亿元，增长 8.4%';
   assert.deepEqual(strayFigures(text,[[header,rest]]),[]);assert.deepEqual(strayFigures(text,[[header],[rest]]),['12.5 亿','8.4%'],'not the header of another source');assert.deepEqual(strayFigures(text,[[rest]]),['12.5 亿','8.4%']);
   assert.deepEqual(strayFigures('有 12.5 亿元',[[header,'东港有 12.5 艘。']]),['12.5 亿'],'only a table borrows');
+});
+
+test('words that say when come out as the day, month or year they mean',()=>{
+  const on='2026-01-31';
+  for(const [text,full] of [['去年',['2025年']],['上年同期',['2025年']],['a year ago',['2025年']],['前年',['2024年']],['明年',['2027年']],['来年',['2027年']],['后年',['2028年']],['next year',['2027年']],['上个月',['2025年12月']],['last month',['2025年12月']],['下月',['2026年2月']],
+    ['上季度',['2025年4季度']],['本季度',['2026年1季度']],['下个季度',['2026年2季度']],['昨天',['2026年1月30日']],['前天',['2026年1月29日']],['明日',['2026年2月1日']],['后天',['2026年2月2日']],['Yesterday',['2026年1月30日']],['去年年底',['12月','2025年']],['年初',['1月']],['by the end of the year',['12月']]] as const)assert.deepEqual(saidInFull(text,on),full,text);
+  for(const text of ['以上年份','三年以上年限','过去年均','目前年产','此前年份','说明年份','以后年度','说明天气','以前日期','目前天气','今后天气','先天后天','以上月份','以下月份','基本季节','未来年景','yesteryear'])assert.deepEqual([saidInFull(text,on),leftOpen(text)],[[],null],text);
+  assert.deepEqual(saidInFull('去年',null),[]);assert.deepEqual(saidInFull('去年底',null),['12月']);assert.deepEqual([leftOpen('今年涨了'),leftOpen('2026 年涨了')],['今年',null]);
 });
 
 test('two texts share an amount, and never by a day or a year alone',()=>{

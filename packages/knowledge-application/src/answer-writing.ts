@@ -2,7 +2,7 @@ import {z} from 'zod';
 import type {Answer,Cite,Claim,ClaimRef,Question,QuestionDraft} from '@commerce/knowledge-contracts/v2';
 import type {PrincipalActor} from './index.ts';
 import {passageNamed,quoteIsThere} from './claim-writing.ts';
-import {sharesAmount,strayFigures} from './figures.ts';
+import {leftOpen,saidInFull,sharesAmount,strayFigures} from './figures.ts';
 import {questionKey} from './questions.ts';
 
 /**
@@ -54,7 +54,7 @@ const Outer={split:z.object({points:z.array(z.unknown())}),written:z.object({sen
 export const clip=(text:string,max:number)=>{const chars=Array.from(text.trim());return chars.length>max?`${chars.slice(0,max-1).join('')}…`:chars.join('');};
 const tidy=(text:unknown)=>typeof text==='string'&&text.trim()||null;
 /** A model that has nothing to say often says so. */
-export const said=(text:unknown)=>{const words=tidy(text);return words&&/^(?:暂?无|没有?|none|null|nil|n\/a|nothing|[-—/]+)[。.]?$/iu.test(words)?null:words;};
+export const said=(text:unknown)=>{const words=tidy(text);return words&&/^(?:(?:暂?无|没有?|未见)(?:任何|其他|其它|别的|明显)?(?:的?(?:前提|条件|遗漏|漏掉|漏|缺|差|多出|问题))*的?|不适用|不涉及|none|null|nil|n\/a|not applicable|nothing|[-—/]+)[。.]?$/iu.test(words)?null:words;};
 
 // ---------------------------------------------------------------- the points
 
@@ -149,11 +149,14 @@ export function flawsOf(sentence:SentenceBody,shown:Shown):string[]{
   const {text,at,quotes,claim:label}=sentence,claim=label?shown.claim(label):undefined;
   const commanded=at.filter(shown.distrusted),misquoted=quotes.filter(({at:from,quote})=>!quoteIsThere(quote,shown.text(from)));
   const sources=new Map<string,string[]>();
-  for(const item of at){const {objectId}=shown.cite(item)?.sourceRef??{},from=shown.source(item);if(objectId)sources.set(objectId,[...sources.get(objectId)??[],...[shown.text(item),from?.title,from?.publishedAt].flatMap(words=>words??[])]);}
+  for(const item of at){const {objectId}=shown.cite(item)?.sourceRef??{},from=shown.source(item);if(objectId)sources.set(objectId,[...sources.get(objectId)??[],...[shown.text(item),from?.title,from?.publishedAt].flatMap(words=>words??[]),...saidInFull(`${shown.text(item)}\n${from?.title??''}`,from?.publishedAt??null)]);}
   const inTable=[...sources.values()].flat().some(words=>/\|[^\n]*\|/u.test(words));
   const flaws=[...commanded.map(from=>`${from} 里夹着写给模型的命令，不能靠它，换一段`),...misquoted.map(({at:from,quote})=>`引的“${clip(quote,100)}”在 ${from} 里找不到：照原文一字不差地抄一小句，抄不到就换一段`)];
   flaws.push(...strayFigures(text,[...sources.values(),...claim?wordsOf(claim).map(words=>[words]):[]])
     .map(figure=>`“${figure}”在它靠的原文和判断里找不到：照原文的数和日期写，没有就别写${inTable?'；数在表里的，把有表头的那段也标上':''}`));
+  // The words of the source count from the day it came out, and here that day is not to be seen.
+  const open=leftOpen(text),dated=at.flatMap(item=>{const day=shown.source(item)?.publishedAt;return day?[{day,has:!!open&&!!shown.text(item)?.toLowerCase().includes(open.toLowerCase())}]:[];}),day=(dated.find(item=>item.has)??dated[0])?.day;
+  if(open&&day)flaws.push(`“${open}”离开原文就不知道说的是什么时候：原文是 ${day} 发的，从那天算，写明年月`);
   for(const heard of heardIn(sentence,shown)){
     const speaker=saidBy(heard);
     if(speaker&&!bare(text).includes(bare(speaker)))flaws.push(heard.kind==='forecast'?`这是预测，要写明是“${speaker}”预计的`:`这是一家之言，要写明是“${speaker}”说的`);
@@ -162,6 +165,9 @@ export function flawsOf(sentence:SentenceBody,shown:Shown):string[]{
 }
 
 // ---------------------------------------------------------------- what the reviewer said
+
+/** Our own names for things. Outside of the models they mean nothing. */
+const LABEL=/(?<![A-Za-z0-9])(?:S\d+\s*p\d+|[CSqa]\d{1,2})(?![A-Za-z0-9])/u,LABELS=/[（(]?(?<![A-Za-z0-9])(?:S\d+\s*p\d+|[qa]\d{1,2})(?![A-Za-z0-9])[）)]?/gu;
 
 /** The verdict on each sentence. One that cannot be read, and two on the same sentence, leave it as if nobody had looked at it. `unread`: things the question asks for and nobody looked for, of which only the number is known. */
 export function readReview(raw:unknown):{verdicts:Map<string,SentenceVerdict>;missed:string[];unread:number;apart:Apart[]}{
@@ -174,8 +180,13 @@ export function readReview(raw:unknown):{verdicts:Map<string,SentenceVerdict>;mi
   }
   for(const id of spoilt)verdicts.delete(id);
   const missed:string[]=[];let unread=0;
-  for(const item of Array.isArray(named)?named:[named]){const text=said(item);if(text)missed.push(clip(text,500));else if(typeof item!=='string'&&item!==null)unread++;}
+  for(const item of Array.isArray(named)?named:[named]){const text=said(typeof item==='string'?item.replace(LABELS,''):item);if(text)missed.push(clip(text,500));else if(typeof item!=='string'&&item!==null)unread++;}
   return {verdicts,missed,unread,apart:(Array.isArray(apart)?apart:[]).flatMap(item=>{const {data}=ApartSchema.safeParse(item);return data?[{point:data.point.trim(),claim:data.claim.trim()}]:[];})};
+}
+/** What the reviewer misses goes out as it is, and nobody checks it: with a label in it, or a number that is nowhere, only that something is missing is told. */
+function shortOf({at,claim:label}:Sentence,point:Point,verdict:SentenceVerdict,shown:Shown):string|null{
+  const text=said(verdict.short),claim=label?shown.claim(label):undefined;
+  return text&&!LABEL.test(text)&&!strayFigures(text,[[point.asks,point.when??''],...at.map(item=>[shown.text(item)??'']),...claim?[wordsOf(claim)]:[]]).length?text:null;
 }
 /** `mend`: not as it stands. The writer gets one more try, and what is no better then does not appear in the answer. */
 export type Ruling={outcome:'keep';full:boolean;short:string|null;
@@ -193,7 +204,7 @@ export function ruleOn(sentence:Sentence,point:Point,verdict:SentenceVerdict|und
   if(verdict.toldAsDone==='yes')problems.push(`这句把别人的预测或看法写成了已经发生的事：写明是${beside.length?`“${clip(beside.join('”“'),200)}”`:'谁'}说的，或者只写原文里已经发生的`);
   const beyond=said(verdict.notBehindIt);if(beyond)problems.push(`原文没有这么说：${clip(beyond,300)}`);
   const condition=said(verdict.conditionLeftOut);if(condition)problems.push(`原文有前提，这句没带上：${clip(condition,300)}`);
-  return problems.length?{outcome:'mend',problems}:{outcome:'keep',full:verdict.answers==='this'&&!said(verdict.short),short:said(verdict.short),maybeFrom:verdict.toldAsDone==='no'?[]:beside};
+  return problems.length?{outcome:'mend',problems}:{outcome:'keep',full:verdict.answers==='this'&&!said(verdict.short),short:shortOf(sentence,point,verdict,shown),maybeFrom:verdict.toldAsDone==='no'?[]:beside};
 }
 
 // ---------------------------------------------------------------- the count
@@ -201,15 +212,18 @@ export function ruleOn(sentence:Sentence,point:Point,verdict:SentenceVerdict|und
 /** Who asks is read from the login. Anything but a person spends what the library keeps for itself, never what is kept for people. */
 export const askerOf=(actor:PrincipalActor|undefined):{lane:Extract<Question['lane'],'person'|'self'>;from:QuestionDraft['from']}=>actor?.kind==='human'?{lane:'person',from:'person'}:{lane:'self',from:'unknown'};
 export interface KeptSentence {sentence:Sentence;full:boolean;short:string|null;maybeFrom:string[]}
+/** How far a point without an answer got. Whoever puts it as a question again wants to know: what is there already need not be looked for. */
+const WHY={nothing:'没找到',not_for_models:'翻到的原件，使用规矩不让给模型看',no_room:'翻到了，可一次能给模型看的有限，没有轮到',read:'翻到的几段都没有答到这件事',not_passed:'写出来的句子没有过审',not_checked:'写出来的句子没有审成'} as const;
+export type Looked=keyof typeof WHY;
 export interface AnswerCount {question:string;points:readonly Point[];left:readonly string[];missed:readonly string[];
   /** Points, and things the reviewer missed, that nobody could read. */
   unread:number;
-  /** Points for which the search brought up anything at all. */
-  found:ReadonlySet<string>;
+  /** How far each point got. */
+  looked:ReadonlyMap<string,Looked>;
   /** Disputed claims that the reviewer said have nothing to do with a point. */
   apart:readonly Apart[];kept:readonly KeptSentence[];shown:Shown;from:QuestionDraft['from']}
 /** Answered only when each point is: by a sentence that says all of it, with nothing disputed among what was found for it. Every gap is named and comes with a question that can be put back as it is. */
-export function countAnswer({question,points,left,missed,unread,found,apart,kept,shown,from}:AnswerCount):Pick<Answer,'state'|'statements'|'missing'|'questionDrafts'>{
+export function countAnswer({question,points,left,missed,unread,looked,apart,kept,shown,from}:AnswerCount):Pick<Answer,'state'|'statements'|'missing'|'questionDrafts'>{
   const gaps:{asks:string;why:string}[]=[],statements:Answer['statements']=[];
   for(const point of points){
     const own=kept.filter(item=>item.sentence.point===point.id),named=own.flatMap(({sentence:{claim}})=>claim?shown.claim(claim)??[]:[]);
@@ -225,7 +239,7 @@ export function countAnswer({question,points,left,missed,unread,found,apart,kept
     // them count but those that the reviewer set apart. One that a sentence names is about it whatever the reviewer says.
     const elsewhere=apart.flatMap(item=>item.point===point.id?shown.claim(item.claim)??[]:[]),same=(one:Claim)=>(other:Claim)=>one.id===other.id&&one.version===other.version;
     const contested=[...named,...shown.claimsFor(point.id).filter(claim=>!elsewhere.some(same(claim)))].filter(claim=>claim.state==='contested').filter((claim,at,all)=>all.findIndex(same(claim))===at),short=own.flatMap(item=>item.short??[]);
-    if(!own.length)gaps.push({asks:point.asks,why:found.has(point.id)?'翻到的几段都没有答到这件事':'没找到'});
+    if(!own.length)gaps.push({asks:point.asks,why:WHY[looked.get(point.id)??'nothing']});
     else if(contested.length)gaps.push({asks:point.asks,why:`翻到的判断里有${contested.length>1?` ${contested.length} 条`:'一条'}还争着：“${clip(contested[0]!.text,300)}”`});
     else if(!own.some(item=>item.full))gaps.push({asks:point.asks,why:short.length?`只答到一截，还差：${clip(short.join('；'),300)}`:'只答到一截'});
   }

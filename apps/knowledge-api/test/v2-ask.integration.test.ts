@@ -19,7 +19,7 @@ const cost={modelCalls:{state:'known' as const,value:1},tokens:{state:'known' as
 /** They say what the first passage on the desk says. `before` runs ahead of every call. */
 function speakers(before:(step:string)=>void|Promise<void>=()=>{}){
   const calls:string[]=[],lanes=new Set<string>(),shown:string[][]=[];
-  const step=async(name:string,lane:string,raw:unknown):Promise<AskReply>=>{calls.push(name);lanes.add(lane);await before(name);return {raw,model:`synthetic-${name}`,cost};};
+  const step=async(name:string,lane:string,raw:unknown):Promise<AskReply>=>{calls.push(name);lanes.add(lane);await before(name);return {raw,model:name==='write'?'claude-haiku-5-5':'claude-sonnet-5-6',cost};};
   const models:AnswerModels={split:({question},call)=>step('split',call.lane,{points:[{asks:question,about:null,when:null,where:null,wants:'number',words:['停摆']}]}),
     write({desk},call){shown.push(desk.passages().map(item=>item.text));const {at}=desk.passages().find(item=>item.text.includes('停航了 12 天'))!;return step('write',call.lane,{sentences:[{point:'q1',text:'合成渡轮停航了 12 天。',behind:[{at,quote:'停航了 12 天'}],claim:null}],commandPassages:[]});},
     review:({sentences},call)=>step('review',call.lane,{verdicts:sentences.map(({id})=>({sentence:id,reallyAnswers:QUESTION,answers:'this',short:null,thereSaidAs:'fact',hereSaidAs:'fact',toldAsDone:null,notBehindIt:null,conditionLeftOut:null})),missed:[],apart:[],commandPassages:[]})};
@@ -70,16 +70,18 @@ dbTest('a question that is being answered is not answered twice, and one that br
   const slow=speakers(async()=>{reached();await gate;}),base=await start({...config,answerModels:slow.models}),first=ask(base,'helper','one');await there;
   assert.deepEqual(said(await ask(base,'helper','one')),[503,'ASK_STILL_RUNNING',true]);open();assert.equal(answerIn(await first).data.state,'answered');assert.equal(slow.calls.length,3);
   const frail=speakers(name=>{if(broken&&name==='write')throw new Error('synthetic break');}),again=await start({...config,answerModels:frail.models});
-  assert.deepEqual(said(await ask(again,'helper','two')),[500,'INTERNAL_ERROR',false]);broken=false;assert.equal(answerIn(await ask(again,'helper','two')).data.state,'answered');
+  assert.deepEqual(said(await ask(again,'helper','two')),[500,'INTERNAL_ERROR',false]);broken=false;const second=answerIn(await ask(again,'helper','two')).data;assert.deepEqual([second.state,second.cost.modelCalls.state],['answered','unknown'],'the try before is counted in, and nobody knows what its last call came to');
 }));
 
 dbTest('whoever took too long does not write over whoever took over, and nobody writes without the grant',{timeout:90_000},async()=>withLibrary(async({pool,config,start,contextOf})=>{
   await start({...config,answerModels:speakers().models});const code=(value:string)=>(error:unknown)=>{assert.equal((error as {code?:string}).code,value,String(error));return true;};
-  const port=createPgLibraryAnswers(pool,{writerGrant:config.writerGrant!}),context=contextOf('helper'),request={question:QUESTION,purpose},soon=()=>new Date(Date.now()+60_000);
-  const early=await port.begin(context,'key',request,new Date(Date.now()-1)),late=await port.begin(context,'key',request,soon());assert.ok('taken' in early&&'taken' in late);assert.equal(early.taken.id,late.taken.id);assert.notEqual(early.taken.attempt,late.taken.attempt);
-  const stored={answer:{id:late.taken.id},warnings:[],read:[]} as unknown as StoredAnswer;
-  await assert.rejects(port.finish(context,early.taken,stored),code('ASK_TAKEN_OVER'));await port.giveUp(context,early.taken,'LATE');await assert.rejects(port.begin(context,'key',request,soon()),code('ASK_STILL_RUNNING'));
-  await port.finish(context,late.taken,stored);assert.deepEqual(await port.begin(context,'key',request,soon()),{done:stored});
+  const port=createPgLibraryAnswers(pool,{writerGrant:config.writerGrant!}),context=contextOf('helper'),request={question:QUESTION,purpose},soon=()=>new Date(Date.now()+60_000),passed=()=>new Date(Date.now()-1);
+  assert.equal(await port.begin(context,'key',request,passed()),null);assert.equal((await pool.query('SELECT 1 FROM ccl_knowledge_library_answers')).rowCount,0,'nobody starts after the deadline');
+  const early=await port.begin(context,'key',request,new Date(Date.now()+50));await new Promise(resolve=>setTimeout(resolve,80));assert.equal(await port.begin(context,'key',request,passed()),null);const late=await port.begin(context,'key',request,soon());assert.ok(early&&late&&'taken' in early&&'taken' in late);assert.deepEqual([early.taken.spent,late.taken.spent?.modelCalls.state],[null,'unknown']);assert.equal(early.taken.id,late.taken.id);assert.notEqual(early.taken.attempt,late.taken.attempt);
+  const stored={answer:{id:late.taken.id,cost},warnings:[],read:[]} as unknown as StoredAnswer;
+  await assert.rejects(port.finish(context,early.taken,stored),code('ASK_TAKEN_OVER'));await port.giveUp(context,early.taken,'LATE',null);await assert.rejects(port.begin(context,'key',request,soon()),code('ASK_STILL_RUNNING'));
+  await port.finish(context,late.taken,stored);for(const until of [soon(),passed()])assert.deepEqual(await port.begin(context,'key',request,until),{done:stored},'what is there comes back whatever the hour');
+  const failed=await port.begin(context,'failed',request,soon());assert.ok(failed&&'taken' in failed);await port.giveUp(context,failed.taken,'BROKE',cost);const next=await port.begin(context,'failed',request,soon());assert.ok(next&&'taken' in next);assert.deepEqual(next.taken.spent,cost);
   await assert.rejects(port.begin({...context,purpose:'exam'},'key',{...request,purpose:'exam'},soon()),code('OPERATION_PURPOSE_MISMATCH'));await assert.rejects(port.begin({...context,purpose:'marketing'},'other',request,soon()),code('SCOPE_FORBIDDEN'));
   await assert.rejects(pool.query(`UPDATE ccl_knowledge_library_answers SET state='failed',result=NULL`),'a write that did not show the grant');
 }));
