@@ -426,3 +426,4 @@ export * from './source-digest.ts';
 export {SplitSchema,WrittenSchema,AnswerReviewSchema,askerOf,MAX_POINTS,type Point,type Sentence} from './answer-writing.ts';
 export * from './library-ask.ts';
 export * from './rounds.ts';
+export * from './driver-map.ts';

@@ -10,6 +10,7 @@ import {mountV2Claims} from './v2-claims.ts';
 import {mountV2Ask} from './v2-ask.ts';
 import {mountV2Sources} from './v2-sources.ts';
 import {keepWorking,mountV2Rounds} from './v2-rounds.ts';
+import {mountV2Map} from './v2-map.ts';
 import type {V2Host} from './v2-route.ts';
 import {libraryIdentities,readLibraryConfig,type LibraryConfig,type LibraryIdentities} from './library.ts';
 import type {Express} from 'express';
@@ -364,6 +365,7 @@ export async function createKnowledgeApi(config:KnowledgeApiConfig):Promise<Know
   if(config.writerGrant)await mountV2Questions(v2,{pool:config.pool,writerGrant:config.writerGrant,store,reader:service});
   const rounds=config.writerGrant?await mountV2Rounds(v2,{pool:config.pool,writerGrant:config.writerGrant,sources:sourceRegistry,passages,sameModelSpaces:config.sameModelReviewSpaces,
     ...identities&&config.libraryModels&&config.modelDisclosure?{atWork:{identities,models:config.libraryModels,disclosure:config.modelDisclosure}}:{}}):null;
+  if(config.writerGrant)mountV2Map(v2,{pool:config.pool});
   mountV2Sources(v2,{pool:config.pool,writerGrant:config.writerGrant,sources:sourceRegistry,passages,readerIds:config.sourceReaderIds??principals.map(entry=>entry.principal.id),onStored:rounds?.onStored});
   if(config.answerModels&&config.writerGrant&&config.modelDisclosure)await mountV2Ask(v2,{pool:config.pool,writerGrant:config.writerGrant,sources:sourceRegistry,passages,models:config.answerModels,disclosure:config.modelDisclosure});
   return {app,service,research,coordination,rounds,listen:()=>new Promise<ReturnType<typeof createHttpServer>>((resolve,reject)=>{const server=createHttpServer(app);
