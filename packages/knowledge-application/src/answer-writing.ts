@@ -127,8 +127,10 @@ export function wordsIn(text:string):Set<string>{
 /** How much of what the claim says is in the text, by its words. */
 function overlap(claim:Claim,text:string):number{const own=[...wordsIn(claim.text)],there=wordsIn(text);return own.length?own.filter(word=>there.has(word)).length/own.length:0;}
 const LIKE=0.6,ALIKE=0.85;
-/** Speaks of what is still to come. */
-const AHEAD=/(?<![工商协学社大机委开])会(?![议员计场])|将|(?<![主需重])要|预计|预期|预测|预料|有望|可能|(?<![a-z])(?:will|would|could|may|might|expect\w*|forecast\w*|likely)(?![a-z])/iu;
+/** Speaks of what is still to come: 会 and 将 and 要 outside of the words for a union, a meeting, a chance, a need. */
+const AHEAD=/(?<![工商协学社大机开事员布])会(?![议员计场说称]|上[说称表透指宣公])|将(?![近军])|(?<![主需重必只])要(?![求是素么])|预计|预期|预测|预料|有望|可能|(?<![a-z])(?:will|would|could|may|might|expect\w*|forecast\w*|likely)(?![a-z])/iu;
+/** In 供应商会 and 施工会 it looks like a chamber and a union. What stands before 会 in the forecast itself settles it. */
+const looksAhead=(text:string,claim:Claim)=>AHEAD.test(text)||[...bare(claim.text).matchAll(/.会/gu)].some(([pair])=>bare(text).includes(pair));
 /**
  * Whether the text says what a forecast or an opinion says: by the number a forecast would come true with, or by the words and then by the number, where the
  * claim has one. The number that a forecast starts from may be a fact, and the one it says need not be the line it is judged by.
@@ -137,7 +139,7 @@ const AHEAD=/(?<![工商协学社大机委开])会(?![议员计场])|将|(?<![�
  */
 function tells(text:string,claim:Claim):boolean{
   if(claim.forecast&&sharesAmount(claim.forecast.countsAsTrue,text)===true)return true;
-  if(claim.forecast&&!AHEAD.test(text))return false;
+  if(claim.forecast&&!looksAhead(text,claim))return false;
   const hasNone=sharesAmount(claim.text,claim.text)===null,adds=hasNone&&sharesAmount(text,text)!==null;
   return overlap(claim,text)>=(adds&&!claim.forecast?ALIKE:LIKE)&&(hasNone||(sharesAmount(text,claim.text)??true));
 }
