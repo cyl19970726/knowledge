@@ -2226,19 +2226,64 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 <li><strong>读不到的</strong>：判断引的原件里有一份读的人看不到，这条判断和靠着它的都不出现。</li>
 </ul>
 <h4 id="knowledge-onboarding--放进去的原件自己变成判断">放进去的原件，自己变成判断</h4>
-<p>配了两个模型（见<a href="#knowledge-operations">运行</a>）以后，原件存好，库就自己往下做，回话里带一个 <code>job</code>。没配，<code>job</code> 是空的，原件只存着。</p>
+<p>配了两个模型（见<a href="#knowledge-operations">运行</a>）以后，原件存好，库就自己往下做，回话里带一个 <code>job</code>。没配，或者写的人不管这个分库，<code>job</code> 是空的，原件只存着。</p>
 <ul>
 <li><strong>一份原件一个活</strong>：同一版再送，还是那个活，不会做两遍。做坏了的再送一次，重新排队。</li>
-<li><strong>按圈做</strong>：一个分库同时只开一圈。回话之前圈就开好了，所以最新一圈结束了，就是手上没活。</li>
+<li><strong>按圈做</strong>：一个分库同时只开一圈。回话之前圈就开好了。圈结束不等于做完：到了上限、模型问不了，圈也会结束。</li>
 <li><strong>先做谁的</strong>：题上写着是改错、人问的还是库自己想的，就走哪条道，先后也按这个。没带题的，人放的算人的，别的算库自己的。</li>
 <li><strong>到上限就停</strong>：一圈最多 40 次、一天最多 200 次模型调用。一圈的次数用完，剩下的活还在，当场接着开下一圈，一天最多 5 圈。一圈至少要够做一截，也就是 12 次，配得比这少就不启动。每一截开工前先看这一圈、这一天剩的够不够 12 次，不够就不开；做的时候每一次再核一遍，到顶就停，不多花。人又放了新原件，总能再开一圈，但一天的次数不会多出来。</li>
 <li><strong>次数怎么分</strong>：一天的一半留给人。另一半里，库自己想的最多用一半，剩下的留着改错。</li>
+<li><strong>读不到、不准给模型看、用途不对</strong>：再做也一样，直接停下等人看。别的毛病都再试一次。</li>
 <li><strong>断了接着做</strong>：正做着的那一截从头重做，做完的不重来。同一截两次都坏，或者两次都把程序带倒，就停下等人看。</li>
-<li><strong>没做完的，下一圈再来</strong>：审不出结果、有几条用了同一个号，这一截就算没做完。能用的判断照收，这一圈不再碰它，下一圈从头再做一遍。做了三次还这样，就停下，留一笔“要人看”。人再送一次，重新数。</li>
+<li><strong>没做完的，下一圈再来</strong>：写的人那边有一格填错被扔掉、有几条用了同一个号，这一截就算没做完。审不出结果的不算，只留一笔“要人看”。能用的判断照收，这一圈不再碰它，下一圈从头再做一遍。做了三次还这样，就停下，留一笔“要人看”。人再送一次，重新数。</li>
 <li><strong>一条被拒，不连累别的</strong>：做出来的几条一条一条进账。门没放行的那条、靠着它的那几条不进，各记一笔为什么；别的照进。</li>
 <li><strong>准许同一家审的分库</strong>：启动时说一声是哪几个分库。写和审真是同一家的，每条判断另记一笔。</li>
 <li><strong>模型问不了</strong>（没登录、到了限额、连不上）：这一圈结束，活放回去，隔 15 分钟再试，接连不行就越隔越久，最多 4 小时。</li>
 <li><strong>看进度</strong>：<code>rounds</code> 给最近几圈，每圈花了多少、多了和改了哪些判断。带着题号问，只列这道题的，加上不属于哪道题的。要有 <code>rounds:read</code>。</li>
+<li><strong>看还剩什么</strong>：同一个回话里的 <code>unfinished</code>，列出还没做完的原件，不分哪道题。<code>count</code> 是 0，才是手上没活。放进去时拿到了 <code>job</code>、现在不在里面，就是做完了。只算这个人读得到的，最多列 100 条，停下要人看的排最前。<code>reason</code> 只给一个代号，不带原文。</li>
+</ul>
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th><code>why</code></th>
+<th>为什么还没做完</th>
+<th>要人做什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>being_done</code></td>
+<td>正在做</td>
+<td>等</td>
+</tr>
+<tr>
+<td><code>in_line</code></td>
+<td>这一圈里排着队</td>
+<td>等</td>
+</tr>
+<tr>
+<td><code>next_round</code></td>
+<td>等下一圈</td>
+<td>等，几分钟一看</td>
+</tr>
+<tr>
+<td><code>day_used_up</code></td>
+<td>今天的次数或圈数用完了</td>
+<td>等到明天</td>
+</tr>
+<tr>
+<td><code>models_unavailable</code></td>
+<td>模型问不了，过一会儿自己再试</td>
+<td>看 <code>reason</code>，要登录就去登录</td>
+</tr>
+<tr>
+<td><code>needs_person</code></td>
+<td>停下了</td>
+<td>看 <code>reason</code>，弄好了再送一次</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
 <li><strong>哪天算哪天</strong>：圈按库的日子算，调用次数按真的日子（UTC）算。</li>
 </ul>
 <h4 id="knowledge-onboarding--一截原件里面怎么走">一截原件里面怎么走</h4>

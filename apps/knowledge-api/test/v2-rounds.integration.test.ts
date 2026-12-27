@@ -4,10 +4,11 @@ import {createHash,randomUUID} from 'node:crypto';
 import type {Server} from 'node:http';
 import pg from 'pg';
 import {SourceUpsertSchema,type Cost,type KnowledgeRef} from '@commerce/knowledge-contracts';
-import {DEFAULT_RULES,EnvelopeV2Schema,V2_PORTS,type Claim,type Round,type Rules} from '@commerce/knowledge-contracts/v2';
+import {DEFAULT_RULES,EnvelopeV2Schema,UnfinishedSchema,V2_PORTS,type Claim,type Round,type Rules,type Unfinished} from '@commerce/knowledge-contracts/v2';
 import {ProviderOutputError,claimFingerprint,type Answer,type CapabilityContext,type ClaimModels,type LibraryModels,type NamedSubmission,type ProposedClaim,type WrittenClaim} from '@commerce/knowledge-application';
-import {createPgClaimLookup,createPgLibrarySources,createPgQuestions,createPgRounds} from '@commerce/knowledge-service-adapter';
-import type {KnowledgeWriterGrant} from '@commerce/knowledge-core/writer-authority';
+import {createPgClaimLookup,createPgLibrarySources,createPgQuestions,createPgRounds,createPgSourceRegistry} from '@commerce/knowledge-service-adapter';
+import {cutPassages} from '@commerce/knowledge-core/passages';
+import {assertKnowledgeWriterAuthority,type KnowledgeWriterGrant} from '@commerce/knowledge-core/writer-authority';
 import {readTestDatabase} from '../../../scripts/runtime/test-database.mjs';
 import {openEmptyLibrary} from '../../../scripts/runtime/knowledge-empty-library.ts';
 import {createKnowledgeApi,tokenSha256,type ApiPrincipal,type KnowledgeApi} from '../src/index.ts';
@@ -24,12 +25,12 @@ const DONE={last:true,submissions:[],notes:[],unfinished:false};
  * `torn` one claim could not be used.
  */
 const SMALL='claude-haiku-5-5',LARGE='claude-sonnet-5-6';
-function scripted(before:(step:keyof ClaimModels,text:string)=>Promise<void>|void=()=>undefined,torn:(text:string)=>boolean=()=>false){
+function scripted(before:(step:keyof ClaimModels,text:string,signal:AbortSignal)=>Promise<void>|void=()=>undefined,torn:(text:string)=>boolean=()=>false){
   const seen:{step:string;model:string;round:string;lane:string;operation:string}[]=[];
   const models=(names:{writer:string;reviewer:string}):LibraryModels=>({...names,forRound(round,begin):ClaimModels{
     const step=<I,O>(name:keyof ClaimModels,textOf:(input:I)=>string,answer:(input:I)=>O)=>async(input:I):Promise<Answer<O>>=>{
       const model={read:SMALL,compare:SMALL,propose:names.writer,mend:names.writer,review:names.reviewer,recheck:LARGE}[name],{call,end}=await begin({step:name,model});seen.push({step:name,model,round,lane:call.lane,operation:call.operationId});
-      try{const text=textOf(input);await before(name,text);const value=answer(input);await end({cost:COST,modelReturned:model});
+      try{const text=textOf(input);await before(name,text,call.signal);const value=answer(input);await end({cost:COST,modelReturned:model});
         return {value,model,misfits:name==='propose'&&torn(text)?[{item:'claim',id:'n9',cell:'kind',value:'"synthetic"'}]:[]};}catch(error){await end({failed:error});throw error;}};
     return {
       read:step('read',input=>input.passages.map(item=>item.text).join('\n'),input=>({kind:'report' as const,side:null,mentions:[],passages:input.passages.map(({id,text})=>({id,heardFrom:/(\S+?)说，/.exec(text)?.[1]?.replace(/^.*：/,'')??input.source.publisher})),
@@ -54,31 +55,34 @@ const upsert=(text:string,publisher:string,head:string|null=null)=>SourceUpsertS
   sourceSchemaVersion:'document-text@1',contentDigest:createHash('sha256').update(text).digest('hex'),custody:{mode:'managed_copy',text},sourceKind:'document',author:null,publisher,acquirer:'v2-rounds-test',
   publishedAt:'2026-04-30T23:30:00-05:00',obtainedAt:'2026-11-20T00:00:00.000Z',assertionKind:'source_claim',sourceGroups:[],anchors:[],actualCoverage:[],limitations:['Synthetic test'],rightsPolicyRef:'synthetic-local-only'});
 interface Library {pool:pg.Pool;writerGrant:KnowledgeWriterGrant;clock:{at:number};real:{at:number};api:KnowledgeApi;context:(who:string)=>CapabilityContext;
-  send:<N extends keyof Ports>(who:string,name:N,body:object,key?:string)=>Promise<{status:number;data:any;code?:string}>;
-  hand:(text:string,over?:{who?:string;publisher?:string;questionId?:string|null;key?:string;head?:string})=>Promise<{sourceRef:KnowledgeRef;job:{id:string;state:string}|null}>;
-  ask:(text?:string,over?:object)=>Promise<string>;claims:(who?:string)=>Promise<Claim[]>;rounds:(questionId:string,who?:string)=>Promise<Round[]>;
+  send:<N extends keyof Ports>(who:string,name:N,body:object,key?:string,space?:string)=>Promise<{status:number;data:any;code?:string}>;
+  hand:(text:string,over?:{who?:string;publisher?:string;questionId?:string|null;key?:string;head?:string;space?:string})=>Promise<{sourceRef:KnowledgeRef;job:{id:string;state:string}|null}>;
+  ask:(text?:string,over?:object)=>Promise<string>;claims:(who?:string)=>Promise<Claim[]>;rounds:(questionId:string,who?:string)=>Promise<Round[]>;left:(questionId:string,who?:string)=>Promise<Unfinished>;
   /** The storage of the rounds alone, with nobody working on them. */
-  port:(limits?:Partial<Rules['limits']>)=>ReturnType<typeof createPgRounds>;keep:(text:string,publisher?:string)=>Promise<KnowledgeRef>}
+  port:(limits?:Partial<Rules['limits']>)=>ReturnType<typeof createPgRounds>;keep:(text:string,who?:CapabilityContext)=>Promise<KnowledgeRef>}
+/** A second space of the same project, where the writer is not at home. `neighbour` is a person in both. */
+const ELSEWHERE='synthetic-elsewhere';
+const elsewhere=(context:CapabilityContext):CapabilityContext=>({...context,scope:{...context.scope,spaceId:ELSEWHERE},principal:{...context.principal,spaceIds:[...context.principal.spaceIds,ELSEWHERE]}});
 /** `feeder` is a service whose sources were nobody's wish; `outsider` may ask but is no reader of any source. */
 const withLibrary=(script:ReturnType<typeof scripted>|null,run:(library:Library)=>Promise<void>)=>inSchema(async pool=>{
   const clock={at:T0},real={at:Date.now()},library=await openEmptyLibrary(pool,{now:()=>new Date(clock.at),...script?{libraryModels:script.models}:{}}),{projectId,spaceId}=library,scope={projectId,spaceId},tokens:Record<string,string>={...library.tokens};
-  const extra=(name:string,kind:'human'|'service',actions:string[]):ApiPrincipal=>{tokens[name]=`synthetic-${randomUUID()}`;
-    return {tokenSha256:tokenSha256(tokens[name]!),principal:{id:`synthetic-${name}`,clientInstallationId:`synthetic-${name}`,projectId,spaceIds:[spaceId],purposes:[purpose],actor:{kind,model:null}},capabilities:{actions,adapterIds:['manual'],rightsPolicyIds:['synthetic-local-only']}};};
-  const principals=[...library.api.principals!,extra('feeder','service',['sources:write']),extra('outsider','human',['claims:read','rounds:read','questions:read'])],writerGrant=library.api.writerGrant!;
-  const api=await createKnowledgeApi({...library.api,principals,port:0,sourceReaderIds:principals.map(entry=>entry.principal.id).filter(id=>id!=='synthetic-outsider')}),server:Server=await api.listen(),address=server.address();
+  const extra=(name:string,kind:'human'|'service',actions:string[],more:string[]=[]):ApiPrincipal=>{tokens[name]=`synthetic-${randomUUID()}`;
+    return {tokenSha256:tokenSha256(tokens[name]!),principal:{id:`synthetic-${name}`,clientInstallationId:`synthetic-${name}`,projectId,spaceIds:[spaceId,...more],purposes:[purpose],actor:{kind,model:null}},capabilities:{actions,adapterIds:['manual'],rightsPolicyIds:['synthetic-local-only']}};};
+  const principals=[...library.api.principals!,extra('feeder','service',['sources:write']),extra('outsider','human',['claims:read','rounds:read','questions:read']),extra('neighbour','human',['sources:write'],[ELSEWHERE])],writerGrant=library.api.writerGrant!;
+  const readerIds=principals.map(entry=>entry.principal.id).filter(id=>id!=='synthetic-outsider'),api=await createKnowledgeApi({...library.api,principals,port:0,sourceReaderIds:readerIds}),server:Server=await api.listen(),address=server.address();
   assert.ok(address&&typeof address!=='string');
-  const send:Library['send']=async(who,name,body,key=randomUUID())=>{
-    const response=await fetch(`http://127.0.0.1:${(address as {port:number}).port}/api/v2/projects/${projectId}/spaces/${spaceId}/knowledge${V2_PORTS[name].path}`,{method:'POST',
+  const send:Library['send']=async(who,name,body,key=randomUUID(),space=spaceId)=>{
+    const response=await fetch(`http://127.0.0.1:${(address as {port:number}).port}/api/v2/projects/${projectId}/spaces/${space}/knowledge${V2_PORTS[name].path}`,{method:'POST',
       headers:{authorization:`Bearer ${tokens[who]}`,'content-type':'application/json','idempotency-key':key},body:JSON.stringify(body)}),answer:any=await response.json();
     return {status:response.status,data:response.ok?EnvelopeV2Schema(V2_PORTS[name].result).parse(answer).data:null,code:answer.code};};
   const good=async(answer:ReturnType<Library['send']>)=>{const {status,data,code}=await answer;assert.equal(status,200,code);return data;};
   const context=(who:string):CapabilityContext=>{const entry=principals.find(item=>item.tokenSha256===tokenSha256(tokens[who]!))!;return {scope,principal:entry.principal,purpose,authorization:entry.capabilities};};
   try{await run({pool,writerGrant,clock,real,api,context,send,
-    hand:async(text,{who='person',publisher='合成周刊',questionId=null,key,head}={})=>good(send(who,'putBack',{what:'source',title:'合成的标题',source:upsert(text,publisher,head),features:{},questionId,leaseId:null},key)),
+    hand:async(text,{who='person',publisher='合成周刊',questionId=null,key,head,space}={})=>good(send(who,'putBack',{what:'source',title:'合成的标题',source:upsert(text,publisher,head),features:{},questionId,leaseId:null},key,space)),
     ask:async(text='合成的问题？',over={})=>(await good(send('person','putQuestion',{text,parent:null,about:[],from:'person',why:'synthetic',wrongClaim:null,...over}))).question.id,
-    claims:async(who='person')=>(await good(send(who,'claims',{purpose,limit:200}))).claims,rounds:async(questionId,who='person')=>(await good(send(who,'rounds',{questionId,limit:100}))).rounds,
+    claims:async(who='person')=>(await good(send(who,'claims',{purpose,limit:200}))).claims,rounds:async(questionId,who='person')=>(await good(send(who,'rounds',{questionId,limit:100}))).rounds,left:async(questionId,who='person')=>(await good(send(who,'rounds',{questionId,limit:1}))).unfinished,
     port:(limits={})=>createPgRounds(pool,{writerGrant,now:()=>new Date(clock.at),realNow:()=>real.at,rules:{...DEFAULT_RULES,limits:{...DEFAULT_RULES.limits,...limits}}}),
-    keep:(text,publisher='合成周刊')=>createPgLibrarySources(pool,{writerGrant,readerIds:principals.map(entry=>entry.principal.id)}).put(context('person'),{title:'合成',source:upsert(text,publisher),features:{},questionId:null,leaseId:null},randomUUID())});
+    keep:(text,who=context('person'))=>createPgLibrarySources(pool,{writerGrant,readerIds}).put(who,{title:'合成',source:upsert(text,'合成周刊'),features:{},questionId:null,leaseId:null},randomUUID())});
   }finally{await api.rounds?.stop();await new Promise(resolve=>server.close(resolve));}
 });
 const brief=(claim:Claim)=>[claim.text,claim.state,claim.independent,claim.supports.length,claim.opposes.length,claim.replaces?.why??null];
@@ -189,11 +193,11 @@ dbTest('whoever dies at work loses one part at most, and a part that kills twice
     await alone(async()=>{const task=(await store.next(writer))!;assert.deepEqual([task.job,task.part,task.attempt,task.round],[job.id,1,3,1],'the round goes on where it was');
       assert.equal(await port().alone(scope,async()=>assert.fail('two at once')),false);});
     await alone(async()=>{assert.equal(await store.next(writer),null);});
-    assert.deepEqual((await pool.query('SELECT state,done_parts,reason FROM ccl_knowledge_digest_jobs')).rows,[{state:'failed',done_parts:1,reason:'The process working on it ended'}]);assert.ok((await rounds(questionId))[0]!.endedAt);
+    assert.deepEqual((await pool.query('SELECT state,done_parts,reason FROM ccl_knowledge_digest_jobs')).rows,[{state:'failed',done_parts:1,reason:'WORKER_ENDED: The process working on it ended'}]);assert.ok((await rounds(questionId))[0]!.endedAt);
     // A part that was finished cannot be finished again, whoever still holds it.
     assert.deepEqual(await store.enqueue(person,{sourceRef,questionId:null,leaseId:null}),{id:job.id,state:'queued'});const task=(await store.next(writer))!;await store.finish(writer,task,DONE);
     await assert.rejects(store.finish(writer,task,DONE),(error:{code?:string})=>error.code==='DIGEST_PART_TAKEN');
-    await store.enqueue(person,{sourceRef:await keep('合成二'),questionId:null,leaseId:null});const later=(await store.next(writer))!;await store.giveBack(scope,later,'later','synthetic',{endRound:true});
+    await store.enqueue(person,{sourceRef:await keep('合成二'),questionId:null,leaseId:null});const later=(await store.next(writer))!;await store.giveBack(scope,later,'later','SYNTHETIC: synthetic',{endRound:true});
     assert.deepEqual((await pool.query(`SELECT state,failures FROM ccl_knowledge_digest_jobs WHERE id=$1`,[later.job])).rows,[{state:'queued',failures:0}]);assert.ok((await rounds(questionId)).every(round=>round.endedAt));
     assert.equal(await store.open(scope),true,'a round in which no model was asked is none of the day');
   });
@@ -244,6 +248,8 @@ dbTest('a batch goes in together: what the gate turns away stays out with whatev
       [['dropped',null],['refused','CLAIM_PASSAGE_UNKNOWN'],['refused','CLAIM_BASIS_UNKNOWN'],['refused','CLAIM_DRAFT_INVALID'],['refused','CLAIM_REVIEWED_ANOTHER_DRAFT'],['refused','CLAIM_SAME_MODEL'],['refused','CLAIM_LEANS_ON_REPLACED']]);
     assert.deepEqual((await createPgClaimLookup(pool).inForce(writer)).map(claim=>claim.text),['站得住的','靠着n1','排在最后也站得住的']);assert.deepEqual(await impact(),[3]);
     await assert.rejects(pool.query('DELETE FROM ccl_knowledge_digest_notes'),/append only|KNOWLEDGE_WRITER_REVOKED/);
+    for(const change of [`UPDATE ccl_knowledge_digest_notes SET part=9`,'DELETE FROM ccl_knowledge_digest_notes']){const client=await pool.connect();
+      try{await client.query('BEGIN');await assertKnowledgeWriterAuthority(client,person.scope.projectId,writerGrant);await assert.rejects(client.query(change),/append only/,'not even for whoever may write');}finally{await client.query('ROLLBACK');client.release();}}
     // Where its owner allows it one kind of model may check itself, and each such claim leaves a line.
     const lenient=createPgRounds(pool,{writerGrant,now:()=>new Date(clock.at),sameModelSpaces:[writer.scope.spaceId]}),other=made('n1',draft('准许同一家审的'),LARGE);
     await lenient.enqueue(person,{sourceRef:await keep('合成的第三份。'),questionId:null,leaseId:null});await lenient.finish(writer,(await lenient.next(writer))!,{...DONE,submissions:[other,made('n2',draft('还是两家审的'))]});
@@ -252,5 +258,118 @@ dbTest('a batch goes in together: what the gate turns away stays out with whatev
     // Whoever says a claim is wrong is served the sooner the more leans on it.
     const doubt=async({made:wrongClaim}:NamedSubmission)=>(await questions.put(person,{text:'合成：这句不对',parent:null,about:[],from:'person',why:'synthetic',wrongClaim},null)).question.impact;
     assert.deepEqual([await doubt(other),await doubt(good)],[2,3]);
+  });
+});
+dbTest('what is left says itself why: whoever waits for a person comes first, and nobody hears of a source they may not read',{timeout:90_000},async()=>{
+  await withLibrary(null,async({port,keep,context,ask,clock,real,send,pool,writerGrant})=>{
+    const store=port({modelCallsPerRound:14,modelCallsPerDay:26,roundsPerDay:2,personShare:0}),person=context('person'),writer=context('writer'),{scope}=person,questionId=await ask(),refs=new Map<string,KnowledgeRef>();
+    const queue=async(name:string,who='person')=>{const sourceRef=await keep(`合成${name}`);const {id}=await store.enqueue(context(who),{sourceRef,questionId:null,leaseId:null});refs.set(id,sourceRef);return id;};
+    const told=async(who='person')=>{const {count,items}=UnfinishedSchema.parse((await store.rounds(context(who),{questionId,limit:1})).unfinished);assert.equal(count,items.length);for(const item of items)assert.deepEqual(item.sourceRef,refs.get(item.job));return items.map(({job,state,why,reason})=>[job,state,why,reason]);};
+    const spend=async(task:NonNullable<Awaited<ReturnType<typeof store.next>>>,calls:number)=>{for(let call=0;call<calls;call++)await (await store.begin(scope,task,{step:'read',model:'m'})).end({cost:COST,modelReturned:'m'});};
+    assert.deepEqual(await told(),[]);
+    const own=await queue('库自己的','feeder'),one=await queue('一'),two=await queue('二');
+    assert.deepEqual(await told(),[[one,'queued','in_line',null],[two,'queued','in_line',null],[own,'queued','in_line',null]],'in the order they are served');
+    const first=(await store.next(writer))!;assert.deepEqual((await told())[0],[one,'running','being_done',null]);await spend(first,1);await store.finish(writer,first,{...DONE,unfinished:true});
+    assert.deepEqual(await told(),[[one,'queued','next_round','PART_UNFINISHED'],[two,'queued','in_line',null],[own,'queued','in_line',null]]);
+    const second=(await store.next(writer))!;assert.equal(second.job,two);await store.giveBack(scope,second,'never','SOURCE_UNREADABLE: 合成的原话',{endRound:false});
+    assert.deepEqual(await told(),[[two,'failed','needs_person','SOURCE_UNREADABLE'],[one,'queued','next_round','PART_UNFINISHED'],[own,'queued','in_line',null]]);
+    assert.deepEqual([await told('outsider'),(await send('feeder','rounds',{questionId,limit:1})).status],[[],403]);
+    // The models are away: the round ends, and every one that waits says so.
+    const third=(await store.next(writer))!;assert.equal(third.job,own);await store.giveBack(scope,third,'later','MODEL_RATE_LIMITED: synthetic',{endRound:true});
+    assert.deepEqual(await told(),[[two,'failed','needs_person','SOURCE_UNREADABLE'],[one,'queued','models_unavailable','MODEL_RATE_LIMITED'],[own,'queued','models_unavailable','MODEL_RATE_LIMITED']]);
+    assert.equal(await store.open(scope),true);assert.deepEqual((await told()).slice(1),[[one,'queued','in_line','PART_UNFINISHED'],[own,'queued','in_line','MODEL_RATE_LIMITED']],'a new round is open');
+    // The day is used up, first for the library itself and then for everybody.
+    const fourth=(await store.next(writer))!;await spend(fourth,2);await store.finish(writer,fourth,{...DONE,last:false});await store.finish(writer,(await store.next(writer))!,DONE);
+    assert.deepEqual((await told()).slice(1),[[own,'queued','in_line','MODEL_RATE_LIMITED']],'done is off the list');
+    const fifth=(await store.next(writer))!;await spend(fifth,12);await store.finish(writer,fifth,{...DONE,last:false});assert.equal(await store.next(writer),null);
+    assert.deepEqual((await told()).slice(1),[[own,'queued','day_used_up',null]]);clock.at+=DAY;assert.deepEqual((await told()).slice(1),[[own,'queued','day_used_up',null]],'the calls go by the real day');
+    real.at+=DAY;assert.deepEqual((await told()).slice(1),[[own,'queued','next_round',null]]);
+    assert.equal(await store.open(scope),true);await store.finish(writer,(await store.next(writer))!,DONE);assert.equal(await store.next(writer),null);assert.deepEqual((await told()).map(([id])=>id),[two]);
+    // A source that is taken back is nobody's work any more, though its job was given up.
+    await createPgSourceRegistry(pool,{writerGrant}).revoke(person,refs.get(two)!,1,randomUUID());
+    assert.deepEqual(await told(),[]);
+  });
+});
+dbTest('the hundred that are listed begin with whoever waits for a person, and the count is of all of them',{timeout:90_000},async()=>{
+  await withLibrary(null,async({port,keep,context,ask,left})=>{
+    const store=port(),person=context('person'),writer=context('writer'),questionId=await ask(),ids:string[]=[];
+    for(let index=0;index<102;index++)ids.push((await store.enqueue(person,{sourceRef:await keep(`合成第 ${index} 份`),questionId:null,leaseId:null})).id);
+    await store.finish(writer,(await store.next(writer))!,DONE);const second=(await store.next(writer))!;await store.giveBack(person.scope,second,'again','SYNTHETIC: synthetic');
+    const again=(await store.next(writer))!;assert.equal(again.job,second.job);await store.giveBack(person.scope,again,'again','SYNTHETIC: synthetic');
+    const {count,items}=await left(questionId);assert.deepEqual([count,items.length,items.map(item=>item.job)],[101,100,[ids[1],...ids.slice(2,101)]]);assert.deepEqual([items[0]!.why,items[1]!.why],['needs_person','in_line']);
+  });
+});
+dbTest('two spaces share neither rounds nor calls, and where the writer is not at home a source is only kept',{timeout:90_000},async()=>{
+  const script=scripted();await withLibrary(script,async({hand,api,pool,claims,send})=>{
+    const {job,sourceRef}=await hand('事实：放到隔壁的。',{who:'neighbour',space:ELSEWHERE});assert.deepEqual([job,sourceRef.spaceId],[null,ELSEWHERE],'nobody would ever do it');
+    await hand('事实：放在这里的。',{who:'neighbour'});await api.rounds!.idle();
+    assert.deepEqual([(await claims()).map(claim=>claim.text),(await pool.query('SELECT space_id FROM ccl_knowledge_digest_jobs')).rows.length],[['放在这里的'],1]);
+    assert.equal((await send('person','putBack',{what:'source',title:'合成',source:upsert('合成','合成周刊'),features:{},questionId:null,leaseId:null},undefined,ELSEWHERE)).status,403);
+  });
+  await withLibrary(null,async({port,keep,context,pool,writerGrant})=>{
+    const store=port({modelCallsPerRound:12,modelCallsPerDay:12,roundsPerDay:1}),here={person:context('person'),writer:context('writer')},there={person:elsewhere(here.person),writer:elsewhere(here.writer)};
+    const questions=createPgQuestions(pool,{writerGrant}),both=[here,there] as const,asked=new Map<unknown,string>(),jobs=new Map<unknown,string[]>(),look=async(side:typeof here)=>{const {rounds,unfinished}=await store.rounds(side.person,{questionId:asked.get(side)!,limit:100});
+      return [rounds.map(round=>[round.round,round.endedAt!==null,round.spent.modelCalls.state==='known'&&round.spent.modelCalls.value]),unfinished.items.map(item=>[item.sourceRef.spaceId,item.why])];};
+    for(const side of both){asked.set(side,(await questions.put(side.person,{text:'合成的问题？',parent:null,about:[],from:'person',why:'synthetic',wrongClaim:null},null)).question.id);
+      const ids:string[]=[];for(const text of ['一','二'])ids.push((await store.enqueue(side.person,{sourceRef:await keep(`合成${text}`,side.person),questionId:null,leaseId:null})).id);jobs.set(side,ids);}
+    const spaceId=here.person.scope.spaceId,task=(await store.next(here.writer))!;assert.equal(task.job,jobs.get(here)![0]);
+    for(let call=0;call<12;call++)await (await store.begin(here.person.scope,task,{step:'read',model:'m'})).end({cost:COST,modelReturned:'m'});await store.finish(here.writer,task,DONE);assert.equal(await store.next(here.writer),null);
+    assert.deepEqual([await look(here),await look(there)],[[[[1,true,12]],[[spaceId,'day_used_up']]],[[[1,false,0]],[[ELSEWHERE,'in_line'],[ELSEWHERE,'in_line']]]]);
+    // One is worked in while the other is, and its round and its day are its own.
+    await store.alone(here.person.scope,async()=>{assert.equal(await store.alone(there.person.scope,async()=>{
+      const early=(await store.next(there.writer))!;assert.deepEqual([early.round,early.job,early.sourceRef.spaceId],[1,jobs.get(there)![0],ELSEWHERE]);
+      await store.giveBack(there.person.scope,early,'later','SYNTHETIC: synthetic',{endRound:true});assert.equal(await store.open(there.person.scope),true,'the other one has had its round of the day, this one has not');
+      const other=(await store.next(there.writer))!;assert.deepEqual([other.round,other.job],[2,early.job]);
+      for(let call=0;call<12;call++)await store.begin(there.person.scope,other,{step:'read',model:'m'});await assert.rejects(store.begin(there.person.scope,other,{step:'read',model:'m'}),(error:{code?:string})=>error.code==='MODEL_CALL_LIMIT_REACHED');
+      await store.finish(there.writer,other,DONE);}),true);});
+    assert.equal(await store.next(there.writer),null);assert.deepEqual([await store.open(here.person.scope),await store.open(there.person.scope)],[false,false]);
+  });
+});
+dbTest('a part is written down once, by whoever is at it, with everything it brought or not at all',{timeout:90_000},async()=>{
+  await withLibrary(null,async({port,keep,context,claims,pool})=>{
+    const store=port(),person=context('person'),writer=context('writer'),{scope}=person,sourceRef=await keep('合成的一段。'),{id}=await store.enqueue(person,{sourceRef,questionId:null,leaseId:null});
+    const row=async()=>{const {state,done_parts:parts,unfinished,failures}=(await pool.query('SELECT state,done_parts,unfinished,failures FROM ccl_knowledge_digest_jobs WHERE id=$1',[id])).rows[0];return [state,parts,unfinished,failures];};
+    const taken=async(task:Parameters<typeof store.finish>[1])=>{for(const unfinished of [false,true])await assert.rejects(store.finish(writer,task,{...DONE,unfinished}),(error:{code?:string})=>error.code==='DIGEST_PART_TAKEN');};
+    const first=(await store.next(writer))!;await store.giveBack(scope,first,'later','SYNTHETIC: synthetic');await taken(first);assert.deepEqual(await row(),['queued',0,0,0],'the right part, but nobody is at it');
+    await store.finish(writer,(await store.next(writer))!,{...DONE,last:false});const second=(await store.next(writer))!;assert.equal(second.part,1);await taken(first);assert.deepEqual(await row(),['running',1,0,0],'somebody is at it, but at another part');
+    const value:WrittenClaim={text:'合成的判断',kind:'fact',times:{happened:null,published:null,due:null},supports:[{sourceRef,passage:'p1'}],opposes:[],because:[],angles:[],scope:null,replaces:null,proposedBy:{principalId:writer.principal.id,kind:'agent',model:LARGE}};
+    const made:NamedSubmission={id:'n1',made:{id:randomUUID(),version:randomUUID()},draft:value,searchedAgainst:null,reviewedDraft:claimFingerprint(value,null),reviewedBy:{principalId:'library-reviewer',kind:'agent',model:SMALL}};
+    // No database keeps this sign, so the note breaks the write after the claim has gone in.
+    await assert.rejects(store.finish(writer,second,{...DONE,submissions:[made],notes:[{kind:'unknown',text:'合成\u0000',detail:null}]}));
+    assert.deepEqual([await claims(),await row(),(await pool.query('SELECT 1 FROM ccl_knowledge_digest_notes')).rowCount],[[],['running',1,0,0],0]);
+    await store.finish(writer,second,{...DONE,submissions:[made]});assert.deepEqual([(await claims()).map(claim=>claim.text),await row()],[['合成的判断'],['done',2,0,0]]);
+    for(const why of ['later','again','never'] as const)await store.giveBack(scope,second,why,'SYNTHETIC: synthetic');assert.deepEqual(await row(),['done',2,0,0],'what is done cannot be handed back');
+  });
+});
+dbTest('half done goes before not begun, and a call that never reached a model costs nothing',{timeout:90_000},async()=>{
+  await withLibrary(null,async({port,keep,context,ask,rounds})=>{
+    const store=port({modelCallsPerRound:12}),person=context('person'),writer=context('writer'),{scope}=person,questionId=await ask();
+    const [one,two]=[await store.enqueue(person,{sourceRef:await keep('合成一'),questionId:null,leaseId:null}),await store.enqueue(person,{sourceRef:await keep('合成二'),questionId:null,leaseId:null})];
+    const first=(await store.next(writer))!;await store.finish(writer,first,{...DONE,unfinished:true});const second=(await store.next(writer))!;assert.deepEqual([first.job,second.job],[one.id,two.id]);
+    for(let call=0;call<13;call++)await (await store.begin(scope,second,{step:'read',model:'m'})).end({failed:new ProviderOutputError('MODEL_CALL_STOPPED','synthetic',{cost:{...COST,modelCalls:{state:'known',value:0}},modelReturned:null,requestId:null})});
+    assert.deepEqual((await rounds(questionId))[0]!.spent.modelCalls,{state:'known',value:0},'more of them than the round has calls');
+    await store.finish(writer,second,{...DONE,last:false});await store.giveBack(scope,(await store.next(writer))!,'later','SYNTHETIC: synthetic',{endRound:true});
+    assert.equal(await store.open(scope),true);const next=(await store.next(writer))!;assert.deepEqual([next.job,next.part],[two.id,1],'the other one came first, but nothing of it is done');
+  });
+});
+dbTest('a passage longer than a search may be is worked through like any other',{timeout:90_000},async()=>{
+  const table=`| 青石港的吊机 |\n| ${'𠮷'.repeat(1150)} |`,text=`事实：青石港的三号吊机坏了。\n\n${table}`;
+  assert.ok(cutPassages(text).some(item=>item.text.length>2000),'the table stays in one piece');
+  const script=scripted();await withLibrary(script,async({hand,claims,api,ask,left})=>{
+    const questionId=await ask();await hand('事实：青石港的吊机是合成的。',{publisher:'合成日报'});await api.rounds!.idle();await hand(text);await api.rounds!.idle();
+    assert.deepEqual([(await claims()).map(claim=>claim.text),await left(questionId)],[['青石港的吊机是合成的','青石港的三号吊机坏了'],{count:0,items:[]}]);
+  });
+});
+dbTest('when the connection that keeps others out breaks, the part is handed back and the service stays up',{timeout:90_000},async()=>{
+  let kill:(()=>Promise<void>)|null=null;
+  const script=scripted(async(step,_text,signal)=>{if(step!=='read'||!kill)return;const now=kill;kill=null;const ended=new Promise<void>(resolve=>signal.addEventListener('abort',()=>resolve(),{once:true}));await now();await ended;});
+  await withLibrary(script,async({hand,claims,api,ask,left,pool,context})=>{
+    const questionId=await ask(),key=`${context('person').scope.projectId}/${context('person').scope.spaceId}`;
+    const holder=async()=>(await pool.query<{pid:number}>(`SELECT pid FROM pg_locks WHERE locktype='advisory' AND granted AND classid::bigint=hashtext('ccl_knowledge_rounds')::bigint&4294967295 AND objid::bigint=hashtext($1)::bigint&4294967295`,[key])).rows.map(row=>row.pid);
+    kill=async()=>{const [pid,...others]=await holder();assert.ok(pid&&!others.length);await pool.query('SELECT pg_terminate_backend($1)',[pid]);};
+    const {job}=await hand('事实：青石港的三号吊机坏了。');await api.rounds!.idle();
+    assert.deepEqual([script.seen.map(call=>call.step),await claims(),(await left(questionId)).items.map(item=>[item.job,item.state,item.reason])],[['read'],[],[[job!.id,'queued','LOCK_LOST']]]);
+    assert.deepEqual([(await pool.query('SELECT failures FROM ccl_knowledge_digest_jobs')).rows,await holder()],[[{failures:0}],[]]);
+    await api.rounds!.tick();await api.rounds!.idle();assert.deepEqual([(await claims()).length,(await left(questionId)).count,await holder()],[1,0,[]]);
   });
 });

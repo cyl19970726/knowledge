@@ -386,6 +386,8 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
     throw new Error('Knowledge writer grant is malformed');
   const list=(value:string|undefined)=>value?.split(',').map(x=>x.trim()).filter(Boolean)??[];
   const pool=new Pool({connectionString:databaseUrl});
+  // A connection that breaks while nobody uses it is replaced by the pool. Unheard it would end the service.
+  pool.on('error',error=>process.stderr.write(`A database connection broke: ${message(error)}\n`));
   const claude=readClaudeRuntimeConfig(process.env),local=readLocalClaudeConfig(process.env,spaceIds),settings=claude??local;
   let models:Partial<KnowledgeApiConfig>={};
   if(settings){

@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
 import type {Cost,Scope} from '@commerce/knowledge-contracts';
-import {DEFAULT_RULES,type ClaimRef,type Question,type Round,type Rules,type StateChange} from '@commerce/knowledge-contracts/v2';
+import {DEFAULT_RULES,type ClaimRef,type Question,type Round,type Rules,type StateChange,type Unfinished,type UnfinishedItem} from '@commerce/knowledge-contracts/v2';
 import {CALLS_PER_PART,LANE_ORDER,ProviderOutputError,areTwoFamilies,lanesOpen,limitReached,rulesIn,sumCost,type CallsByLane,type DigestTask,type Lane,type ReadContext,type RoundPort} from '@commerce/knowledge-application';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {assertKnowledgeWriterAuthority,type KnowledgeWriterGrant} from '@commerce/knowledge-core/writer-authority';
@@ -10,11 +10,12 @@ import {raiseQuestion} from './questions.ts';
 import {installCapabilityWriterGuards} from './transaction.ts';
 
 /** A part that came to nothing this often, or was worked through this often and something of it could still not be used, is given up. A person has to look. */
-const MAX_FAILURES=2,MAX_UNFINISHED=3,TOLD_CHANGES=500;
+const MAX_FAILURES=2,MAX_UNFINISHED=3,TOLD_CHANGES=500,TOLD_JOBS=100;
 /**
  * Rounds and the jobs worked off in them. A job is one version of one source, so handing it in again finds the same one. `failures` counts what is
  * held against a part, `tries` every start of one, `unfinished` how often it was worked through and is not done; it then waits until `after_round` is
- * over. What a call was for stays beside what it cost, dated by the real clock. Notes are only added to.
+ * over. `reason` is a code and what it means; only the code is told outside. `stopped` says why a round ended with work left, by one of the words
+ * below or by the code of what kept the models from being asked. What a call was for stays beside what it cost, dated by the real clock. Notes are only added to.
  */
 export async function migrateRounds(pool:Pool):Promise<void>{
   await pool.query(`CREATE TABLE IF NOT EXISTS ccl_knowledge_rounds(
@@ -42,9 +43,14 @@ export async function migrateRounds(pool:Pool):Promise<void>{
 
 type Db=Pick<PoolClient,'query'>;
 type JobRow={id:string;object_id:string;version_id:string;purpose:string;question_id:string|null;lane:Lane;state:'queued'|'running'|'done'|'failed';done_parts:number;tries:number};
+type LeftRow=Pick<JobRow,'id'|'object_id'|'version_id'|'lane'>&{state:UnfinishedItem['state'];after_round:number|null;reason:string|null;digest:string;count:number};
+/** Nothing but a code gets out, whatever stands in the row. */
+const codeOf=(reason:string|null)=>reason&&(/^[A-Z][A-Z0-9_]{0,99}(?=:|$)/.exec(reason)?.[0]??'UNEXPECTED_ERROR');
 type RoundRow={round:number;started_at:Date;ended_at:Date|null;step:NonNullable<Round['step']>;restated:boolean};
 type ChangeRow={round:number;id:string;version:string;text:string;why:'was_wrong'|'has_changed'|'more_support'|'more_opposition'|null;from_state:string|null;to_state:string;because:StateChange['because'];question_id:string|null};
 const here='project_id=$1 AND space_id=$2',argsOf=(scope:Scope):[string,string]=>[scope.projectId,scope.spaceId];
+/** Why a round may end with work left, but for the models. */
+const STOPPED=new Set(['round','day','unfinished']);
 /** While a call runs nobody knows what it uses, but it counts. */
 const RUNNING:Cost={modelCalls:{state:'known',value:1},tokens:{state:'unknown',reason:'The call has not ended'},money:{state:'unknown',reason:'The call has not ended'}};
 const SILENT:Cost={modelCalls:{state:'known',value:1},tokens:{state:'unknown',reason:'The call ended without saying'},money:{state:'unknown',reason:'The call ended without saying'}};
@@ -83,10 +89,26 @@ export function createPgRounds(pool:Pool,options:{writerGrant:KnowledgeWriterGra
   const waiting=async(db:Db,args:string[],lanes:readonly Lane[],round:number|null=null)=>(await db.query<JobRow>(`SELECT id,object_id,version_id,purpose,question_id,lane,state,done_parts,tries FROM ccl_knowledge_digest_jobs
     WHERE ${here} AND state='queued' AND lane=ANY($3) AND ($5::integer IS NULL OR after_round IS DISTINCT FROM $5::integer) ORDER BY array_position($4::text[],lane),done_parts=0,seq LIMIT 1`,[...args,lanes,LANE_ORDER,round])).rows[0];
   /** Rounds in which no model was asked do not use up the day. */
-  async function mayStart(db:Db,args:string[],now:Date):Promise<boolean>{
+  async function roundsLeft(db:Db,args:string[],now:Date):Promise<boolean>{
     const {started}=(await db.query<{started:number}>(`SELECT count(*)::int AS started FROM ccl_knowledge_rounds r WHERE ${here} AND started_at>=$3 AND started_at<$3::timestamptz+interval '1 day'
       AND EXISTS(SELECT 1 FROM ccl_knowledge_round_calls c WHERE c.project_id=r.project_id AND c.space_id=r.space_id AND c.round=r.round AND c.calls>0)`,[...args,`${now.toISOString().slice(0,10)}T00:00:00.000Z`])).rows[0]!;
-    return started<limits.roundsPerDay&&!!await waiting(db,args,lanesOpen(await callsToday(db,args),limits));
+    return started<limits.roundsPerDay;
+  }
+  const mayStart=async(db:Db,args:string[],now:Date)=>await roundsLeft(db,args,now)&&!!await waiting(db,args,lanesOpen(await callsToday(db,args),limits));
+  /** What is not worked through to the end, of what this reader may read, and why each of them is not. */
+  async function unfinished(db:Db,args:string[],{scope,principal}:ReadContext,now:Date):Promise<Unfinished>{
+    const rows=(await db.query<LeftRow>(`WITH left_over AS (SELECT j.id,j.object_id,j.version_id,j.lane,j.state,j.after_round,j.reason,count(*) OVER()::int AS count,
+        row_number() OVER(ORDER BY array_position(ARRAY['failed','running','queued'],j.state),array_position($4::text[],j.lane),j.done_parts=0,j.seq) AS place
+      FROM ccl_knowledge_digest_jobs j JOIN ccl_knowledge_source_heads h ON h.project_id=j.project_id AND h.space_id=j.space_id AND h.object_id=j.object_id
+      WHERE j.project_id=$1 AND j.space_id=$2 AND j.state<>'done' AND NOT h.revoked AND h.readers ? $3 ORDER BY place LIMIT ${TOLD_JOBS})
+      SELECT l.*,v.payload->>'contentDigest' AS digest FROM left_over l JOIN ccl_knowledge_source_versions v ON v.project_id=$1 AND v.space_id=$2 AND v.object_id=l.object_id AND v.version_id=l.version_id ORDER BY l.place`,
+      [...args,principal.id,LANE_ORDER])).rows;
+    const open=await openRound(db,args),lanes=lanesOpen(await callsToday(db,args),limits),left=!!open||await roundsLeft(db,args,now);
+    const stopped=open?null:(await db.query<{stopped:string|null}>(`SELECT stopped FROM ccl_knowledge_rounds WHERE ${here} ORDER BY round DESC LIMIT 1`,args)).rows[0]?.stopped??null,modelsAway=stopped!==null&&!STOPPED.has(stopped);
+    const whyOf=(row:LeftRow):UnfinishedItem['why']=>row.state==='failed'?'needs_person':row.state==='running'?'being_done':!left||!lanes.includes(row.lane)?'day_used_up':
+      modelsAway?'models_unavailable':open&&row.after_round!==open.round?'in_line':'next_round';
+    return {count:rows[0]?.count??0,items:rows.map(row=>{const why=whyOf(row);return {job:row.id,sourceRef:{...scope,domain:'source',objectId:row.object_id,versionId:row.version_id,contentDigest:row.digest},
+      state:row.state,why,reason:why==='models_unavailable'?stopped:codeOf(row.reason)};})};
   }
   /** What the source was fetched for, or else what people are waiting to hear. */
   async function questionsFor(db:Db,args:string[],{question_id:id}:JobRow):Promise<string[]>{
@@ -112,16 +134,20 @@ export function createPgRounds(pool:Pool,options:{writerGrant:KnowledgeWriterGra
     }),
     async alone(scope,run){
       // Held by a connection, not by a row: it is let go however this process ends.
-      const client=await pool.connect(),lock=`hashtext('ccl_knowledge_rounds'),hashtext($1)`,key=argsOf(scope).join('/');
+      const client=await pool.connect(),lock=`hashtext('ccl_knowledge_rounds'),hashtext($1)`,key=argsOf(scope).join('/'),lost=new AbortController(),onLost=()=>lost.abort();
+      // Nobody asks this connection anything while the work goes on, so if it breaks, only this tells. Unheard it would end the process.
+      client.on('error',onLost);let held=false;
       try{
-        if(!(await client.query<{held:boolean}>(`SELECT pg_try_advisory_lock(${lock}) AS held`,[key])).rows[0]!.held)return false;
-        try{
-          // Nobody else is at work, so whatever still says so was left by a process that died. That counts against the part, or it could kill the next one too.
-          await write(scope,(db,args)=>db.query(`UPDATE ccl_knowledge_digest_jobs SET state=CASE WHEN failures+1>=$3 THEN 'failed' ELSE 'queued' END,failures=failures+1,
-            reason='The process working on it ended' WHERE ${here} AND state='running'`,[...args,MAX_FAILURES]));
-          await run();return true;
-        }finally{await client.query(`SELECT pg_advisory_unlock(${lock})`,[key]);}
-      }finally{client.release();}
+        held=(await client.query<{held:boolean}>(`SELECT pg_try_advisory_lock(${lock}) AS held`,[key])).rows[0]!.held;if(!held)return false;
+        // Nobody else is at work, so whatever still says so was left by a process that died. That counts against the part, or it could kill the next one too.
+        await write(scope,(db,args)=>db.query(`UPDATE ccl_knowledge_digest_jobs SET state=CASE WHEN failures+1>=$3 THEN 'failed' ELSE 'queued' END,failures=failures+1,
+          reason='WORKER_ENDED: The process working on it ended' WHERE ${here} AND state='running'`,[...args,MAX_FAILURES]));
+        await run(lost.signal);return true;
+      }finally{
+        // A connection that cannot let go of the lock is closed, and the lock goes with it.
+        const free=!lost.signal.aborted&&(!held||await client.query(`SELECT pg_advisory_unlock(${lock})`,[key]).then(()=>true,()=>false));
+        if(free)client.off('error',onLost);client.release(!free);
+      }
     },
     next:context=>write(context.scope,async(client,args,now)=>{
       for(let round=await openRound(client,args);round;round=await openRound(client,args)){
@@ -165,7 +191,7 @@ export function createPgRounds(pool:Pool,options:{writerGrant:KnowledgeWriterGra
     }),
     finish:(context,task,{last,submissions,notes,unfinished})=>write(context.scope,async(client,args,now)=>{
       const job=(await client.query<{question_id:string|null;state:JobRow['state']}>(unfinished?`UPDATE ccl_knowledge_digest_jobs SET state=CASE WHEN unfinished+1>=$5 THEN 'failed' ELSE 'queued' END,
-          unfinished=unfinished+1,after_round=$6,failures=0,reason='Some of what the writer said could not be used' WHERE ${here} AND id=$3 AND state='running' AND done_parts=$4 RETURNING question_id,state`:
+          unfinished=unfinished+1,after_round=$6,failures=0,reason='PART_UNFINISHED: Some of what the writer said could not be used' WHERE ${here} AND id=$3 AND state='running' AND done_parts=$4 RETURNING question_id,state`:
         `UPDATE ccl_knowledge_digest_jobs SET state=$5,done_parts=done_parts+1,unfinished=0,after_round=NULL,failures=0,reason=NULL
           WHERE ${here} AND id=$3 AND state='running' AND done_parts=$4 RETURNING question_id,state`,[...args,task.job,task.part,...unfinished?[MAX_UNFINISHED,task.round]:[last?'done':'queued']])).rows[0];
       if(!job)throw new KnowledgeError('DIGEST_PART_TAKEN','This part was already finished, or is no longer being worked on',409);
@@ -179,7 +205,7 @@ export function createPgRounds(pool:Pool,options:{writerGrant:KnowledgeWriterGra
     giveBack:(scope,task,why,reason,{endRound:ends}={endRound:false})=>write(scope,async(client,args,now)=>{
       await client.query(`UPDATE ccl_knowledge_digest_jobs SET state=CASE WHEN $5='never' OR $5='again' AND failures+1>=$6 THEN 'failed' ELSE 'queued' END,
         failures=failures+CASE WHEN $5='later' THEN 0 ELSE 1 END,reason=$4 WHERE ${here} AND id=$3 AND state='running'`,[...args,task.job,reason.slice(0,1000),why,MAX_FAILURES]);
-      if(ends)await endRound(client,args,task.round,now,'models');
+      if(ends)await endRound(client,args,task.round,now,codeOf(reason));
     }),
     rounds:(context,{questionId,limit})=>asReader(pool,context,async(client,args,_readable,hidden)=>{
       if(!(await client.query(`SELECT 1 FROM ccl_knowledge_questions WHERE ${here} AND id=$3`,[...args,questionId])).rowCount)throw new KnowledgeError('QUESTION_UNKNOWN','This question is not in this space',404);
@@ -189,8 +215,9 @@ export function createPgRounds(pool:Pool,options:{writerGrant:KnowledgeWriterGra
       const changes=(await client.query<ChangeRow&ClaimRef>(`SELECT x.round,x.claim_id AS id,x.claim_version AS version,c.draft->>'text' AS text,c.draft->'replaces'->>'why' AS why,x.from_state,x.standing->>'state' AS to_state,x.because,x.question_id
         FROM ccl_knowledge_claim_changes x JOIN ccl_knowledge_claims c ON c.project_id=x.project_id AND c.space_id=x.space_id AND c.id=x.claim_id AND c.version=x.claim_version
         WHERE x.project_id=$1 AND x.space_id=$2 AND x.round=ANY($3) AND (x.question_id IS NULL OR x.question_id=$4) AND x.claim_id||'/'||x.claim_version<>ALL($5::text[]) ORDER BY x.seq`,[...args,numbers,questionId,hidden])).rows;
-      return rows.map((row):Round=>({round:row.round,startedAt:row.started_at.toISOString(),endedAt:row.ended_at?.toISOString()??null,step:row.ended_at?null:row.step,
+      const told=rows.map((row):Round=>({round:row.round,startedAt:row.started_at.toISOString(),endedAt:row.ended_at?.toISOString()??null,step:row.ended_at?null:row.step,
         spent:sumCost(calls.filter(call=>call.round===row.round).map(call=>call.cost??RUNNING)),changes:changes.filter(change=>change.round===row.round).flatMap(change=>changeOf(change)??[]).slice(-TOLD_CHANGES)}));
+      return {rounds:told,unfinished:await unfinished(client,args,context,clock())};
     }),
   };
 }

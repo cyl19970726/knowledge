@@ -5,6 +5,8 @@ import {claimFingerprint,publishClaims,type CountableSource,type WrittenClaim} f
 import {CALLS_PER_PART,createSourceDigest,partsOf,type Answer,type ClaimModels,type NamedSubmission} from '../src/source-digest.ts';
 import {checkedAs,type Comparison,type Misfit,type ProposedClaim,type Proposal,type Reading,type Verdict} from '../src/claim-writing.ts';
 import type {FeatureProposal} from '../src/source-features.ts';
+import {MAX_QUERY_CHARS} from '../src/source-reading.ts';
+import {KnowledgeError} from '@commerce/knowledge-core/types';
 import type {CapabilityContext} from '../src/sources.ts';
 import {seededRandom} from '../../../scripts/runtime/test-random.ts';
 
@@ -33,7 +35,7 @@ function library(script:{proposal:Partial<Proposal>;mended?:Partial<Proposal>;re
   /** By step, what of each answer in turn could not be used. A list stands for every turn. */
   misfits?:Partial<Record<keyof ClaimModels,Misfit[]|Misfit[][]>>;mender?:string},held:{sources?:Source[];claims?:Claim[];uncut?:number;closed?:Source[]}={}){
   const said:Record<'review'|'recheck',{asked:string[];value:Verdict[];misfits:readonly Misfit[]}[]>={review:[],recheck:[]};
-  const calls:string[]=[],asked:Record<string,any>={},features:FeatureProposal[]=[],renamed:unknown[]=[],all=[PORT,...held.sources??[]],empty={claims:[],unknowns:[],commandPassages:[]};
+  const calls:string[]=[],asked:Record<string,any>={},features:FeatureProposal[]=[],renamed:unknown[]=[],queries:string[]=[],all=[PORT,...held.sources??[]],empty={claims:[],unknowns:[],commandPassages:[]};
   const misfitsOf=(step:keyof ClaimModels):Misfit[]=>{const list=script.misfits?.[step]??[],turn=calls.filter(name=>name===step).length-1;return Array.isArray(list[0])?(list as Misfit[][])[turn]??[]:list as Misfit[];};
   const answer=<T>(step:keyof ClaimModels,value:T,model:string):Answer<T>=>({value,misfits:misfitsOf(step),model});
   const check=(step:'review'|'recheck',turns:Turn[]|undefined,model:string,usual:Turn):ClaimModels['review']=>async input=>{const turn=calls.filter(name=>name===step).length;calls.push(step);(asked[step]??=[]).push(input);
@@ -50,11 +52,11 @@ function library(script:{proposal:Partial<Proposal>;mended?:Partial<Proposal>;re
     features:{async propose(_context,_ref,proposal){features.push(proposal);return {features:PORT.features,kept:[]};},
       async readSource(_context,ref,only){const found=all.find(item=>item.record.ref.objectId===ref.objectId);return found?{...found,passages:found.passages.filter(item=>!only||only.includes(item.id))}:null;}},
     // Two passages are alike here when they share any two signs in a row.
-    passages:{async search(_context,query,limit=10){const pairs=[...query].map((_,at)=>query.slice(at,at+2)).filter(pair=>pair.length===2);
+    passages:{async search(_context,query,limit=10){if(query.length>MAX_QUERY_CHARS)throw new KnowledgeError('PASSAGE_SEARCH_INPUT','synthetic',422);queries.push(query);const pairs=[...query].map((_,at)=>query.slice(at,at+2)).filter(pair=>pair.length===2);
       const hits=all.flatMap(item=>item.passages.map(({id:passage,text})=>({sourceRef:item.record.ref,title:item.title,passage,text,score:pairs.filter(pair=>text.includes(pair)).length}))).filter(hit=>hit.score>0).sort((a,b)=>b.score-a.score);
       return {hits:hits.slice(0,limit),uncut:held.uncut??0,termsDropped:false};}}});
-  const run=(over:{first?:boolean;questions?:string[]}={})=>digest({writer,reviewer,models,source:PORT,part:PORT.passages,first:true,questions:[],now,operation:'synthetic',...over});
-  return {run,calls,asked,said,features,renamed};
+  const run=(over:{first?:boolean;questions?:string[];source?:Source;part?:Source['passages']}={})=>digest({writer,reviewer,models,source:PORT,part:PORT.passages,first:true,questions:[],now,operation:'synthetic',...over});
+  return {run,calls,asked,said,features,renamed,queries};
 }
 const kinds=(notes:{kind:string}[])=>notes.map(note=>note.kind);
 const stored=(draft:Omit<WrittenClaim,'times'>&{times:Claim['times']},index:number,over:Partial<Claim>={})=>({...draft,id:id(index),version:id(index+100),independent:1,searchedAgainst:null,confidence:'low',state:'standing',replacedBy:null,replacedWhy:null,reviewedBy:null,judgedBy:null,...over}) as Claim;
@@ -70,6 +72,12 @@ test('a source is read, written about and checked in three calls, and only what 
   assert.deepEqual(renamed,[{name:'新港',was:'青石港',cite:{sourceRef:PORT.record.ref,passage:'p3'}}]);
   assert.deepEqual(kinds(notes),['not_in_source','not_in_source','commands_in_source']);
   await run({first:false});assert.deepEqual(features[1]!.features,{},'the later parts of a long source do not say again what kind it is');
+});
+test('a passage longer than a search may be is looked for by its beginning, and no sign is cut in two',async()=>{
+  const row='| 三号吊机 | 坏了 |',table=(before:number)=>`${row}${'｜'.repeat(before-row.length)}𠮷${'｜'.repeat(400)}`,told=source(2,['三号吊机去年换过。']);
+  for(const [before,length] of [[MAX_QUERY_CHARS-1,MAX_QUERY_CHARS-1],[MAX_QUERY_CHARS-2,MAX_QUERY_CHARS],[MAX_QUERY_CHARS,MAX_QUERY_CHARS]] as const){
+    const long=source(3,[table(before)]),{run,queries,calls}=library({proposal:{claims:[]}},{sources:[told,long]});await run({source:long,part:long.passages});
+    assert.deepEqual([queries.map(query=>query.length),calls],[[length],['read','propose']]);assert.ok(long.passages[0]!.text.startsWith(queries[0]!));assert.doesNotMatch(queries[0]!,/[\uD800-\uDBFF]$/);}
 });
 test('the reviewer sees the passages with their neighbours, and nothing of who wrote it',async()=>{
   const {run,asked}=library({proposal:{claims:[fact()]}});await run();

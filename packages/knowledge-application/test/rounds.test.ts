@@ -36,22 +36,24 @@ test('what a failure says about the source, if anything',()=>{
   for(const code of ['MODEL_LOGIN_REQUIRED','MODEL_RATE_LIMITED','MODEL_UNAVAILABLE','MODEL_CALL_LIMIT_REACHED','MODEL_LANE_BUDGET_EXCEEDED','MODEL_LEDGER_DAMAGED','MODEL_COMMAND_UNCHECKED'] as const)assert.equal(howToGiveBack(failed(code)),'later',code);
   assert.equal(howToGiveBack(new KnowledgeError('MODEL_DAILY_BUDGET_EXCEEDED','synthetic',429)),'later');
   for(const error of [failed('PROVIDER_OUTPUT_INVALID'),failed('MODEL_CALL_STOPPED'),new Error('synthetic'),new KnowledgeError('STORE_DOWN','synthetic',503)])assert.equal(howToGiveBack(error),'again',String(error));
-  assert.equal(howToGiveBack(new KnowledgeError('SOURCE_UNREADABLE','synthetic',404)),'never');
+  for(const [code,status] of [['SOURCE_UNREADABLE',404],['SOURCE_FORBIDDEN',403],['SOURCE_PURPOSE_FORBIDDEN',403],['PURPOSE_FORBIDDEN',403],['MODEL_DISCLOSURE_FORBIDDEN',403]] as const)assert.equal(howToGiveBack(new KnowledgeError(code,'synthetic',status)),'never',code);
+  for(const [code,status] of [['PASSAGE_SEARCH_INPUT',422],['DIGEST_PART_TAKEN',409],['SYNTHETIC_AND_NEW',400]] as const)assert.equal(howToGiveBack(new KnowledgeError(code,'synthetic',status)),'again',`${code} says nothing about the source, so it is not given up at once`);
 });
 
+const NOTHING={rounds:[],unfinished:{count:0,items:[]}};
 /** A port that hands out the given parts, and a digest that does what it is told. */
 function runner(jobs:{texts?:string[];question?:string}[],digest:(input:{begin:BeginCall;part:string;first:boolean;operation:string})=>Promise<void>=async()=>undefined,over:{closed?:boolean;purposes?:string[];perRound?:number;unfinished?:(part:string)=>boolean}={}){
-  let closing=async():Promise<void>=>undefined;const log:string[]=[],reports:string[]=[],time={at:0},state={begun:[] as string[],ended:[] as unknown[]};
+  let closing=async():Promise<void>=>undefined;const log:string[]=[],reports:string[]=[],time={at:0},state={begun:[] as string[],ended:[] as unknown[],lost:new AbortController()};
   const texts=(index:number)=>jobs[index]?.texts??['合成的一段'],left=jobs.map((_,index)=>({index,part:0,attempt:0}));
   const source=(index:number)=>({passages:texts(index).map((text,at)=>({id:`p${at+1}`,text}))}) as unknown as Source;
   const port:RoundPort={
     async enqueue(_context,stored){left.push({index:Number(stored.sourceRef.objectId),part:0,attempt:0});return {id:stored.sourceRef.objectId,state:'queued'};},
     async open(){log.push('open');return true;},
-    async alone(_scope,run){log.push('alone');await run();await closing();return true;},
+    async alone(_scope,run){log.push('alone');state.lost=new AbortController();await run(state.lost.signal);await closing();return true;},
     async next(){const next=left[0];if(!next){log.push('done');return null;}next.attempt++;
       return {round:1,job:`j${next.index}`,sourceRef:{...scope,domain:'source',objectId:String(next.index),versionId:'v',contentDigest:null},purpose,lane:'person',part:next.part,attempt:next.attempt,questions:[]} satisfies DigestTask;},
     async begin(_scope,_task,{step,model}){state.begun.push(`${step} ${model}`);return {end:async outcome=>{state.ended.push(outcome);}};},
-    async rename(){},async rounds(){return [];},
+    async rename(){},async rounds(){return NOTHING;},
     async finish(_context,task,{last,submissions,notes,unfinished}){log.push(`${unfinished?'unfinished':'finish'} ${task.job}/${task.part}${last?' last':''}${submissions.length?` claims:${submissions.length}`:''}${notes.length?` ${notes.map(note=>`${note.kind}:${note.text}`)}`:''}`);if(last||unfinished)left.shift();else Object.assign(left[0]!,{part:task.part+1,attempt:0});},
     async giveBack(_scope,task,why,reason,options){log.push(`${why} ${task.job}/${task.part}#${task.attempt}${options?.endRound?' end':''}`);if(why==='never'||why==='again'&&task.attempt>1)left.shift();assert.ok(reason);},
   };
@@ -61,8 +63,8 @@ function runner(jobs:{texts?:string[];question?:string}[],digest:(input:{begin:B
     writer:{principal:{id:'writer',clientInstallationId:'writer',projectId:'synthetic',spaceIds:['synthetic'],purposes,actor:{kind:'agent',model:'small'}},authorization:{actions:[],adapterIds:[],rightsPolicyIds:[]}},
     features:{readSource:async(_context,ref)=>source(Number(ref.objectId))},
     digest:async({models,part,first,operation})=>{await digest({begin:(models as unknown as {begin:BeginCall}).begin,part:part.map(item=>item.text).join('|'),first,operation});return {submissions:over.unfinished?[{id:'n1'} as never]:[],notes:[],unknowns:part.some(item=>item.text.includes('？'))?['合成的问题？']:[],unfinished:over.unfinished?.(part[0]!.text)??false};}});
-  const context={scope,purpose} as CapabilityContext,hand=(index:number)=>round.onStored(context,{sourceRef:{...scope,domain:'source',objectId:String(index),versionId:'v',contentDigest:null},questionId:null,leaseId:null});
-  return {round,log,reports,time,state,hand,hold:(run:()=>Promise<void>)=>{closing=run;}};
+  const hand=(index:number,where=scope)=>round.onStored({scope:where,purpose} as CapabilityContext,{sourceRef:{...scope,domain:'source',objectId:String(index),versionId:'v',contentDigest:null},questionId:null,leaseId:null});
+  return {round,log,reports,time,state,hand,port,hold:(run:()=>Promise<void>)=>{closing=run;}};
 }
 test('a source is worked through part by part, one after the other, and open points are kept',async()=>{
   const parts:string[]=[],long='长'.repeat(PART_CHARS),{round,log}=runner([{texts:[long,'短？']},{}],async({part,first,operation})=>{parts.push(`${part.slice(0,2)} ${first} ${operation}`);});
@@ -116,11 +118,26 @@ test('told to stop, it gives the part back without holding it against the source
   assert.deepEqual(log,['open','alone','later j0/0#1'],'the round stays open');
   await round.tick();await hand(1);await round.idle();assert.equal(log.length,3);
 });
+test('where the writer is not at home a source is only kept, and nothing waits for ever',async()=>{
+  const {round,log,hand}=runner([]);
+  assert.deepEqual([await hand(0,{...scope,spaceId:'elsewhere'}),await hand(0,{...scope,projectId:'elsewhere'})],[null,null]);await round.idle();assert.deepEqual(log,[]);
+  assert.deepEqual(await hand(0),{id:'0',state:'queued'});await round.idle();assert.deepEqual(log,['alone','finish j0/0 last','done']);
+});
+test('once it is no longer alone it stops at once and writes nothing down, and goes on the next time',async()=>{
+  const {round,log,state,reports}=runner([{texts:['一']},{}],async({begin,operation})=>{if(operation!=='j0/0/1')return;
+    const {call}=await begin({step:'read',model:'small'}),ended=new Promise<void>(resolve=>call.signal.addEventListener('abort',()=>resolve(),{once:true}));state.lost.abort();await ended;await begin({step:'propose',model:'small'});});
+  await round.tick();await round.idle();assert.deepEqual([log,state.begun],[['open','alone','later j0/0#1'],['read small']],'the call is cut short and no other one begins');
+  await round.tick();await round.idle();assert.deepEqual([log.slice(3),reports],[['open','alone','finish j0/0 last','finish j1/0 last','done'],[]],'it was nobody\'s fault, so there is no pause');
+  const late=runner([{},{}],async({operation})=>{if(operation==='j0/0/1')late.state.lost.abort();});await late.round.tick();await late.round.idle();
+  assert.deepEqual(late.log,['open','alone','later j0/0#1'],'what is ready is not written either: somebody else may be at it');
+  const between=runner([{},{}]);const {finish}=between.port;between.port.finish=async(...given)=>{await finish(...given);between.state.lost.abort();};await between.round.tick();await between.round.idle();
+  assert.deepEqual(between.log,['open','alone','finish j0/0 last'],'nor is the next part taken');
+});
 test('a round that cannot hold one part is refused at the start',()=>{
   assert.throws(()=>runner([],undefined,{perRound:CALLS_PER_PART-1}),/at least 12 model calls/);runner([],undefined,{perRound:CALLS_PER_PART});
 });
 test('only whoever may read the rounds gets them, with the limits beside them',async()=>{
-  const read=createRoundReader({port:{rounds:async()=>[]}}),context=(actions:string[])=>({scope,purpose,principal:{id:'a',projectId:'synthetic',spaceIds:['synthetic'],purposes:[purpose]},authorization:{actions,adapterIds:[],rightsPolicyIds:[]}}) as unknown as CapabilityContext;
-  assert.deepEqual(await read(context(['rounds:read']),{questionId:'q',limit:1}),{rounds:[],limits});
+  const read=createRoundReader({port:{rounds:async()=>NOTHING}}),context=(actions:string[])=>({scope,purpose,principal:{id:'a',projectId:'synthetic',spaceIds:['synthetic'],purposes:[purpose]},authorization:{actions,adapterIds:[],rightsPolicyIds:[]}}) as unknown as CapabilityContext;
+  assert.deepEqual(await read(context(['rounds:read']),{questionId:'q',limit:1}),{...NOTHING,limits});
   await assert.rejects(read(context(['claims:read']),{questionId:'q',limit:1}),(error:KnowledgeError)=>error.status===403);
 });

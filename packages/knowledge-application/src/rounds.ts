@@ -69,8 +69,8 @@ export interface RoundPort {
   enqueue(context:CapabilityContext,stored:Parameters<OnStored>[1]):Promise<NonNullable<PutBackJob>>;
   /** Goes on with the open round, or opens one if a part is waiting that the day still has room for. */
   open(scope:Scope):Promise<boolean>;
-  /** Runs this only if nobody else is working in the space, and first puts back what they left lying. */
-  alone(scope:Scope,run:()=>Promise<void>):Promise<boolean>;
+  /** Runs this only if nobody else is working in the space, and first puts back what they left lying. `lost` tells that somebody else may work there from now on. */
+  alone(scope:Scope,run:(lost:AbortSignal)=>Promise<void>):Promise<boolean>;
   /** The next part. Null when nothing is left that may be done now; every round has then ended. */
   next(context:ReadContext):Promise<DigestTask|null>;
   begin(scope:Scope,task:DigestTask,call:{step:keyof ClaimModels;model:string}):Promise<{end(outcome:CallOutcome):Promise<void>}>;
@@ -80,21 +80,23 @@ export interface RoundPort {
    * once more in a later round; when it stays that way the source is left for a person.
    */
   finish(context:ReadContext,task:DigestTask,done:{last:boolean;submissions:readonly NamedSubmission[];notes:readonly DigestNote[];unfinished:boolean}):Promise<void>;
-  /** With `endRound` the round ends as well, and leaves the rest in line. */
+  /** `reason` begins with a code, and only that is ever told outside. With `endRound` the round ends as well, and leaves the rest in line. */
   giveBack(scope:Scope,task:DigestTask,why:GiveBack,reason:string,options?:{endRound:boolean}):Promise<void>;
-  rounds(context:ReadContext,request:Request):Promise<Result['rounds']>;
+  rounds(context:ReadContext,request:Request):Promise<Omit<Result,'limits'>>;
 }
 
 /** The models cannot be asked now; that says nothing about the source. */
 const LATER=new Set(['MODEL_LOGIN_REQUIRED','MODEL_RATE_LIMITED','MODEL_UNAVAILABLE','MODEL_CALL_LIMIT_REACHED','MODEL_LANE_BUDGET_EXCEEDED','MODEL_DAILY_BUDGET_EXCEEDED','MODEL_LEDGER_DAMAGED','MODEL_COMMAND_UNCHECKED']);
+/** The writer may not read the source, not show it to a model, or not work for what it was handed in for. No other attempt would change that. */
+const NEVER=new Set(['SOURCE_UNREADABLE','SOURCE_FORBIDDEN','SOURCE_PURPOSE_FORBIDDEN','PURPOSE_FORBIDDEN','MODEL_DISCLOSURE_FORBIDDEN']);
 export function howToGiveBack(error:unknown):GiveBack{
   if(!(error instanceof KnowledgeError))return 'again';
-  return LATER.has(error.code)?'later':error.status<500?'never':'again';
+  return LATER.has(error.code)?'later':NEVER.has(error.code)?'never':'again';
 }
 /** How long to leave the models alone after they could not be asked, longer each time in a row. */
 export const RETRY_MINUTES=[15,30,60,120,240] as const;
 const MINUTE=60_000;
-const reasonOf=(error:unknown)=>(error instanceof KnowledgeError?`${error.code}: ${error.message}`:error instanceof Error?error.message:'Unexpected error').slice(0,1000);
+const reasonOf=(error:unknown)=>(error instanceof KnowledgeError?`${error.code}: ${error.message}`:`UNEXPECTED_ERROR: ${error instanceof Error?error.message:'no more is known'}`).slice(0,1000);
 
 /**
  * Works through what was handed in, one part at a time, and never two in one space. `now` is the library's clock and dates what is written;
@@ -107,9 +109,9 @@ export function createRoundRunner(options:{port:RoundPort;digest:ReturnType<type
   // A round that has not enough calls for one part could never do anything, and neither could the next.
   if(limits.modelCallsPerRound<CALLS_PER_PART)throw new Error(`A round needs at least ${CALLS_PER_PART} model calls`);
   const stopping=new AbortController(),working=new Map<string,Promise<void>>(),again=new Set<string>(),pauses=new Map<string,{failures:number;until:number}>();
-  const keyOf=(scope:Scope)=>`${scope.projectId}/${scope.spaceId}`;
+  const keyOf=(scope:Scope)=>`${scope.projectId}/${scope.spaceId}`,served=new Set(scopes.map(keyOf));
 
-  async function work(scope:Scope,task:DigestTask):Promise<{last:boolean}&DigestResult>{
+  async function work(scope:Scope,task:DigestTask,halt:AbortSignal):Promise<{last:boolean}&DigestResult>{
     const context:CapabilityContext={...writer,scope,purpose:task.purpose},operation=`${task.job}/${task.part}/${task.attempt}`;
     if(!writer.principal.purposes.includes(task.purpose))throw new KnowledgeError('PURPOSE_FORBIDDEN','The writer may not work for the purpose this was handed in for',403);
     const source=await features.readSource(context,task.sourceRef);
@@ -119,22 +121,24 @@ export function createRoundRunner(options:{port:RoundPort;digest:ReturnType<type
     if(!part)return {last,submissions:[],notes:[],unknowns:[],unfinished:false};
     let calls=0;
     const begin:BeginCall=async call=>{
-      stopping.signal.throwIfAborted();
+      halt.throwIfAborted();
       const {end}=await port.begin(scope,task,call),deadline=realNow()+limits.secondsPerCall*1000;
       return {call:{operationId:`${operation}/${++calls}`,spaceId:scope.spaceId,lane:task.lane,deadline:new Date(deadline).toISOString(),
-        signal:AbortSignal.any([stopping.signal,AbortSignal.timeout(Math.max(1,deadline-realNow()))]),maxMoneyUsd:null},end};};
+        signal:AbortSignal.any([halt,AbortSignal.timeout(Math.max(1,deadline-realNow()))]),maxMoneyUsd:null},end};};
     return {last,...await digest({writer:context,reviewer,models:models.forRound(`${keyOf(scope)}/${task.round}`,begin),source,part,first:task.part===0,questions:task.questions,now:now(),operation})};
   }
   async function run(scope:Scope):Promise<void>{
     const key=keyOf(scope),context={scope,principal:writer.principal,purpose:writer.principal.purposes[0]!};
-    await port.alone(scope,async()=>{
-      for(let task=await port.next(context);task;task=await port.next(context)){
-        try{const {last,submissions,notes,unknowns,unfinished}=await work(scope,task);
+    await port.alone(scope,async lost=>{
+      const halt=AbortSignal.any([stopping.signal,lost]);
+      for(let task=await port.next(context);task;task=lost.aborted?null:await port.next(context)){
+        try{const {last,submissions,notes,unknowns,unfinished}=await work(scope,task,halt);
+          lost.throwIfAborted();
           await port.finish({...context,purpose:task.purpose},task,{last,submissions,unfinished,notes:[...notes,...unknowns.map(text=>({kind:'unknown' as const,text,detail:null}))]});
           pauses.delete(key);
         }catch(error){
-          // Told to stop: the round stays open, and whoever starts next goes on with it.
-          if(stopping.signal.aborted){await port.giveBack(scope,task,'later','The service was stopped');return;}
+          // Told to stop, or no longer alone: the round stays open, and whoever looks next goes on with it.
+          if(halt.aborted){await port.giveBack(scope,task,'later',lost.aborted?'LOCK_LOST: The connection that kept others out broke':'SERVICE_STOPPED: The service was stopped');return;}
           const why=howToGiveBack(error);report(`Digesting ${task.job}, part ${task.part}, came to nothing (${why}): ${reasonOf(error)}`);
           await port.giveBack(scope,task,why,reasonOf(error),{endRound:why==='later'});
           if(why==='later'){const failures=(pauses.get(key)?.failures??0)+1;pauses.set(key,{failures,until:realNow()+RETRY_MINUTES[Math.min(failures,RETRY_MINUTES.length)-1]!*MINUTE});return;}
@@ -155,7 +159,8 @@ export function createRoundRunner(options:{port:RoundPort;digest:ReturnType<type
   }
   const idle=async()=>{while(working.size)await Promise.all(working.values());};
   return {
-    onStored:(async(context,stored)=>{const job=await port.enqueue(context,stored);wake(context.scope);return job;}) satisfies OnStored,
+    /** Where the writer is not at home nobody would ever do the job, so there is none and the source is only kept. */
+    onStored:(async(context,stored)=>{if(!served.has(keyOf(context.scope)))return null;const job=await port.enqueue(context,stored);wake(context.scope);return job;}) satisfies OnStored,
     /** Goes on with whatever is open or waiting and fits into the day. To be called at the start and every few minutes. */
     tick,
     /** Resolves once nothing is being worked on. */
@@ -167,5 +172,5 @@ export type RoundRunner=ReturnType<typeof createRoundRunner>;
 
 export function createRoundReader(options:{port:Pick<RoundPort,'rounds'>;rules?:Rules}){
   const {port,rules=DEFAULT_RULES}=options;
-  return async(context:CapabilityContext,request:Request):Promise<Result>=>{authorizeCapability(context,'rounds:read');return {rounds:await port.rounds(context,request),limits:rules.limits};};
+  return async(context:CapabilityContext,request:Request):Promise<Result>=>{authorizeCapability(context,'rounds:read');return {...await port.rounds(context,request),limits:rules.limits};};
 }
