@@ -373,6 +373,16 @@ test('the way out of a sheet has a row of its own under what scrolls: it never l
   assert.doesNotMatch(css, /\.dm-sheet[^{]*\{[^}]*(position: (?:absolute|fixed|sticky)|margin[^:]*: [^;]*-\d)/);
 });
 
+test('while a day is read, another day can still be picked: on a phone the map runs on under the time bar, so what waits lies under the bar too', () => {
+  const css = readFileSync(new URL('../src/driver-map/driver-map.css', import.meta.url), 'utf8');
+  const layers = (name: string) => [...css.matchAll(/^([^{}\n]+) \{([^}]*)\}/gm)].filter(([, names]) => names!.split(', ').some(one => one.endsWith(name))).flatMap(([, , body]) => [...body!.matchAll(/z-index: (-?\d+)/g)].map(found => Number(found[1])));
+  const [waits, bar] = [layers('.dm-wait'), layers('.dm-time')];
+  assert.ok(waits.length > 0 && bar.length > 0);
+  assert.ok(Math.max(...waits) < Math.min(...bar), `${waits} under ${bar}`);
+  // The word about waiting stays on the screen, however long the map is.
+  assert.match(css, /^\.dm:not\(\[data-wide\]\) \.dm-wait \.dm-kind \{ position: sticky; top: 40dvh; \}$/m);
+});
+
 test('a list is followed to its end, and an answer about something else is not taken', async () => {
   const { library, asked } = over();
   assert.equal((await library.claims({})).length, first.claims.length);

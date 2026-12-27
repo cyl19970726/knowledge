@@ -51,7 +51,8 @@ body { margin: 0; }
 /* A part of the page that broke. The rest goes on. */
 .dm-broken { flex: 1; display: grid; place-items: center; min-height: 48px; }
 .dm-broken .dm-kind { padding: 12px 22px; border: 2px solid var(--dm-ink); border-radius: 12px; background: #fff; font-size: 18px; }
-.dm-wait { position: absolute; inset: 0; z-index: 5; display: grid; place-items: center; }
+/* Over the faded map, which takes no taps by itself, and under the time bar: on a phone the map runs on below that bar. */
+.dm-wait { position: absolute; inset: 0; z-index: 1; display: grid; place-items: center; }
 .dm-wait .dm-kind { padding: 12px 22px; border: 2px solid var(--dm-ink); border-radius: 12px; background: #fff; font-size: 18px; }
 .dm-bench { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(334px, min(var(--split-left), calc(100% - 348px))) 14px minmax(334px, 1fr); }
 .dm-bench[data-expanded] { grid-template-columns: minmax(0, 1fr); }
@@ -322,6 +323,9 @@ blockquote.dm-quote { font-size: 17px; }
 .dm:not([data-wide]) .dm-time { position: sticky; z-index: 4; bottom: 62px; margin: 0 -16px; padding: 6px 38px 4px; border-width: 2px 0 0; border-radius: 0; }
 .dm:not([data-wide]) .dm-time > strong { display: none; }
 .dm:not([data-wide]) .dm-track { margin: 0; }
+/* The middle of a long map is off the screen, so the word stays in the middle of the screen. */
+.dm:not([data-wide]) .dm-wait { place-items: start center; }
+.dm:not([data-wide]) .dm-wait .dm-kind { position: sticky; top: 40dvh; }
 .dm:not([data-wide]) .dm-page { padding-bottom: 32px; }
 .dm:not([data-wide]) .dm-page-head h2 { width: 100%; font-size: 26px; line-height: 36px; }
 .dm:not([data-wide]) .dm-says { margin: 0 -6px; }
