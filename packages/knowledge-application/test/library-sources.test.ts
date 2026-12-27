@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {SourceUpsertSchema,type SourceUpsert} from '@commerce/knowledge-contracts';
-import {PutBackRequestSchema,PutBackResultSchema,type PutBackRequest,type Source,type SourceFeatures} from '@commerce/knowledge-contracts/v2';
+import {PutBackRequestSchema,PutBackResultSchema,type PutBackRequest,type Question,type Source,type SourceFeatures} from '@commerce/knowledge-contracts/v2';
 import {createPutBack,createReadSource,fillKnown,leaseHolds,sameSource,sameWithoutVersion,warnOfUnsaved,type LibrarySourcePort,type OnStored,type SourcePutBack} from '../src/library-sources.ts';
 import {applyFeatures,UNDECLARED,firstFeatures,type FeatureAuthor} from '../src/source-features.ts';
 import type {Principal} from '../src/index.ts';
@@ -94,6 +94,9 @@ test('only a source with its own words, from someone who may write it, reaches t
   await refused(PutBackRequestSchema.parse({what:'report',questionId:null,leaseId:null,report:{kind:'report',title:'合成报告',identity:{key:'synthetic',aliases:[]},now:['s1'],
     sentences:[{id:'s1',text:'合成的一句。',cites:[{sourceRef:ref,passage:'p1'}],claim:null}],sections:[],unknowns:[],answer:null}}),'PUT_BACK_KIND_UNSUPPORTED',501);
   await refused(PutBackRequestSchema.parse({what:'nothing',questionId:id(7),leaseId:null,why:'not_found',searched:['合成的词'],note:'合成的说明'}),'PUT_BACK_KIND_UNSUPPORTED',501);
+  const nothing=PutBackRequestSchema.parse({what:'nothing',questionId:id(7),leaseId:null,why:'not_found',searched:['合成的词'],note:'合成的说明'}),question={id:id(7)} as Question,asked:unknown[]=[];
+  assert.deepEqual(await createPutBack({port,nothingFound:async(sender,said,key)=>{asked.push(sender.principal.id,said,key);return question;}})(context(agent,{actions:[]}),nothing,'key'),{what:'nothing',question},'the ledger decides who may');
+  assert.deepEqual(asked,[agent.id,{questionId:id(7),leaseId:null,why:'not_found',searched:['合成的词'],note:'合成的说明'},'key']);
   await refused(handIn(),'CAPABILITY_FORBIDDEN',403,context(agent,{actions:['sources:features']}));
   await refused(handIn(),'CAPABILITY_FORBIDDEN',403,{...context(),scope:{...scope,spaceId:'synthetic-elsewhere'}});
   await refused(handIn(),'SOURCE_RIGHTS_FORBIDDEN',403,context(agent,{adapterIds:[]}));await refused(handIn(),'SOURCE_RIGHTS_FORBIDDEN',403,context(agent,{rightsPolicyIds:[]}));

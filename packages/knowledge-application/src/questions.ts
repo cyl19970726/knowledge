@@ -1,9 +1,9 @@
 import type {z} from 'zod';
-import {DEFAULT_RULES,nameKey,type Assignment,type ClaimRef,type Endpoint,type Lease,type Question,type QuestionDraft,type Rules,type V2_PORTS} from '@commerce/knowledge-contracts/v2';
+import {DEFAULT_RULES,nameKey,type Assignment,type ClaimRef,type Endpoint,type Lease,type PutBackRequest,type Question,type QuestionDraft,type Rules,type V2_PORTS} from '@commerce/knowledge-contracts/v2';
 import type {KnowledgeRef} from '@commerce/knowledge-contracts';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import type {ReadContext} from './index.ts';
-import {authorizeCapability,type CapabilityContext} from './sources.ts';
+import {assertStorable,authorizeCapability,type CapabilityContext} from './sources.ts';
 
 type PortTypes=typeof V2_PORTS;
 type Request<N extends keyof PortTypes>=z.infer<PortTypes[N]['request']>;
@@ -15,13 +15,33 @@ type Lane=Question['lane'];
 /** Used until a model or a program says otherwise. */
 export const DEFAULT_UNCERTAINTY:Question['uncertainty']=3;
 export const DEFAULT_COST_ESTIMATE=5;
-/** After this many rounds in a row that brought nothing new, a question makes room for others. */
+/** After this many rounds in a row that brought nothing new, a question makes room for others. At the lowest impact it is put aside instead. */
 export const DRY_ROUNDS=2;
 /** A question whose digesting ended without a word this many times in a row is put aside, for a person to look at. */
 export const LOST_DIGESTS=3;
-/** Lanes in the order they are served. */
+/** So many different identities have to say that they cannot do a question before it is put aside, for a person to look at. */
+export const ENOUGH_CANNOT=3;
+/** So many times in a row a question has to go out and never be heard of again before a person is told. It is not put aside: one identity alone could do that to what somebody asked. */
+export const NO_WORD_TIMES=3;
+/** Work on sources is done in this order. Questions go out in turns, see `nextInTurn`. */
 export const LANE_ORDER:readonly Lane[]=['fix','person','self'];
 const LANE_OF_ORIGIN:Readonly<Record<Origin,Lane>>={person:'person',chat:'person',disputed:'fix',expired:'fix',forecast_due:'fix',unknown:'self',empty_cell:'self'};
+/** The origins that mean that a person wants to know. */
+export const PERSON_ORIGINS:readonly Origin[]=(Object.keys(LANE_OF_ORIGIN) as Origin[]).filter(from=>LANE_OF_ORIGIN[from]==='person');
+/** Of six questions out of one lane, three are of the greatest impact and one is of the least. */
+export const IMPACT_TURNS:readonly Question['impact'][]=[3,2,3,1,3,2];
+/**
+ * Which kind of question somebody gets next, or null when there is none for them: first the lane, then the impact. `open` are the kinds that wait and that they can have,
+ * `had` is how many they had out of each lane, the lane of the latest first. A mistake goes before all else, but not twice running, and what people asked takes turns with
+ * what the library wonders about by itself. By impact alone, one question that always kills its worker, or always brings something new, would be all that ever goes out.
+ */
+export function nextInTurn(open:readonly Pick<Question,'lane'|'impact'>[],had:readonly {lane:Lane;times:number}[]):Pick<Question,'lane'|'impact'>|null{
+  const other=had.find(({lane})=>lane!=='fix')?.lane==='person'?['self','person'] as const:['person','self'] as const;
+  const lane=(had[0]?.lane==='fix'?[...other,'fix'] as const:['fix',...other] as const).find(name=>open.some(item=>item.lane===name));
+  if(!lane)return null;
+  const impacts=open.filter(item=>item.lane===lane).map(item=>item.impact),turn=IMPACT_TURNS[(had.find(item=>item.lane===lane)?.times??0)%IMPACT_TURNS.length]!;
+  return {lane,impact:impacts.includes(turn)?turn:Math.max(...impacts) as Question['impact']};
+}
 /** Every allowed move. Taken to taken is a renewal; anything out of digesting still needs the lease it was handed back with. Whoever holds or digests too long loses it. */
 export const QUESTION_MOVES:Readonly<Record<State,readonly State[]>>={
   waiting:['taken'],
@@ -37,11 +57,20 @@ const KNOWN_CHARS=2000,MISSING_CHARS=1000;
  * moves what the program worked out by one step at most, and only with `impactWhy`.
  */
 export type QuestionSeed=Omit<QuestionDraft,'from'|'wrongClaim'>&{from:Origin;impactWhy?:string}&Partial<Pick<Question,'wrongClaim'|'pageRef'|'impact'|'uncertainty'|'costEstimate'>>;
+/** Whoever hands a question back without a source, and what they say about it. */
+export type NothingFound=Omit<Extract<PutBackRequest,{what:'nothing'}>,'what'>;
 export interface QuestionPort {
   /** A null key is for callers inside the service: asking the same question twice merges anyway. */
   put(context:CapabilityContext,seed:QuestionSeed,key:string|null):Promise<Result<'putQuestion'>>;
-  /** With a round, at most `perRound` different questions of the self lane are handed out in it. */
+  /** Of the kind that `nextInTurn` names, the one that waited longest. With a round, at most `perRound` different questions of the self lane are handed out in it. */
   take(context:CapabilityContext,request:Request<'takeQuestion'>,key:string|null,self?:{round:number;perRound:number}):Promise<{question:Question;lease:Lease}|null>;
+  /**
+   * Hands a question back without a source. The words are kept in any case; the question itself only moves with a lease that holds. Whoever may not read the
+   * ledger (`mayRead`), and never had this question, hears that there is none.
+   */
+  nothingFound(context:CapabilityContext,request:NothingFound,key:string,mayRead:boolean):Promise<Question>;
+  /** What was looked for in vain, latest first. */
+  tried(context:ReadContext,questionId:string):Promise<Assignment['tried']>;
   /** `seconds` goes with a renewal and with a question handed back, `foundNew` with a digested question that is to be looked at once more. */
   settle(context:ReadContext,questionId:string,leaseId:string,to:State,extra?:{seconds:number}|{foundNew:boolean}):Promise<Question>;
   list(context:ReadContext,request:Omit<Request<'questions'>,'purpose'>):Promise<Result<'questions'>>;
@@ -75,20 +104,47 @@ export function askAgain(question:Question,from:Origin):Question{
   const asked:Question=LANE_ORDER.indexOf(lane)<LANE_ORDER.indexOf(question.lane)?{...question,from:question.lane==='self'?from:question.from,lane}:question;
   return asked.state==='answered'||asked.state==='parked'?moveQuestion(asked,'waiting'):asked;
 }
-/** What the ledger remembers beside a question: how many rounds in a row brought nothing, and the impact it had before that lowered it. */
-export interface DryCount {dryRounds:number;impactWas:Question['impact']|null}
+/** Who handed a question back without a source since it was last worth asking, and why. By identity and name, for one identity may have many helpers. */
+export type PassedBy=Readonly<Record<string,NothingFound['why']>>;
+/** What the ledger remembers beside a question: how many rounds in a row brought nothing, the impact it had before that lowered it, and who passed it by. */
+export interface Counts {dryRounds:number;impactWas:Question['impact']|null;passedBy:PassedBy}
+export const takerKey=(principalId:string,taker:string):string=>JSON.stringify([principalId,taker]);
+/** What somebody cannot do they still cannot, whatever has come up since. */
+export const stillCannot=(passedBy:PassedBy):PassedBy=>Object.fromEntries(Object.entries(passedBy).filter(([,why])=>why==='cannot_do'));
 /** Something new came up, or somebody asked again: the question is worth what it was worth before. */
-export const raiseAgain=(question:Question,{impactWas}:Pick<DryCount,'impactWas'>):Question=>impactWas===null?question:{...question,impact:impactWas};
-/** One more round is over and the question stays open. */
-export function afterRound(question:Question,{dryRounds,impactWas}:DryCount,foundNew:boolean):{question:Question}&DryCount{
-  if(foundNew)return {question:raiseAgain(question,{impactWas}),dryRounds:0,impactWas:null};
-  if(dryRounds+1<DRY_ROUNDS)return {question,dryRounds:dryRounds+1,impactWas};
-  return {question:{...question,impact:question.impact===3?2:1},dryRounds:0,impactWas:impactWas??question.impact};
+export const raiseAgain=(question:Question,{impactWas}:Pick<Counts,'impactWas'>):Question=>impactWas===null?question:{...question,impact:impactWas};
+/** Something new for a question, wherever it stands. One that was put aside is asked again; one with an answer keeps it. If it was put aside because nobody could do it, all of them are asked again, for with what is new they may. */
+export const comeBack=(question:Question,counts:Counts):{question:Question}&Counts=>({question:raiseAgain(question.state==='parked'?moveQuestion(question,'waiting'):question,counts),dryRounds:0,impactWas:null,passedBy:cannotBeDone(counts.passedBy)?{}:stillCannot(counts.passedBy)});
+/** One more round is over for a question that was out, and it stays open. At the lowest it could sink no further and would be handed out for ever, so there it is put aside. */
+export function afterRound(question:Question,{dryRounds,impactWas,passedBy}:Counts,foundNew:boolean):{question:Question}&Counts{
+  const back=moveQuestion(question,'waiting'),was=impactWas??question.impact;
+  if(foundNew)return comeBack(back,{dryRounds,impactWas,passedBy});
+  if(dryRounds+1<DRY_ROUNDS)return {question:back,dryRounds:dryRounds+1,impactWas,passedBy};
+  if(question.impact===1)return {question:moveQuestion(question,'parked'),dryRounds:0,impactWas:was,passedBy:stillCannot(passedBy)};
+  return {question:{...back,impact:question.impact===3?2:1},dryRounds:0,impactWas:was,passedBy};
 }
+/**
+ * All that was handed in for a question has come to an end, and however much it was, that is one round. A source that could not be worked through leaves open
+ * whether there was anything in it, so without something new from another one it is no round; but a question to which that keeps happening is put aside.
+ */
+export function afterDigest(question:Question,{lostDigests,...counts}:Counts&{lostDigests:number},{foundNew,failed}:{foundNew:boolean;failed:boolean}):{question:Question;lostDigests:number}&Counts{
+  if(foundNew||!failed)return {...afterRound(question,counts,foundNew),lostDigests:0};
+  const lost=lostDigests+1,parked=lost>=LOST_DIGESTS;
+  return {...counts,question:moveQuestion(question,parked?'parked':'waiting'),lostDigests:lost,passedBy:parked?stillCannot(counts.passedBy):counts.passedBy};
+}
+/** Looked and found nothing: that was a round without anything new. Not something this taker can do: that says nothing about the question, until enough of them have said it. Put aside for that, it keeps who they were, for a person to see. */
+export function backWithNothing(question:Question,counts:Counts,why:NothingFound['why'],who:string):{question:Question}&Counts{
+  const passedBy={...counts.passedBy,[who]:why};
+  if(why==='not_found')return afterRound(question,{...counts,passedBy},false);
+  return cannotBeDone(passedBy)?{...counts,question:moveQuestion(question,'parked'),passedBy:stillCannot(passedBy)}:{...counts,question:moveQuestion(question,'waiting'),passedBy};
+}
+/** How many cannot do it. Identities are counted, not names. One that has many helpers is one, whatever names it gives them, or it could put aside by itself what a person asked. */
+export const howManyCannot=(passedBy:PassedBy):number=>new Set(Object.keys(stillCannot(passedBy)).map(key=>(JSON.parse(key) as [string,string])[0])).size;
+export const cannotBeDone=(passedBy:PassedBy):boolean=>howManyCannot(passedBy)>=ENOUGH_CANNOT;
 /** Whether whoever asks again is a person, or found something wrong. The library only wondering again raises nothing. */
 export const asksInEarnest=(from:Origin):boolean=>LANE_OF_ORIGIN[from]!=='self';
-/** All three abilities can do any question today. */
-export const canTake=(_question:Question,can:Request<'takeQuestion'>['can']):boolean=>can.length>0;
+/** Every question today is one to find something out for. Whoever can only write reports has nothing to write yet. */
+export const canTake=(can:Request<'takeQuestion'>['can']):boolean=>can.some(item=>item!=='write_report');
 
 /**
  * Two texts with the same key are the same question. Only three things may differ: full or half width, spaces (several are one; none count at the
@@ -143,7 +199,9 @@ export function createQuestionApplication(options:{port:QuestionPort;rules?:Rule
     if(question.wrongClaim&&!wrong)warn('这道题指着一句判断说不对，这次没读到那句，所以“已经知道的”里没有它。');
     const known:Assignment['known']=[...wrong?[{text:excerpt(wrong.text,KNOWN_CHARS),claim:question.wrongClaim,pageRef:null}]:[],
       ...page?[{text:excerpt(`${page.title}\n\n${page.body}`,KNOWN_CHARS),claim:null,pageRef:page.ref}]:[]];
-    return {assignment:{question,lease,known,missing:[excerpt(question.text,MISSING_CHARS)],lookFor:[],tried:[]}};
+    const tried=await port.tried(context,question.id).catch(unread);
+    if(!tried)warn('前面的人为这道题找过什么，这次没读到，所以“前面找过的”里是空的。');
+    return {assignment:{question,lease,known,missing:[excerpt(question.text,MISSING_CHARS)],lookFor:[],tried:tried??[]}};
   }
   return {
     async putQuestion(context:CapabilityContext,draft:QuestionDraft,key:string,warn:(text:string)=>void=()=>{}){authorizeCapability(context,'questions:write');
@@ -154,6 +212,10 @@ export function createQuestionApplication(options:{port:QuestionPort;rules?:Rule
       if(!merged||question.why===draft.why||context.authorization.actions.includes('questions:read'))return {question,merged};
       warn('这道题早就有人问过。别人为什么问，你看不到，“为什么问”那一格放的是你这次写的。');return {question:{...question,why:draft.why},merged};},
     async takeQuestion(context:CapabilityContext,request:Request<'takeQuestion'>,key:string,warn?:(text:string)=>void){authorizeCapability(context,'questions:take');return take(context,request,key,undefined,warn);},
+    /** Behind `put_back`: whoever could take the question may say that nothing came of it. */
+    async nothingFound(context:CapabilityContext,request:NothingFound,key:string){authorizeCapability(context,'questions:take');
+      assertStorable({searched:request.searched,note:request.note});
+      return port.nothingFound(context,request,key,context.authorization.actions.includes('questions:read'));},
     async questions(context:CapabilityContext,request:Request<'questions'>){authorizeCapability(context,'questions:read');
       if(request.purpose!==context.purpose)throw new KnowledgeError('PURPOSE_MISMATCH','Requested purpose differs from authenticated context',403);
       return port.list(context,request);},

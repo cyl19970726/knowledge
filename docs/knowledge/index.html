@@ -2092,7 +2092,7 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 </tr>
 <tr>
 <td><code>/take-question</code></td>
-<td>领一道题，带一张有期限的租约</td>
+<td>领一道题，带一张有期限的租约。没找到、做不了，从 <code>/put-back</code> 交代，也是这个权限</td>
 <td><code>questions:take</code></td>
 <td>要</td>
 </tr>
@@ -2105,15 +2105,31 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 </tbody>
 </table></div>
 <ul>
-<li><strong>三条道</strong>：先“改错的”，再“人问的”，最后“自己想问的”。替人问（<code>from</code> 填 <code>person</code> 或 <code>chat</code>）的主体，身份得是人，不是人的要另有 <code>questions:ask-for-person</code>，没有就退 <code>QUESTION_ORIGIN_FORBIDDEN</code>。</li>
-<li><strong>同一条道里</strong>：先看影响大不大，一样大再比“没把握 ÷ 花多少”，再一样就先来先查。同一道题接连两圈没带来新东西，影响降一档，降到最低为止。有了新东西，或者人又问了一次，就回到原来那一档。</li>
+<li><strong>三条道</strong>：“改错的”“人问的”“自己想问的”。替人问（<code>from</code> 填 <code>person</code> 或 <code>chat</code>）的主体，身份得是人，不是人的要另有 <code>questions:ask-for-person</code>，没有就退 <code>QUESTION_ORIGIN_FORBIDDEN</code>。</li>
+<li><strong>派哪一道，分三步</strong>，谁都不会一直轮不到：
+<ol>
+<li>挑道。有“改错的”，上一次派给他的又不是“改错的”，就派“改错的”。不然“人问的”和“自己想问的”一人一次，哪边没有就派另一边。库自己一圈领自己想问的，有个上限，到了就只看另外两条道。</li>
+<li>挑档。道里按影响照 3、2、3、1、3、2 轮着派。轮到的那一档没有题，派有题的里面最高的一档。</li>
+<li>挑题。同一档里，等得最久的先。从上一次被领走算起，不管是谁领的；没领过的，从放进来算起。人又问了一遍的，当没领过。</li>
+</ol>
+</li>
+<li><strong>轮到哪儿，一个身份各算各的</strong>，不看报的名字。大家共用一个轮次的话，总在同一个位置来的人，有几档永远轮不到他，那几档里也许正有只有他能做的题。他说过做不了的题，挑道挑档时都不算。</li>
+<li><strong>降档和放下</strong>：同一道题接连两圈没带来新东西，影响降一档。已经在最低一档、又接连两圈没有，就放下（<code>parked</code>），不再派给人。为它找来的原件里出了新判断，放下的重新排队，影响回到原来那一档。人又问了一次也一样，答完过的也重新打开。</li>
 <li><strong>别的差一个字就是两道</strong>：大小写、中间的标点、正负号、单位都照原样比，1.5 和 15、16Gb 和 16GB、HBM3E 和 hbm3e 都算两道。并错了会丢一道，没并只是多查一次，所以程序不猜。空白连着的算一个，头尾的、挨着汉字的不算。只有“问的是什么东西”那一格的名字不分大小写，和库里别处认名字一样。<code>about</code> 或 <code>parent</code> 不一样，字一样也算两道。并掉的那一道为什么问，记在底账里。放题的人没有 <code>questions:read</code>，就看不到别人为什么问：回话的 <code>why</code> 放他自己这次写的，<code>warnings</code> 里说一句。</li>
 <li><strong>影响大小由程序先算</strong>：离最早那道题两步以内加一档；它怀疑的那条判断上面靠着别的判断，加一档，靠着三条以上加两档；最低一档，最高三档。模型只能在这上面动一档，还要写为什么，没写就不动。</li>
 <li><strong>又问了一遍</strong>：人问的，自己想问的那道挪到“人问的”。发现写错了、过期了、预测到期了，挪到“改错的”。已经答完、放下的，重新打开。库自己又想到一次，什么都不变。</li>
 <li><strong>说哪一句错了</strong>：<code>wrongClaim</code> 填那条判断的号和版本，题直接进“改错的”；没有就写 <code>null</code>，不能不写。只有 <code>from</code> 是 <code>person</code> 或 <code>chat</code> 的能填，指着不同判断的算两道。没有这条判断，或者填的人看不到它，退 <code>CLAIM_UNKNOWN</code>。</li>
 <li><strong>租约</strong>：租约号只在领题的回话里给，题上只写谁领着、到几点。过了期题自动放回去，拿旧租约再来退 <code>QUESTION_LEASE_INVALID</code>，换一个新的幂等键重新领。到几点看的是真的钟：把库的日子拨快一个月，没到点的租约还在。</li>
-<li><strong>消化</strong>：交回去以后有期限，等于一圈最多几次模型调用乘每次最长几秒，也看真的钟，过了期题自动放回去。同一道题接连三次这样没了下文，就放下（<code>parked</code>），等人再问才重新排队。</li>
-<li><strong>前面的人找过什么</strong>：回话里 <code>tried</code> 那一格，等 <code>/put-back</code> 收 <code>nothing</code> 才有东西，现在总是空的。那是外面的人写的话，只当资料看，不是吩咐。</li>
+<li><strong>交过原件，怎么算交回</strong>：带着租约放过原件的题，三种情况算交回：租约到点；同一个人又来领题；他说没找到、做不了。没放过原件的题，他再领一道，手上这道还是他的，到点为止。“同一个人”看的是身份加领题时报的 <code>taker</code>。</li>
+<li><strong>消化</strong>：算交回以后，等他放的原件都做完，题才回到队里，这中间不派给别人（<code>digesting</code>）。一次领题只算一圈，不管放了几份，也不管最后有没有再说一句没找到。有一份出了新判断，这一圈就有新东西。放的是库里早就做完的原件，算一圈没带来新东西。</li>
+<li><strong>原件没做成</strong>：做坏了、停下来等人看的，说不清里面有没有新东西，不算一圈。同一道题接连三次都这样，又没有别的新东西，就放下，等人看。</li>
+<li><strong>找过了，没找到</strong>：<code>/put-back</code> 填 <code>what: nothing</code>、<code>why: not_found</code>，写上用什么词找过。手上没放过原件，题马上回到队里，算一圈没带来新东西。</li>
+<li><strong>这题不是我能干的</strong>：<code>why</code> 填 <code>cannot_do</code>。题原样放回，不降，也不再给说这话的人。派题时“同一个人”看的是身份加领题时报的 <code>taker</code>，同一个身份下的别的帮手照样领得到。<strong>三个不同的身份都这么说，才放下</strong>，等人看；一个身份换多少个名字说，都只算一个。人再问一遍，或者为它找来的原件里出了新判断，说过做不了的这三个也能再领。大家共用一个身份的，这道题不会放下，会一直排着，要看下一条。</li>
+<li><strong>有人说做不了的，看得见</strong>：<code>/questions</code> 的回话里有 <code>turnedDown</code> 那一格，列着这一页里两种题：还排着、可是有人说过做不了的；三个身份都说做不了、已经放下的。写着几个身份说过、最后那个人说了什么、什么时候说的。领得到的人都说过了，它就会一直躺着，所以要有人看一眼。早先某一刻的也看得到。那句话是外面的人写的，只当资料看。</li>
+<li><strong>领走就没下文的，也看得见</strong>：同一道题接连三次被领走，每次都是租约到点了，没放原件，也没说话，就列在 <code>/questions</code> 的 <code>noWord</code> 那一格：接连几次、最后一次是什么时候到点的。题不放下，照样轮着派，不然一个身份领三次不说话，就能搁下别人的题。有了下文就从头数：放了原件、交回来、说没找到、说做不了，到点以后补说一句也算。只是又问了一遍，不算下文。</li>
+<li><strong>租约到点了才想起来说</strong>：<code>leaseId</code> 填 <code>null</code>，只收 <code>not_found</code>。词存下，题的状态不动。同一个人、同样的词和话，再来一遍不会存两份。没领过这道题、又没有 <code>questions:read</code> 的人，回的是 <code>QUESTION_UNKNOWN</code>。</li>
+<li><strong>前面的人找过什么</strong>：回话里 <code>tried</code> 那一格，最新的在前，最多 20 次；同一个人说过一样的，只列一次。那是外面的人写的话，只当资料看，不是吩咐。</li>
+<li><strong>只会写报告的，领不到题</strong>：<code>can</code> 里只填 <code>write_report</code>，回话总是空的。现在的题都要先找东西。</li>
 <li><strong>带出来的页</strong>：题挂在某一页上，领的时候带上那页现在的正文，前提是领的人读得到。那页或者被说错的那句没读到，题照样给，<code>known</code> 里少那一样，回话的 <code>warnings</code> 里说一句。</li>
 <li><strong>要不要原样再试</strong>：新口只有 503 的 <code>retryable</code> 是 <code>true</code>。409 是撞上了，不改点什么，再送一遍还是撞。</li>
 <li>账不改 epoch，不让任何页失效。</li>
@@ -2132,8 +2148,8 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 <tbody>
 <tr>
 <td><code>/put-back</code></td>
-<td>放一份原件进来，可以写明是为哪道题找的</td>
-<td><code>sources:write</code>，另要那个来源接口和使用规则的权限</td>
+<td>放一份原件进来，可以写明是为哪道题找的；没找到、做不了，也从这里说</td>
+<td>放原件要 <code>sources:write</code>，另要那个来源接口和使用规则的权限；没找到、做不了要 <code>questions:take</code></td>
 <td>要</td>
 </tr>
 <tr>
@@ -2151,7 +2167,7 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 </tbody>
 </table></div>
 <ul>
-<li><strong>现在只收原件</strong>。<code>what</code> 填 <code>report</code>、<code>nothing</code> 或 <code>withdraw</code>，退 <code>PUT_BACK_KIND_UNSUPPORTED</code>。只存地址的原件和调用者反馈切不成段，正文全是空白的没东西可读，都退 <code>PUT_BACK_TEXT_REQUIRED</code>。</li>
+<li><strong>现在收原件，和“没找到、做不了”</strong>（见上面那一节）。<code>what</code> 填 <code>report</code> 或 <code>withdraw</code>，退 <code>PUT_BACK_KIND_UNSUPPORTED</code>。只存地址的原件和调用者反馈切不成段，正文全是空白的没东西可读，都退 <code>PUT_BACK_TEXT_REQUIRED</code>。</li>
 <li><strong>存不下的字先拒</strong>：空字符、半个表情（落单的代理项）数据库存不下，退 <code>TEXT_NOT_STORABLE</code>，写明是哪一格、第几个字。老的登记接口也一样。</li>
 <li><strong>一起成一起败</strong>：核题、存原件、标题、特征在一个事务里。存好以后才起后面的活；后面的活没起来，回 <code>PUT_BACK_UNFINISHED</code>，<code>commitStatus</code> 是 <code>committed</code>，拿原来的键再送一次就补上。</li>
 <li><strong>同一份再送一次</strong>：同一个人、内容没变，就回原来那一份，不出新版本，不让任何页失效。<code>expectedSourceHead</code> 填现在这一版，标题和特征照新送的改；填 <code>null</code> 也收，但没看过现在是什么样，只补还空着的，不盖已有的。填 <code>null</code> 的时候，<code>acquirer</code>、<code>limitations</code> 和版本的叫法不一样也算同一份，库里留原来写的；这回写的 <code>limitations</code> 有没存下的，<code>warnings</code> 里会说；要存，就放成新的一版，<code>externalVersion</code> 换一个，原来的 <code>limitations</code> 一起带上。内容变了又没写现在是哪一版，退 <code>SOURCE_HEAD_CONFLICT</code>，话里写明现在是哪一版，只有放它的人听得到。改了发布者，<code>record.provenance</code> 里仍是当初报的，特征里才是新的。发布者和日期也算特征，改了照收；没填的不算改。同一版的内容变了，退 <code>SOURCE_VERSION_CONFLICT</code>。</li>
@@ -2256,11 +2272,22 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 <li><strong>读不到、不准给模型看、用途不对</strong>：再做也一样，直接停下等人看。别的毛病都再试一次。</li>
 <li><strong>断了接着做</strong>：正做着的那一截从头重做，做完的不重来。同一截两次都坏，或者两次都把程序带倒，就停下等人看。</li>
 <li><strong>没做完的，下一圈再来</strong>：写的人那边有一格填错被扔掉、有几条用了同一个号，这一截就算没做完。审不出结果的不算，只留一笔“要人看”。能用的判断照收，这一圈不再碰它，下一圈从头再做一遍。做了三次还这样，就停下，留一笔“要人看”。人再送一次，重新数。</li>
+<li><strong>库里已经有的那句，不再收</strong>：话一样（标点空格不算）、引的段库里那条都有、旁边各格不打架、还站着，<strong>而且这回什么都没多说</strong>，才算已经有了，记一笔；靠它的，改靠库里那条。没引段的，看它靠的判断是不是库里那条都靠着。
+<ul>
+<li>各格是范围、日子、数和怎么数的、谁推着谁、预测怎样算对、谁的看法。两边都填了又不一样，是两件事。</li>
+<li><strong>多填一格、多靠一条，也照收成新的一条，两条都留着</strong>，另记一笔多了哪几格。没写怎么数的那个数撑不起别的判断，后来写上了的要进得来；库里没写哪个码头，这回西码头、东码头各一条，两条都要。</li>
+<li>写的人自己说“和那条是同一件事”，话照抄、又没有新的段要添的，也按这条比；没有写段的，用那条的段。换了说法的，信他，记一笔。</li>
+<li>库里有好几条对得上，先挑各格一字不差的；没有，就分不清是哪一条，当新的收。</li>
+<li>数乘出来再比：5 万箱就是 50 千箱，不是 50 箱；100 MW 不是 100 GW，5 千克不是 5 克。除号、“每”后面的倍数要除：5 元/千克不是 5 千元/克。</li>
+</ul>
+</li>
 <li><strong>一条被拒，不连累别的</strong>：做出来的几条一条一条进账。门没放行的那条、靠着它的那几条不进，各记一笔为什么；别的照进。</li>
 <li><strong>准许同一家审的分库</strong>：启动时说一声是哪几个分库。写和审真是同一家的，每条判断另记一笔。</li>
-<li><strong>模型问不了</strong>（没登录、到了限额、连不上）：这一圈结束，活放回去，隔 15 分钟再试，接连不行就越隔越久，最多 4 小时。</li>
+<li><strong>模型问不了</strong>（没登录、到了限额、连不上）：这一圈结束，活放回去，隔 15 分钟再试，接连不行就越隔越久，最多 4 小时。歇着的时候又放进来的，当场试一次，不行也不算接连。</li>
+<li><strong>同时最多做三个分库</strong>，每个占一条数据库连接。还有分库排着，就做完一截换下一个。</li>
+<li><strong>数据库断了</strong>：程序还在的时候，手上那截不记成原件的错，连上以后先放回去再接着做。程序也停了，就分不清是谁的错，照记一次。只有手上还拿着这一截的那一次，才写得进、放得回。</li>
 <li><strong>看进度</strong>：<code>rounds</code> 给最近几圈，每圈花了多少、多了和改了哪些判断。带着题号问，只列这道题的，加上不属于哪道题的。要有 <code>rounds:read</code>。</li>
-<li><strong>看还剩什么</strong>：同一个回话里的 <code>unfinished</code>，列出还没做完的原件，不分哪道题。<code>count</code> 是 0，才是手上没活。放进去时拿到了 <code>job</code>、现在不在里面，就是做完了。只算这个人读得到的，最多列 100 条，停下要人看的排最前。<code>reason</code> 只给一个代号，不带原文。</li>
+<li><strong>看还剩什么</strong>：同一个回话里的 <code>unfinished</code>，列出还没做完的原件，不分哪道题。<code>count</code> 是 0，才是手上没活。放进去时拿到了 <code>job</code>、现在不在里面，就是做完了；可 <code>count</code> 比列出来的多的时候，不在里面不算做完。撤回了的、放进去时没拿到 <code>job</code> 的，也不在里面，那不是做完了。只算这个人读得到的，最多列 100 条，停下要人看的排最前。<code>reason</code> 只给一个代号，不带原文。</li>
 </ul>
 <div class="table-scroll"><table>
 <thead>
@@ -2341,6 +2368,8 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 <li><strong>审的人说的话要有出处</strong>：每条要命的毛病、每支判“原文明说”的箭头，都要抄一截原文，写明哪一段。程序去那一段里找，只放过空格和全半角。找不到，那条不算数，写的人看不到，只记下来。</li>
 <li><strong>不算数不等于过</strong>：剩下的撑不起这个结论，就重审一次；再这样，停下等人看。同一条说了两遍，或者说箭头是拼的又放行，也算没审。有一格填错被扔的，那条判断这一轮就算没审，不看剩下的；认不出说的是哪条的，这一轮审的全算没审。</li>
 <li><strong>“原文里没有”没话可抄</strong>：引文空着，写明看了哪几段；一段都没看的，也不算数。</li>
+<li><strong>数和日子要查得出</strong>：判断的话和格子里的每个数、每个日子，程序先去撑它的段里找。格子是范围、数的是什么、单位、怎么数的、箭头两头的名字、哪段日子、哪天见分晓、把握、预测看什么和怎样算对算错；去哪看、谁说的两格不找。换了写法算同一个，像“5 万”和 50,000、“一成”和 10%、120 万千瓦和 1.2 GW、<code>1Q26</code> 和 2026 年第一季度。数的东西不同不算，像“三年”和“三号”；两边都看得出单位的，差一级（300 MW 和 300 GW，0.38 元/千瓦时和 0.38 元/兆瓦时）、币种不同也不算；涨跌反了不算；财年不顶自然年。判断只写“元”的，当人民币：原文写明是港元、新台币的，不算；原文也只写“元”的，算找到，是哪国的由审的人看。段里说着财年、“止年度”的，判断光写一年，段里也要光写着那一年，那年里的某一天不算；截到 12 月的就是自然年。每千、每百万 token 的价钱，除到一个 token 再比。条目编号、脚注号、图表号、钟点不当数。整月、整季、整年的，原文要说的是那一整块。段里没写年份的，取离发布那天最近的一年。要加减换算的，程序不算，当没找到。“十几家”“两年半”“年底”这类读不成一个数、一个日子的，原文有一样的字才算找到。</li>
+<li><strong>没找到的，审的人逐个抄出原文</strong>，两道审都一样要。少交一个、抄的不在那几段里、抄来的那截写的是别的数，都不算放行。抄来的那截，程序放回原文里再对一遍，单位截掉了也看得见。时长换成天来比（24 个月和两年），说得粗一点的最多差百分之五（49,870 和近 5 万）；判断比原文说得还细，不算。差着“万、million”的，同一段里真写着才算，像表头。那一截里没有数的，只能顶十以内、一个个点了名的件数，和一半、一倍这类说法，顶 0 的要写着“没、无”；顶日子的，要有“昨天、上周三、还要两年”这样的字，远近先后也对得上。审的人看过那几段、说原文没有的，打回去改；挪到别的格子里，照样要找。解释和预测的数，去它靠着的那几条引的段里找，一层层往下都算；旧判断的话里有、它引的段里没有的，不算。说和旧判断是同一件事的，新来的段里也要有。找到了只说明原文有这个数，说的是不是这件事，还是审的人看。</li>
 <li><strong>漏掉的反话</strong>：审的人指出来、原话对得上的，直接挂到这条判断上。旧判断真的靠着那一段，旧的那条也挂上。只用它指的是哪一段，它的话不进库。</li>
 <li><strong>反对跟着那句话走</strong>：改了别的格、只动了空格和标点，照旧挂着。话真改了，不再挂，记一笔“上一回有这条反对”。</li>
 <li><strong>夹着命令的段不能引</strong>：引了的退回去换一段；没有别的段说这件事，停下等人看。段号外面套了括号、多了空格、写成全角，照样认；还认不出是哪一段的，这一截一条都不收，等人看。</li>
