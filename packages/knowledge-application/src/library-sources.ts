@@ -1,6 +1,6 @@
 import type {z} from 'zod';
 import type {KnowledgeRef,SourceUpsert} from '@commerce/knowledge-contracts';
-import type {PutBackRequest,PutBackResult,Question,ReadSourceRequestSchema,Source,SourceFeatures} from '@commerce/knowledge-contracts/v2';
+import type {ListRequestSchema,PutBackRequest,PutBackResult,Question,ReadSourceRequestSchema,Source,SourceFeatures,SourcesResultSchema} from '@commerce/knowledge-contracts/v2';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {digest} from '@commerce/knowledge-core/utils';
 import type {Principal,ReadContext} from './index.ts';
@@ -79,6 +79,14 @@ async function withoutClosedOrigins(port:Pick<SourceFeaturePort,'unreadable'>,co
   return {...source,record:{...source.record,limitations:[...source.record.limitations.slice(0,99),`${which}另有出处，你看不到。`]},
     passages:source.passages.map(item=>hidden.includes(item.id)?{...item,heardFrom:null}:item)};
 }
+export interface SourceListPort {
+  /** Only what `readSource` would give this caller, so that neither a line nor a page tells of anything else. */
+  sources(context:ReadContext,request:Omit<z.infer<typeof ListRequestSchema>,'purpose'>):Promise<z.infer<typeof SourcesResultSchema>>;
+}
+export const createListSources=(port:SourceListPort)=>async(context:ReadContext,{purpose,...request}:z.infer<typeof ListRequestSchema>)=>{
+  if(purpose!==context.purpose)throw new KnowledgeError('PURPOSE_MISMATCH','Requested purpose differs from authenticated context',403);
+  return port.sources(context,request);
+};
 /** Whoever may read the source gets it. Everybody else hears the same as for a source that does not exist. */
 export const createReadSource=(port:Pick<SourceFeaturePort,'readSource'|'unreadable'>)=>async(context:ReadContext,{sourceRef,passages,purpose}:z.infer<typeof ReadSourceRequestSchema>):Promise<Source>=>{
   if(purpose!==context.purpose)throw new KnowledgeError('PURPOSE_MISMATCH','Requested purpose differs from authenticated context',403);

@@ -430,3 +430,11 @@ test('the page keeps no secret and names no library: only the entry chooses one'
     if (name !== 'Entry.tsx') assert.doesNotMatch(text, /from '\.\/(demo|service)\.ts'/, name);
   }
 });
+
+test('the list of sources that could not be asked for is not taken for a library that has none', async () => {
+  for (const [sources, said] of [[() => refuse(404, 'NOT_FOUND'), '原件找不到了'], [() => refuse(403, 'CAPABILITY_FORBIDDEN'), '原件不给看'], [() => { throw new TypeError('offline'); }, '原件没读到']] as const) {
+    const markup = main((await settled(over({ sources }).library, { list: 'sources' })).markup);
+    assert.ok(markup.includes(said), said);
+    assert.doesNotMatch(markup, /还没有原件/);
+  }
+});
