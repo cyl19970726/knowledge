@@ -8,7 +8,9 @@ import {digest} from '@commerce/knowledge-core/utils';
 import type {KnowledgeWriterGrant} from '@commerce/knowledge-core/writer-authority';
 import {capabilityTransaction,migrateCapabilityReceipts,installCapabilityWriterGuards} from './transaction.ts';
 import {PASSAGE_CUT_VERSION} from '@commerce/knowledge-core/passages';
+import {authorOf,firstFeatures,reportedFeatures} from '@commerce/knowledge-application';
 import {migrateSourcePassages,storeSourcePassages} from './passages.ts';
+import {migrateSourceFeatures,storeSourceFeatures} from './source-features.ts';
 const sha=(s:string)=>createHash('sha256').update(s).digest('hex');
 interface SourceRow {object_id:string;version_id:string;head_version:string;generation:string;owner_id:string;revoked:boolean;payload:SourceUpsert;receipt_id:string;supersedes:KnowledgeRef|null;readers:string[]}
 type SourceMetadataPayload=Pick<SourceUpsert,'contentDigest'|'sourceSchemaVersion'|'sourceKind'|'assertionKind'|'sourceGroups'|
@@ -88,7 +90,7 @@ export async function migrateManagedSources(pool:Pool){await migrateCapabilityRe
  EXCEPTION WHEN invalid_text_representation OR numeric_value_out_of_range OR untranslatable_character THEN
    RETURN NULL;
  END;
- $source_json$;`);await installCapabilityWriterGuards(pool,["ccl_knowledge_source_heads", "ccl_knowledge_source_versions"]);await migrateSourcePassages(pool);}
+ $source_json$;`);await installCapabilityWriterGuards(pool,["ccl_knowledge_source_heads", "ccl_knowledge_source_versions"]);await migrateSourcePassages(pool);await migrateSourceFeatures(pool);}
 function assertRead(context:ReadContext,ref:KnowledgeRef){if(context.scope.projectId!==context.principal.projectId||!context.principal.spaceIds.includes(context.scope.spaceId)||
  !context.principal.purposes.includes(context.purpose)||ref.projectId!==context.scope.projectId||ref.spaceId!==context.scope.spaceId||ref.domain!=='source')
  throw new KnowledgeError('SOURCE_FORBIDDEN','Source is outside the authorized context',403);}
@@ -148,8 +150,10 @@ export async function upsertSourceInTransaction(client:PoolClient,context:Capabi
     [context.scope.projectId,context.scope.spaceId,objectId,identity.adapterId,identity.externalObjectId,versionId,context.principal.id,JSON.stringify(readers)]);
    await client.query(`INSERT INTO ccl_knowledge_source_versions(project_id,space_id,object_id,version_id,external_version,payload,receipt_id,supersedes,passage_cut) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
     [context.scope.projectId,context.scope.spaceId,objectId,versionId,identity.externalVersion,input,id,supersedes,PASSAGE_CUT_VERSION]);
-   if(input.custody.mode==='managed_copy'&&input.sourceKind!=='caller_feedback')
+   if(input.custody.mode==='managed_copy'&&input.sourceKind!=='caller_feedback'){
      await storeSourcePassages(client,{...context.scope,objectId,versionId},input.custody.text,PASSAGE_CUT_VERSION);
+     await storeSourceFeatures(client,{...context.scope,objectId,versionId},firstFeatures(input,input.custody.text,authorOf(context.principal.actor)),
+       Object.fromEntries(Object.keys(reportedFeatures(input)).map(name=>[name,context.principal.id])));}
    if(old)await client.query(`INSERT INTO ccl_knowledge_invalidities(project_id,domain,object_id,version_id,reason,state)
     VALUES($1,'source',$2,$3,'source_superseded','stale') ON CONFLICT DO NOTHING`,[context.scope.projectId,objectId,old.head_version]);
    await client.query('UPDATE ccl_knowledge_projects SET epoch=epoch+1 WHERE project_id=$1',[context.scope.projectId]);

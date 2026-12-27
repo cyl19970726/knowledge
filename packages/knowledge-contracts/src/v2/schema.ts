@@ -65,6 +65,10 @@ export const SourceFeaturesSchema = z.strictObject({
   /** What the publisher stands to gain. */
   side: Text(500).nullable(),
   mentions: List(EndpointSchema, 100),
+  /**
+   * Who filled each cell. A person has no entry: a cell that is missing here was settled by one, and nobody else touches it. The model name
+   * `undeclared` is no model: the cell came from someone whose kind or model was never written down.
+   */
   by: z.partialRecord(FeatureNameSchema, FilledBySchema),
 });
 export type SourceFeatures = z.infer<typeof SourceFeaturesSchema>;
