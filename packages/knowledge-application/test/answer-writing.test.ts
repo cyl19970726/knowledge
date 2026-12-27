@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {AnswerSchema,ClaimSchema,QuestionDraftSchema,type Claim} from '@commerce/knowledge-contracts/v2';
-import {askerOf,countAnswer,figuresIn,flawsOf,pointsOf,readReview,rootedSentences,ruleOn,type KeptSentence,type Point,type Sentence,type SentenceVerdict,type Shown} from '../src/answer-writing.ts';
+import {askerOf,countAnswer,flawsOf,pointsOf,readReview,rootedSentences,ruleOn,type KeptSentence,type Point,type Sentence,type SentenceVerdict,type Shown} from '../src/answer-writing.ts';
 
 /** Every name, number and sentence here is made up. */
 const uuid=(index:number)=>`00000000-0000-4000-8000-${String(index).padStart(12,'0')}`,HASH='a'.repeat(64),V1=uuid(1),NOW='2026-03-01T00:00:00.000Z',BY={principalId:'writer',kind:'agent' as const,model:'made-up'};
 const PASSAGES:Record<string,string>={
   'S1 p1':'2026 年 5 月，东港的渡轮停了 12 天，票价涨了 3.5%。','S1 p2':'市政府计划明年把渡轮增加到 40 艘。',
-  'S2 p1':'In May 2026 the harbour spent $1.2 billion on 12,000 berths.','S2 p2':'| 码头 | 收入（亿元） |\n| 东港 | 12.5 |','S3 p1':'西港 3、4月没有停航，5-6月停了 7 天。'};
+  'S2 p1':'In May 2026 the harbour spent $1.2 billion on 12,000 berths.','S2 p2':'| 码头 | 收入（亿元） |\n| 东港 | 12.5 |','S3 p1':'西港 3、4月没有停航，5-6月停了 7 天。','S3 p2':'西港早就有 40 艘渡轮。'};
 const SOURCES:Record<string,{title:string|null;publishedAt:string|null}>={S1:{title:'东港渡轮 2026 年公报',publishedAt:'2026-06-03'},S2:{title:null,publishedAt:null},S3:{title:'西港 2024 年公告',publishedAt:null}};
 const cite=(at:string)=>({sourceRef:{domain:'source' as const,projectId:'demo',spaceId:'demo',objectId:uuid(10+Number(at[1])),versionId:V1,contentDigest:HASH},passage:at.split(' ')[1]!});
 const claim=(id:number,cells:object,state:Claim['state']='standing'):Claim=>ClaimSchema.parse({id:uuid(id),version:V1,text:'东港的渡轮会增加',kind:'fact',times:{happened:null,published:null,learned:NOW,due:null},
@@ -19,7 +19,7 @@ const CLAIMS:Record<string,Claim>={
   C3:claim(23,{text:'停航是因为缺人',kind:'view',view:{saidBy:'Harbour Union',saidIn:cite('S1 p1')}}),
   C4:claim(24,{text:'东港停了 12 天'},'contested'),
   C5:claim(25,{text:'票价涨幅',kind:'number',number:{value:3.5,unit:'%',of:'票价',period:{from:'2026-05-01',to:'2026-05-31'},howCounted:null}})};
-const shown:Shown={text:at=>PASSAGES[at],source:at=>SOURCES[at.split(' ')[0]!],cite:at=>PASSAGES[at]?cite(at):undefined,claim:label=>CLAIMS[label]};
+const showing=(...labels:string[]):Shown=>({text:at=>PASSAGES[at],source:at=>SOURCES[at.split(' ')[0]!],cite:at=>PASSAGES[at]?cite(at):undefined,claim:label=>CLAIMS[label],claimsFor:point=>point==='q1'?labels.map(label=>CLAIMS[label]!):[]}),shown=showing();
 const split=(asks:string,cells:object={})=>({asks,about:null,when:null,where:null,wants:'fact',words:[],...cells});
 const points:Point[]=pointsOf('东港停了几天，票价涨了多少？',{points:[split('东港停了几天？'),split('东港票价涨了多少？')]}).points;
 const sentence=(text:string,at:string[]=['S1 p1'],on:string|null=null,point='q1'):Sentence=>({id:'a1',point,text,at,claim:on});
@@ -28,31 +28,38 @@ const verdict=(cells:Partial<SentenceVerdict>={}):SentenceVerdict=>({sentence:'a
 test('a question falls into at most five points, and what is beyond that is named',()=>{
   const many=pointsOf('都说说',{points:Array.from({length:7},(_,index)=>split(`第${index}件？`))});
   assert.deepEqual([many.points.map(point=>point.id),many.left],[['q1','q2','q3','q4','q5'],['第5件？','第6件？']]);
-  for(const raw of [null,'x',{},{points:[]},{points:[split('  '),{asks:1}]}])assert.deepEqual(pointsOf('东港停了几天？',raw),{points:[{id:'q1',asks:'东港停了几天？',about:null,when:null,where:null,wants:'fact',words:[]}],left:[]},JSON.stringify(raw));
+  for(const raw of [null,'x',{},{points:[]},{points:[split('  '),{asks:1},null,3]}])assert.deepEqual(pointsOf('东港停了几天？',raw),{points:[{id:'q1',asks:'东港停了几天？',about:null,when:null,where:null,wants:'fact',words:[]}],left:[],unread:0},JSON.stringify(raw));
   const one=pointsOf('东港停了几天',{points:[split('东港的渡轮停航多少天？',{words:[' 停航 ','停航',''],when:' '}),split('东港的渡轮停航多少天')]}).points;
   assert.deepEqual(one.map(({asks,words,when})=>({asks,words,when})),[{asks:'东港停了几天',words:['停航'],when:null}],'a single point keeps the words of whoever asked');
 });
 
+test('one bad cell does not cost a point, and a point that nobody can read is counted',()=>{
+  const {points:kept,unread}=pointsOf('都说说',{points:[{asks:' 停了几天？ ',wants:'date',words:null,about:3},split('涨了多少？',{wants:'number',words:['票价',4,null]}),{asks:5},null,'三']});
+  assert.deepEqual([kept,unread],[[{id:'q1',asks:'停了几天？',about:null,when:null,where:null,wants:'fact',words:[]},{id:'q2',asks:'涨了多少？',about:null,when:null,where:null,wants:'number',words:['票价']}],3]);
+  const years=pointsOf('两年各停了几天',{points:[split('停了几天？',{when:'2025 年'}),split('停了几天？',{when:'2026 年'}),split('停了几天',{when:'2026 年'}),split('2025 年涨了多少？',{when:'2025 年'}),split('2025 年涨了多少？',{when:'2025 年',where:'西港'})]}).points;
+  assert.deepEqual(years.map(point=>point.asks),['停了几天？（2025 年）','停了几天？（2026 年）','2025 年涨了多少？','2025 年涨了多少？（西港）'],'the same words about two years are two points, and each says which it is');
+});
+
 test('a sentence with neither a passage nor a claim behind it goes before anybody reviews it',()=>{
-  const raw={sentences:[{point:'q1',text:'停了 12 天。',at:['S1 p1',' S1 p1 ','S9 p1'],claim:null},{point:'q2',text:'所以前景很好。',at:[],claim:null},{point:'q2',text:'编的出处。',at:['S9 p9'],claim:'C9'},
+  const raw={sentences:[{point:' q1 ',text:'停了 12 天。',at:['S1 p1',' S1 p1 ','S9 p1'],claim:null},{point:'q2',text:'所以前景很好。',at:[],claim:null},{point:'q2',text:'编的出处。',at:['S9 p9'],claim:'C9'},
     {point:'q2',text:'有 30 艘。',at:[],claim:'C1'},{point:'q7',text:'没人问。',at:['S1 p1'],claim:null},{text:'坏的'}]};
   const {sentences,dropped}=rootedSentences(raw,points,shown);
   assert.deepEqual(sentences,[{id:'a1',point:'q1',text:'停了 12 天。',at:['S1 p1'],claim:null},{id:'a2',point:'q2',text:'有 30 艘。',at:[],claim:'C1'}]);
   assert.deepEqual(dropped.map(item=>item.why),['nothing_behind_it','nothing_behind_it','no_such_point','unreadable']);
   assert.deepEqual(rootedSentences('nonsense',points,shown),{sentences:[],dropped:[]});
-  const flood=rootedSentences({sentences:Array.from({length:17},()=>raw.sentences[0])},points,shown);assert.deepEqual([flood.sentences.length,flood.dropped.map(item=>item.why)],[15,['too_many','too_many']]);
+  const flood=rootedSentences({sentences:[...Array.from({length:9},()=>raw.sentences[0]),raw.sentences[3]]},points,shown);
+  assert.deepEqual([flood.sentences.map(item=>item.point).join(' '),flood.dropped.map(item=>item.why)],['q1 q1 q1 q1 q1 q1 q1 q2',['too_many','too_many']],'a long answer to the first point leaves room for the last');
 });
 
 test('numbers and days have to be in what a sentence rests on',()=>{
   const good:[string,string[]][]=[['2026年5月停了12天，涨了 3.5%',['S1 p1']],['六月 3 日的公报说停了 12 天',['S1 p1']],['2026-06-03 登的',['S1 p1']],['2026 年 5 月花了 12 亿美元，有 1.2 万个泊位',['S2 p1']],
-    ['收入 12.5 亿元',['S2 p2']],['5月、6月停了7天，3月没停',['S3 p1']],['东港停了，票价也涨了',['S1 p1']],['HBM3 和 Q3 都不算数字',['S1 p1']],['2024年6月停了7天',['S3 p1']]];
+    ['收入 12.5 亿元',['S2 p2']],['5月、6月停了7天，3月没停',['S3 p1']],['东港停了，票价也涨了',['S1 p1']],['HBM3 不算数字',['S1 p1']],['2024年6月停了7天',['S3 p1']]];
   for(const [text,at] of good)assert.deepEqual(flawsOf(sentence(text,at),shown),[],text);
   const bad:[string,string[],string[]][]=[['2025年5月停了12天',['S1 p1'],['2025年']],['7月停了 12 天',['S1 p1'],['7月']],['12月停了',['S1 p1'],['12月']],['涨了 5%',['S1 p1'],['5%']],['涨了 35%',['S1 p1'],['35%']],
-    ['花了 1.2 亿美元',['S2 p1'],['1.2 亿']],['花了 120 亿美元',['S2 p1'],['120 亿']],['停了 12 天',['S1 p2'],['12']],['停了 7 天，有 9 艘',['S3 p1'],['9']],['收入 12.5月',['S2 p2'],['12.5月']]];
+    ['花了 1.2 亿美元',['S2 p1'],['1.2 亿']],['花了 120 亿美元',['S2 p1'],['120 亿']],['停了 12 天',['S1 p2'],['12']],['停了 7 天，有 9 艘',['S3 p1'],['9']],['收入 12.5月',['S2 p2'],['12.5月']],['停了 5 天',['S1 p1'],['5']],['Q3 停了 12 天',['S1 p1'],['3季度']],['2026 天',['S1 p1'],['2026']],['涨了 12%',['S1 p1'],['12%']],['停了十三天，涨了五成',['S1 p1'],['十三','五成']]];
   for(const [text,at,loose] of bad)assert.deepEqual(flawsOf(sentence(text,at),shown).map(flaw=>/“(.+?)”/.exec(flaw)![1]),loose,text);
   for(const text of ['票价涨了 3.5%','5 月涨了 3.5%'])assert.deepEqual(flawsOf(sentence(text,[],'C5'),shown),[],text);
   assert.equal(flawsOf(sentence('票价涨了 4.5%',[],'C5'),shown).length,1);
-  assert.deepEqual(figuresIn('10² 和 1,200 和 3千万 和 2 百分点').map(({value,scale})=>value*scale),[10,1200,3e7,2]);
 });
 
 test('a forecast and an opinion are told as such, with whose they are',()=>{
@@ -65,20 +72,34 @@ test('a forecast and an opinion are told as such, with whose they are',()=>{
   assert.equal(rule('海鸥研究所预计有 40 艘',[],'C2',{thereSaidAs:'fact',hereSaidAs:'forecast'}).outcome,'keep');
 });
 
+test('a forecast or an opinion told without naming the claim is held to it all the same',()=>{
+  const seen=showing('C2','C3'),rule=(text:string,at:string[],cells:Partial<SentenceVerdict>={},on:string|null=null,point='q1')=>ruleOn(sentence(text,at,on,point),points[0]!,verdict(cells),seen);
+  assert.deepEqual(rule('渡轮增加到了 40 艘',['S1 p2']),{outcome:'mend',problems:['这是预测，要写明是“海鸥研究所”预计的','原文是预测，这句说成了已经是这样']});
+  assert.deepEqual(rule('5 月停航是因为缺人',['S1 p1']),{outcome:'mend',problems:['这是一家之言，要写明是“Harbour Union”说的','原文是一家之言，这句说成了已经是这样']});
+  assert.equal(rule('Harbour Union 说停航是因为缺人',['S1 p1'],{hereSaidAs:'view'}).outcome,'keep');
+  assert.equal(rule('东港停了 12 天',['S1 p1']).outcome,'keep','another fact from the same passage');assert.equal(rule('停航的影响很大',['S1 p1']).outcome,'keep');assert.equal(rule('西港有 40 艘',['S3 p2']).outcome,'keep','the same amount elsewhere');
+  assert.equal(rule('渡轮到了 40 艘',['S1 p2'],{},null,'q2').outcome,'keep','nobody was shown that claim');
+  assert.equal(rule('有 40 艘',['S1 p2','S1 p1'],{thereSaidAs:'fact',hereSaidAs:'fact'},'C2').outcome,'mend');
+  const view=(cells:Partial<SentenceVerdict>)=>ruleOn(sentence('Harbour Union：停航是因为缺人',[],'C3'),points[0]!,verdict(cells),shown);
+  assert.deepEqual(view({}),{outcome:'mend',problems:['原文是一家之言，这句说成了已经是这样']},'what the ledger calls an opinion is one, whatever the reviewer says');assert.equal(view({hereSaidAs:'view'}).outcome,'keep');
+});
+
 test('only a sentence that somebody checked, and that answers what was asked, stays',()=>{
   const rule=(cells:Partial<SentenceVerdict>|null,text='停了 12 天')=>ruleOn(sentence(text),points[0]!,cells?verdict(cells):undefined,shown);
   assert.deepEqual(rule({}),{outcome:'keep',full:true,short:null});assert.deepEqual(rule({answers:'part',short:' 差西港 '}),{outcome:'keep',full:false,short:'差西港'});
+  assert.deepEqual(rule({short:'差西港'}),{outcome:'keep',full:false,short:'差西港'},'whatever is still missing, it is not all of it');assert.deepEqual(rule({short:' '}),{outcome:'keep',full:true,short:null});
   assert.deepEqual(rule({answers:'other',reallyAnswers:'票价涨了多少？'}),{outcome:'mend',problems:['这句答的是“票价涨了多少？”，不是问的“东港停了几天？”']});
   assert.deepEqual(rule({notBehindIt:'说的是西港'}),{outcome:'mend',problems:['原文没有这么说：说的是西港']});assert.equal(rule({notBehindIt:' '}).outcome,'keep');
   assert.deepEqual(rule({conditionLeftOut:'要是再停一天'}),{outcome:'mend',problems:['原文有前提，这句没带上：要是再停一天']});assert.equal(rule({conditionLeftOut:''}).outcome,'keep');
   assert.equal(rule(null).outcome,'mend');assert.equal(rule({},'停了 13 天').outcome,'mend','a reviewer does not overrule the program');
-  const {verdicts,missed}=readReview({verdicts:[verdict(),verdict({sentence:' a2 '}),verdict({sentence:'a3'}),verdict({sentence:'a3',answers:'other'}),{sentence:'a4',answers:'this'},verdict({sentence:'a5'}),{sentence:'a5'},{sentence:'a6'},verdict({sentence:'a6'}),null,3],missed:[' 西港呢？ ','',4]});
-  assert.deepEqual([[...verdicts.keys()],missed],[['a1','a2'],['西港呢？']]);assert.deepEqual(readReview('nonsense'),{verdicts:new Map(),missed:[]});
+  const {verdicts,missed}=readReview({verdicts:[verdict(),verdict({sentence:' a2 '}),verdict({sentence:'a3'}),verdict({sentence:'a3',answers:'other'}),{sentence:'a4',answers:'this'},verdict({sentence:'a5'}),{sentence:'a5'},{sentence:'a6'},verdict({sentence:'a6'}),verdict({sentence:'a7',reallyAnswers:' '}),null,3],missed:[' 西港呢？ ','',null]});
+  assert.deepEqual([[...verdicts.keys()],missed],[['a1','a2'],['西港呢？']]);assert.deepEqual(readReview('nonsense').verdicts.size,0);
+  for(const [missed,texts,unread] of [[[],[],0],[null,[],0],['西港呢？',['西港呢？'],0],[{asks:'西港呢？'},[],1],[['一',{asks:'二'},4,[]],['一'],3],[undefined,[],1]] as const){const got=readReview({verdicts:[verdict()],missed});assert.deepEqual([got.verdicts.size,got.missed,got.unread],[1,texts,unread],JSON.stringify(missed));}
 });
 
 test('the program counts the points, names each gap and hands it back as a question',()=>{
   const question='东港停了几天，票价涨了多少？',kept=(point:string,cells:Partial<KeptSentence>={},text=`${point} 的话`,on:string|null=null):KeptSentence=>({sentence:sentence(text,['S1 p1'],on,point),full:true,short:null,...cells});
-  const count=(sentences:KeptSentence[],more:object={})=>{const got=countAnswer({question,points,left:[],missed:[],found:new Set(['q1']),kept:sentences,shown,from:'person',...more});
+  const count=(sentences:KeptSentence[],more:object={})=>{const got=countAnswer({question,points,left:[],missed:[],unread:0,found:new Set(['q1']),kept:sentences,shown,from:'person',...more});
     AnswerSchema.parse({id:uuid(9),question,asOf:null,cost:{modelCalls:{state:'known',value:3},tokens:{state:'unknown',reason:'x'},money:{state:'unknown',reason:'x'}},...got});for(const draft of got.questionDrafts)QuestionDraftSchema.parse(draft);
     assert.equal(got.questionDrafts.length,got.missing.length);return got;};
   const full=count([kept('q2'),kept('q1')]);assert.deepEqual([full.state,full.missing,full.statements.map(item=>item.text)],['answered',[],['q1 的话','q2 的话']]);
@@ -87,12 +108,35 @@ test('the program counts the points, names each gap and hands it back as a quest
   assert.deepEqual(none.questionDrafts[1],{text:'东港票价涨了多少？',parent:null,about:[],from:'person',why:`有人问“${question}”，这一点没找到`,wrongClaim:null});
   const part=count([kept('q1'),kept('q2',{full:false,short:'只有儿童票'})]);assert.deepEqual([part.state,part.missing],['partial',['东港票价涨了多少？：只答到一截，还差：只有儿童票']]);
   assert.equal(count([kept('q1'),kept('q2',{full:false}),kept('q2',{},'整的')]).state,'answered','one sentence that says it all is enough');
-  const both=count([kept('q1',{},'停了 12 天','C4'),kept('q1',{},'停了 9 天'),kept('q2')]);assert.deepEqual([both.state,both.statements.length,both.missing],['partial',3,['东港停了几天？：两边说法对不上，哪边对还没定']]);assert.deepEqual(both.statements[0]!.claim,{id:uuid(24),version:V1});
+  const both=count([kept('q1',{},'停了 12 天','C4'),kept('q1',{},'停了 9 天'),kept('q2')]);assert.deepEqual([both.state,both.statements.length,both.missing],['partial',3,['东港停了几天？：“东港停了 12 天”两边说法对不上，哪边对还没定']]);assert.deepEqual(both.statements[0]!.claim,{id:uuid(24),version:V1});
   const rest=count([kept('q1'),kept('q2')],{left:['第六件？'],missed:['西港呢？','西港呢','东港停了几天','1？','2？','3？'],from:'unknown'});
-  assert.deepEqual([rest.state,rest.questionDrafts.map(draft=>[draft.text,draft.from])],['partial',[['第六件？','unknown'],['西港呢？','unknown'],['1？','unknown'],['2？','unknown']]]);
-  assert.equal(count([kept('q1',{},'一句答了两点'),kept('q2',{},'一句答了两点')]).statements.length,1);
-  const long='长'.repeat(2000),only=countAnswer({question:long,points:pointsOf(long,null).points,left:[],missed:[],found:new Set(),kept:[],shown,from:'unknown'});
+  assert.deepEqual([rest.state,rest.questionDrafts.map(draft=>[draft.text,draft.from])],['partial',[['第六件？','unknown'],['西港呢？','unknown'],['1？','unknown'],['2？','unknown'],['3？','unknown']]]);
+  const silent=count([kept('q1',{},'停了 12 天'),kept('q2')],{shown:showing('C1','C4')});assert.deepEqual([silent.state,silent.missing],['partial',both.missing],'one side told, and the claim not named');
+  assert.equal(count([kept('q1'),kept('q2')],{shown:showing('C1','C5')}).state,'answered');
+  const lost=count([kept('q1'),kept('q2')],{unread:2});assert.deepEqual([lost.state,lost.missing,lost.questionDrafts[0]!.text],['partial',[`${question}：里头还有 2 点没读出来，没有去找`],question]);
+  const long='长'.repeat(2000),only=countAnswer({question:long,points:pointsOf(long,null).points,left:[],missed:[],unread:0,found:new Set(),kept:[],shown,from:'unknown'});
   assert.equal(only.questionDrafts[0]!.text,long);QuestionDraftSchema.parse(only.questionDrafts[0]);assert.equal(only.questionDrafts[0]!.why,'问的时候没找到');assert.ok(only.missing[0]!.length<=1000);
+});
+
+test('a sentence that answers two points keeps what stands behind it for either',()=>{
+  const said=(point:string,at:string[],on:string|null=null):KeptSentence=>({sentence:sentence('一句答了两点',at,on,point),full:true,short:null}),ref=(id:number)=>({id:uuid(id),version:V1});
+  const count=(...kept:KeptSentence[])=>countAnswer({question:'问',points,left:[],missed:[],unread:0,found:new Set(),kept,shown,from:'person'}).statements.map(({cites,claim:on})=>[cites.length,on]);
+  assert.deepEqual(count(said('q1',['S1 p1','S1 p2']),said('q2',['S1 p1','S2 p1'],'C1')),[[3,ref(21)]]);assert.deepEqual(count(said('q1',['S1 p1'],'C1'),said('q2',['S1 p2'])),[[2,ref(21)]]);
+  assert.deepEqual(count(said('q1',['S1 p1'],'C1'),said('q2',['S1 p2'],'C5')),[[1,ref(21)],[1,ref(25)]],'two claims stay two');
+});
+
+test('the longest answer there can be still fits the contract',()=>{
+  const long=(mark:string)=>`${mark}${'长'.repeat(6000)}`,labels=Array.from({length:60},(_,index)=>`S${index+1} p1`),wide:Shown={...shown,cite:at=>labels.includes(at)?{...cite('S1 p1'),sourceRef:{...cite('S1 p1').sourceRef,objectId:uuid(100+labels.indexOf(at))}}:undefined,text:()=>'长',claimsFor:point=>point==='q1'?[{...CLAIMS.C4!,text:long('争')}]:[]};
+  const {points:five,left,unread}=pointsOf(long('问'),{points:[...Array.from({length:30},(_,index)=>split(long(`${index}`),{about:long('谁'),words:Array.from({length:12},(_,word)=>long(`${word}`))})),{}]});
+  assert.deepEqual([five.length,left.length,unread,five[0]!.words.length],[5,10,1,8]);assert.ok(five.every(point=>point.asks.length<=500&&point.words.every(word=>word.length<=50)));
+  const {sentences}=rootedSentences({sentences:five.flatMap(point=>Array.from({length:9},(_,index)=>({point:point.id,text:long(`${point.id}${index%2}`),at:labels.slice(index*3,index*3+30),claim:null})))},five,wide);
+  assert.equal(sentences.length,15);assert.ok(sentences.every(item=>item.at.length===20&&item.text.length===2000));
+  const review=readReview({verdicts:[],missed:Array.from({length:9},(_,index)=>long(`漏${index}`))});assert.ok(review.missed.every(text=>text.length===500));
+  const got=countAnswer({question:long('问').slice(0,2000),points:five,left,missed:[review.missed[0]!,...review.missed],unread:3,found:new Set(),kept:sentences.map(item=>({sentence:item,full:false,short:long('差')})),shown:wide,from:'person'});
+  AnswerSchema.parse({id:uuid(9),question:long('问').slice(0,2000),asOf:null,cost:{modelCalls:{state:'known',value:3},tokens:{state:'unknown',reason:'x'},money:{state:'unknown',reason:'x'}},...got});
+  assert.deepEqual([got.statements.length,got.missing.length,got.questionDrafts.length],[10,21,20]);assert.ok(got.statements.every(item=>item.cites.length===20));
+  const ruling=ruleOn(sentence('停了 12 天'),{...points[0]!,asks:long('问')},verdict({answers:'other',reallyAnswers:long('别'),notBehindIt:long('多'),conditionLeftOut:long('前')}),shown);
+  assert.ok(ruling.outcome==='mend'&&ruling.problems.length===3&&ruling.problems.every(text=>text.length<700));
 });
 
 test('only a person spends what is kept for people',()=>{

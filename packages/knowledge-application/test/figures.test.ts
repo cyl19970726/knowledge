@@ -1,0 +1,40 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {figuresIn,strayFigures} from '../src/figures.ts';
+
+/** Every number and every sentence here is made up. */
+const read=(text:string)=>figuresIn(text).map(({values,unit})=>`${values.join('/')}${unit??''}`).join(' ');
+
+test('a number comes out the same however it is written',()=>{
+  const alike:[string,...string[]][]=[
+    ['1200000000','12亿','12 亿','1.2 billion','$1.2B','US$1.2bn','十二亿','1,200 million','USD1.2 billion','RMB12亿'],['12000','1万2千','1.2万','一万二千','12,000','12 thousand'],
+    ['350000000','3亿5千万','三亿五千万','3.5亿'],['12000000000000','12万亿','十二万亿','$12 trillion'],['30000000','3千万','三千万','30 million'],['1050','一千零五十','1,050'],['12','12','十二艘','12 艘'],
+    ['30%','三成','3 成','30%','30％','30 percent','百分之三十','百分之 30','300‰'],['10% 15%','10-15%','10%至15%','10% to 15%'],['90000000000 95000000000','$90-95 billion','900亿到950亿','900-950亿','$90B to $95B'],
+    ['2026年','2026年','二〇二六年','FY2026','fy26'],['2026年 5月','2026年5月','2026-05','2026/05','2026.05'],['5月 2026','May 2026','5月，2026'],['3季','Q3','第三季度','3季度'],['1季','Q1','第一季度','一季度'],
+    ['5月 12日','5月12日','May 12','12 May','12th of May','五月十二日','5 月 12 号'],['1月 1日','一月一日','Jan 1','1 月 1 号'],['1月 2月 3月','1、2、3月','1月、2月、3月'],['3月 4月','3和4月','3-4月','3，4月'],
+    ['5/5000000','5m'],['5','5 m']];
+  for(const [plain,...ways] of alike)for(const way of ways)assert.equal(read(way),plain,way);
+});
+
+test('what is no number is left alone',()=>{
+  for(const text of ['万一停航','等了一天','一年一次','一日游','统一调度','一家公司','两个港口','这三家','几十人','数百万','十几天','五一放假','四川','十分重要','HBM3','型号 X100','Demand may fall','三分之二','千万别停'])assert.equal(read(text),'',text);
+  assert.equal(read('5 千瓦'),'5','kilo belongs to the unit');assert.equal(read('2 个百分点'),'2');assert.equal(read('100 日元'),'100','no day');assert.equal(read('10²'),'10');assert.equal(read('增至 12，300 名旅客'),'12 300','a full-width comma ends a clause');
+});
+
+const HARBOUR='2026 年 5 月，东港的渡轮停了 12 天，票价涨了 3.5%。',TABLE='| 码头 | 收入（亿元） | 增速（%） |\n| 东港 | 12.5 | 8.1 |\n| 2025 | 9.9 | 7 |';
+test('a number has to be there with what it counts',()=>{
+  const cases:[string,string,string[]][]=[
+    ['东港停了 5 天',HARBOUR,['5']],['东港停了 2026 天',HARBOUR,['2026']],['票价涨了 12%',HARBOUR,['12%']],['停了 12 亿天',HARBOUR,['12 亿']],['停了十三天',HARBOUR,['十三']],['票价涨了五成',HARBOUR,['五成']],['停了十二天',HARBOUR,[]],['3月停了 12 天',HARBOUR,['3月']],
+    ['2026 的 5 月停了 12 天',HARBOUR,[]],['计划花 40 亿元','计划增加到 40 艘。',['40 亿']],['2026年有 12 艘','In 2026 the harbour had 12 boats.',[]],['12 日停航','停了 12 天。',['12 日']],['用了 40 年','有 40 艘。',['40 年']],
+    ['收入 5 亿美元','Revenue was $500M.',[]],['收入 500 亿美元','Revenue was $500M.',['500 亿']],['收入 12 亿美元','It made $1.2B.',[]],['有 70 亿个参数','A 7B model.',[]],
+    ['收入 12.5 亿元，增长 8.1%',TABLE,[]],['收入 12.5 万元',TABLE,['12.5 万']],['2025 年 9.9 亿元',TABLE,[]],['12.5 月',TABLE,['12.5 月']],['8.1%','| 码头 | 艘 |\n| 东港 | 8.1 |',['8.1%']],
+    ['收入 440.62 亿美元','($ in millions)\n| Total | 44,062 |',[]],['收入 44,062 亿美元','($ in millions)\n| Total | 44,062 |',['44,062 亿']],['收入 4.4 亿元','单位：百万元\n东港 440 西港 12',[]],['收入 440 亿元','| 东港 | 440 |',['440 亿']],
+    ['5 月下降','Demand may fall.',['5 月']],['5 月下降','Demand fell in May.',[]],['5月12日停航','Service stops on 12 May 2026.',[]],['第三季度停航','Closed in Q3.',[]],['第二季度停航','Closed in Q3.',['2季度','二季度']]];
+  for(const [text,source,stray] of cases){const got=strayFigures(text,[source]);assert.ok(stray.length===2?stray.includes(got[0]!):JSON.stringify(got)===JSON.stringify(stray),`${text} ⟂ ${source}: ${JSON.stringify(got)}`);}
+  assert.deepEqual(strayFigures('停了 12 天，涨了 9%',['停了 12 天。','涨了 9%。']),[]);assert.deepEqual(strayFigures('没有数',[]),[]);
+});
+
+test('a copy of the source always passes',()=>{
+  const sources=[HARBOUR,TABLE,'Revenue was $44.06 billion, up 69% from a year ago; Q2 FY26 guidance is $45.0 billion, plus or minus 2%.','预计 2026 年下半年 3-5 亿美元，同比增长 10-15%，其中 1、2、3月 占三成。','一万二千名旅客，十二万亿的盘子，百分之 40 来自 5 千瓦的小船。','RMB99亿 or USD99 million by 2026/05; 12 May 2026.'];
+  for(const source of sources)for(const part of [source,...source.split(/(?<=[，。；;\n])/u)])assert.deepEqual(strayFigures(part,[source]),[],part);
+});
