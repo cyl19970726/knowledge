@@ -121,8 +121,8 @@ export function passageNamed(text:string,main:string,desk:Pick<Desk,'text'>):str
 
 // ---------------------------------------------------------------- what a quote is worth
 
-/** Only spaces and full or half width may differ from the passage. */
-const plain=(text:string)=>text.replace(/[\uff01-\uffee]+/gu,run=>run.normalize('NFKC')).replace(/\s+/gu,'');
+/** Two texts are the same when only spaces and full or half width differ. */
+export const plain=(text:string)=>text.replace(/[\uff01-\uffee]+/gu,run=>run.normalize('NFKC')).replace(/\s+/gu,'');
 /** One sign is in every passage, so it proves nothing. */
 export function quoteIsThere(quote:string,passage:string|undefined):boolean{const wanted=plain(quote);return passage!==undefined&&[...wanted].length>1&&plain(passage).includes(wanted);}
 
@@ -288,7 +288,8 @@ export const notHeldAgainst=(checked:CheckedDraft,passages:readonly Cite[],old:C
 
 type Counted=Pick<WrittenClaim,'number'|'scope'>;
 /** The cells a model named in which two numbers really are not counted alike. An empty cell, one that only says more than the other, and more or fewer noughts to the same unit are no difference. */
-const SIZE=/[十百千万萬亿億兆吉]|thousands?|[mbt]r?illions?|\b(?:hundreds?|mn|mln|bn|bln|tn|trn)\b|(?<![a-z])[kmgtp](?=(?:wh?|hz|b)(?![a-z]))/giu;
+const MONEY='(?:(?:us|hk|nt|[acs])?\\p{Sc}|\\b(?:usd|eur|gbp|cny|rmb|jpy|hkd))',
+  SIZE=new RegExp(`[十百千万萬亿億兆吉]|thousands?|[mbt]r?illions?|\\b(?:hundreds?|mn|mln|bn|bln|tn|trn)\\b|(?<=${MONEY}\\s*)[kmbt]n?(?![a-z])|(?<![a-z])[kmbt]n?(?=\\s*${MONEY})|(?<![a-z])[kmgtp]i?(?=(?:wh?|hz|b(?:ps|its?|ytes?)?)(?![a-z]))`,'giu');
 export function countedApart(a:Counted,b:Counted,{same,differsIn}:Comparison):Comparison['differsIn']{
   if(same!=='no'||!a.number||!b.number)return [];
   const [one,other]=[a.number,b.number],apart=(first:string|null,second:string|null)=>{const [x,y]=[plain(first??''),plain(second??'')];return !x.includes(y)&&!y.includes(x);};
