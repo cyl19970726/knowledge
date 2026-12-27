@@ -232,9 +232,8 @@ dbTest('a source is a word about its question also where nobody works sources th
   const out=async(bring:boolean)=>{const {lease}=(await questions.take(context,{taker:'synthetic-finder',can:['find_sources'],leaseSeconds:60},null))!;
     if(bring)await sources.put(context,{title:'合成的标题',source:sourceOf(),features:{},questionId:question.id,leaseId:lease.id},randomUUID(),()=>undefined);clock.at+=MINUTE;};
   const stands=async()=>{await questions.list(context,{limit:10});return (await pool.query('SELECT question->>$1 AS state,no_word,came_in,dry_rounds FROM ccl_knowledge_questions',['state'])).rows[0];},fresh={state:'waiting',no_word:null,came_in:false,dry_rounds:0};
-  assert.equal((await pool.query("SELECT to_regclass('ccl_knowledge_digest_jobs') AS there")).rows[0].there,null,'there is nobody');
   for(let time=0;time<3;time++)await out(true);assert.deepEqual(await stands(),fresh);
-  await out(false);await out(false);assert.equal((await stands()).no_word.times,2);await out(true);assert.deepEqual(await stands(),fresh,'counted anew');
+  await out(false);await out(false);assert.equal((await stands()).no_word.times,2);await out(true);assert.deepEqual(await stands(),fresh,'counted anew');assert.deepEqual(await rows(pool,'digest_jobs'),[],'there was nobody to work them through');
 }));
 
 dbTest('whoever found nothing says so where a source would come in, and no source is written for it',{timeout:90_000},async()=>withLibrary(async({pool,send})=>{
