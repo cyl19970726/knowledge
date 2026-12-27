@@ -79,3 +79,4 @@ export * from './claims.ts';
 export {createPgLibraryAnswers,migrateLibraryAnswers} from './library-answers.ts';
 export * from './rounds.ts';
 export {createPgMap} from './driver-map.ts';
+export {createPgConclusions} from './conclusions.ts';

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CONTRACT_VERSION } from '../src/index.js';
-import { AnswerSchema, CONTRACT_VERSION_V2, countIndependent, ClaimDraftSchema, ClaimSchema, DEFAULT_RULES, DriverMapSchema, EnvelopeV2Schema, PageDraftSchema, PageSchema, PutBackRequestSchema, QuestionDraftSchema, QuestionSchema, RoundSchema, PutBackResultSchema, ReadDraftResultSchema, ReadSourceRequestSchema, RulesSchema, SearchResultSchema, SourceSchema, StateChangeSchema, TakeQuestionResultSchema, UnfinishedSchema, V2_PORTS, claimsToReview, confidenceOf, driveIsBacked, isComparable, latestSame, saysTheSame, saysTheSameAgainstMore, saysTheSameWithLess, uncertaintyOf, type Backing, type Claim, type PageDraft } from '../src/v2/index.js';
+import { AnswerSchema, CONTRACT_VERSION_V2, ConclusionRowSchema, ConclusionSchema, ConclusionsRequestSchema, countIndependent, ClaimDraftSchema, ClaimSchema, DEFAULT_RULES, DriverMapSchema, EnvelopeV2Schema, PageDraftSchema, PageSchema, PutBackRequestSchema, QuestionDraftSchema, QuestionSchema, RoundSchema, PutBackResultSchema, ReadDraftResultSchema, ReadSourceRequestSchema, RulesSchema, SearchResultSchema, SourceSchema, StateChangeSchema, TakeQuestionResultSchema, UnfinishedSchema, V2_PORTS, claimsToReview, confidenceOf, driveIsBacked, isComparable, latestSame, saysTheSame, saysTheSameAgainstMore, saysTheSameWithLess, uncertaintyOf, type Backing, type Claim, type PageDraft } from '../src/v2/index.js';
 import { SYNTHETIC_NOTICE, createDemo } from '../src/v2/demo.js';
 
 const demo = createDemo();
@@ -402,8 +402,26 @@ test('what is left names every source or the first hundred, and says why in one 
   assert.equal(ok(V2_PORTS.rounds.result, { rounds: [], limits: DEFAULT_RULES.limits }), false, 'nobody may leave it out');
 });
 
+test('a sentence names what it leans on, and a question without one what comes closest', () => {
+  const [a, b, c, d] = demo.claims.map(({ id, version }) => ({ id, version })), by = demo.claims[0]!.proposedBy;
+  const column = (title: string, ...claims: unknown[]) => ({ title, note: null, claims: claims.map(claim => ({ claim, short: 'in short' })) });
+  const row = { questionId: demo.questions[0]!.id, text: 'Late in some places.', because: [a, b], nearest: [], columns: [column('Late', a, c), column('On time', d)], round: 1, by, reviewedBy: by }, none = { ...row, text: null, because: [], columns: [], nearest: [c, a] };
+  const bare = { ...row, columns: row.columns.map(item => ({ ...item, claims: item.claims.map(inside => ({ ...inside, short: null })) })) };
+  assert.deepEqual([row, none, { ...row, columns: [] }, { ...row, reviewedBy: null }, bare].map(item => ok(ConclusionRowSchema, item)), [true, true, true, true, true], 'a claim may stand in a column without short words of its own');
+  for (const [what, wrong] of Object.entries({
+    'a sentence that leans on nothing': { ...row, because: [] }, 'no sentence that leans on something': { ...none, because: [a] }, 'columns under nothing': { ...none, columns: row.columns }, 'a nearest one beside a sentence': { ...row, nearest: [c] },
+    'one column': { ...row, columns: [column('Late', a)] }, 'five columns': { ...row, columns: [a, b, c, d, demo.claims[4]].map((claim, index) => column(`${index}`, claim)) }, 'an empty column': { ...row, columns: [column('Late', a), column('On time')] },
+    'one claim in two columns': { ...row, columns: [column('Late', a), column('On time', a)] }, 'one claim twice': { ...row, because: [a, a] }, 'short words that say nothing': { ...row, columns: [{ ...column('Late'), claims: [{ claim: a, short: '' }] }, column('On time', d)] }, 'four nearest': { ...none, nearest: [a, b, c, d] }, 'what a program works out': { ...row, confidence: 'low' },
+  })) assert.equal(ok(ConclusionRowSchema, wrong), false, what);
+  const marked = (contested: boolean) => row.columns.map(item => ({ ...item, claims: item.claims.map(inside => ({ ...inside, contested })) }));
+  const read = { ...row, columns: marked(true), at: demo.now, confidence: 'low', needsReview: false, previous: null, newBecause: [] }, before = { text: null, because: [], round: 1, at: demo.now };
+  assert.deepEqual([read, { ...read, previous: before, newBecause: [a] }, { ...none, at: demo.now, confidence: null, needsReview: true, previous: null, newBecause: [] }].map(item => ok(ConclusionSchema, item)), [true, true, true]);
+  for (const wrong of [{ ...read, confidence: null }, { ...none, at: demo.now, confidence: 'low', needsReview: false, previous: null, newBecause: [] }, { ...read, newBecause: [a] }, { ...read, columns: row.columns }]) assert.equal(ok(ConclusionSchema, wrong), false);
+  assert.deepEqual([{ questionIds: [] }, { questionIds: [row.questionId], limit: 1 }, { questionIds: Array.from({ length: 101 }, () => row.questionId) }, { questionIds: [row.questionId], asOf: demo.now }].map(item => ok(ConclusionsRequestSchema, item)), [false, false, false, true]);
+});
+
 test('every port has its own path and tool name', () => {
   const ports = Object.values(V2_PORTS);
-  assert.deepEqual(ports.map(port => port.tool), ['ask', 'read_page', 'put_back', 'put_question', 'take_question', 'read_source', 'search', 'read_draft', 'map', 'rounds', 'claims', 'questions', 'changes', 'pages', 'sources']);
+  assert.deepEqual(ports.map(port => port.tool), ['ask', 'read_page', 'put_back', 'put_question', 'take_question', 'read_source', 'search', 'read_draft', 'map', 'conclusions', 'rounds', 'claims', 'questions', 'changes', 'pages', 'sources']);
   assert.equal(new Set(ports.map(port => port.path)).size, ports.length);
 });

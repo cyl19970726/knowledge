@@ -18,7 +18,7 @@ const line=(n:number,where:string|null,over:Partial<PlaceLine>={}):PlaceLine=>({
 function placer(lines:PlaceLine[]|((asked:PlacesAsked)=>PlaceLine[]),verdicts:(lines:readonly PlaceLine[])=>PlaceVerdict[]=lines=>lines.map(({n})=>({n,ok:true,called:true,wrong:null})),sources:(index:string)=>Partial<Source>|null|Error=index=>({title:`原件 ${Number(index.slice(-3))}`})){
   const asked:{place?:PlacesAsked;check?:PlacesAsked&{lines:readonly PlaceLine[]}}={},shut=new Set<string>();
   const place=createPlacer({mayShare:source=>!shut.has(source.title!),features:{readSource:async(_context,{objectId})=>{const found=sources(objectId);if(found instanceof Error)throw found;return found&&{features:{publisher:'合成周刊'},...found} as Source;}}});
-  return {asked,shut,run:(toFill:PlacesToFill,unusable?:(error:unknown)=>boolean)=>place({writer,reviewer,toFill,unusable,models:{place:async input=>{asked.place=input;return {value:typeof lines==='function'?lines(input):lines,misfits:[],model:'small-back'};},checkPlaces:async input=>{asked.check=input;return {value:verdicts(input.lines),misfits:[],model:'large-back'};}}})};
+  return {asked,shut,run:(toFill:PlacesToFill,unusable?:(error:unknown)=>boolean,silent?:(error:unknown)=>boolean)=>place({writer,reviewer,toFill,unusable,silent,models:{place:async input=>{asked.place=input;return {value:typeof lines==='function'?lines(input):lines,misfits:[],model:'small-back'};},checkPlaces:async input=>{asked.check=input;return {value:verdicts(input.lines),misfits:[],model:'large-back'};}}})};
 }
 const at=(claim:Claim,over:Partial<PlacesToFill['arrows'][number]>={})=>({claim,tried:null,doubted:false,readers:['writer'],...over}),there=(where:string,claim:Claim,readers=['writer'])=>({where,claim,readers});
 const fill=(...arrows:Claim[]):PlacesToFill=>({topic,arrows:arrows.map(claim=>at(claim)),known:[],again:false});
@@ -114,6 +114,36 @@ test('an arrow that spoils every answer it is in costs no other one its chance, 
     assert.deepEqual([rows.map(({claim})=>claim.id).sort(),[...worst].every(claim=>alone.get(claim)!>0)],[claims.slice(0,count).map(({id})=>id).filter(claim=>!worst.has(claim)).sort(),true],`${count} arrows, bad: ${spoils}`);
   }
 });
+test('after no answer at all half of the arrows are asked about, now this half and now the other, and only an answer has anybody noted',async()=>{
+  const late=new KnowledgeError('MODEL_CALL_STOPPED','synthetic',504),fail=()=>{throw late;},dust=arrow(4,'缺沙子，拦着东湾码头',['缺沙子','东湾沙场'],{},4),five=arrow(5,'缺水泥，拦着东湾码头',['缺水泥','东湾料场'],{},5),no=()=>false,yes=()=>true,all=({arrows}:PlacesAsked)=>arrows.map(({n})=>line(n,'东湾'));
+  const of=(unanswered:'front'|'back',arrows:PlacesToFill['arrows']):PlacesToFill=>({topic,again:false,unanswered,arrows,known:[]}),whole=[cranes,welders,steel,dust,five].map(claim=>at(claim)),noted=(notes:readonly DigestNote[])=>notes.map(({text,detail})=>[text,(detail as {claim:{id:string}}).claim.id]),silent=(...claims:Claim[])=>claims.map(({id})=>['问了，没等到答话',id]);
+  for(const [half,asked,others] of [['front',[cranes,welders,steel],[dust,five]],['back',[dust,five],[cranes,welders,steel]]] as const){const fine=placer(all),{rows,notes}=await fine.run(of(half,whole),no,yes);
+    assert.deepEqual([fine.asked.place!.arrows.map(({claim})=>claim.id),rows.map(({claim})=>claim.id),noted(notes)],[asked.map(({id})=>id),asked.map(({id})=>id),silent(...others)],half);
+    await assert.rejects(placer(fail).run(of(half,whole),no,yes),late,'nobody is noted, for the model may be what is out of order');}
+  // Of one arrow there is no other half.
+  const only=placer(all);assert.deepEqual([(await only.run(of('back',[at(cranes)]),no,yes)).rows.length,only.asked.place!.arrows.length],[1,1]);await assert.rejects(placer(fail).run(of('back',[at(cranes)]),no,yes),late);
+  // One that was noted before is asked about alone, whichever half it is in. That it gets no answer then is held against it, and a model that is out of reach is not.
+  const doubted=whole.map((item,index)=>index===3?at(item.claim,{doubted:true}):item);for(const half of ['front','back'] as const){const alone=placer(all),{rows,notes}=await alone.run(of(half,doubted),no,yes);assert.deepEqual([alone.asked.place!.arrows.map(({claim})=>claim.id),rows.length,notes],[[dust.id],1,[]]);
+    assert.deepEqual(noted((await placer(fail).run(of(half,doubted),no,yes)).notes),silent(dust));await assert.rejects(placer(fail).run(of(half,doubted),no,no),late);}
+  assert.deepEqual(noted((await placer(fail).run({...of('front',doubted),unanswered:null,again:true},no,yes)).notes),silent(dust),'after an answer of no use as well');await assert.rejects(placer(fail).run({...of('front',doubted),unanswered:null},no,yes),late,'but not the first time');
+  // An answer that comes and is of no use says something of the half that was asked about.
+  assert.deepEqual(noted((await placer(fail).run(of('back',whole),yes,no)).notes),[['整份答话不能用',dust.id],['整份答话不能用',five.id]]);
+  // It is the reviewer who does not answer: nobody is noted either.
+  await assert.rejects(placer(all,fail).run(of('front',whole),no,yes),late);
+});
+test('an arrow that no model answers about keeps no other one waiting for good, and a model that is out of order costs none of them their chance',async()=>{
+  const names='甲乙丙丁戊己庚',claims=[...names].map((name,index)=>arrow(index+20,`${name}坏了，拦着东湾码头`,[`${name}坏了`,`${name}码头`])),late=new KnowledgeError('MODEL_CALL_STOPPED','synthetic',504);
+  /** Each source brings nothing new, asks two times at most and takes its turn at the halves. Until `broken` is over no model answers at all. */
+  const work=async(count:number,worst:string|null,broken:number)=>{const rows:Placement[]=[],faulted:Faulted[]=[];let source=1;
+    for(;;source++){assert.ok(source<20,'it comes to an end');let unanswered:PlacesToFill['unanswered']=null;
+      for(let time=0;time<2;time++){const toFill=placesToFill({topic,claims:claims.slice(0,count),placements:rows,faulted,elsewhere:new Set(),readersOf:()=>['writer'],again:false,unanswered});if(!toFill)return {rows,faulted,sources:source-1};
+        assert.equal(toFill.unanswered??null,unanswered);
+        try{const done=await placer(({arrows})=>{if(source<=broken||arrows.some(({claim})=>claim.id===worst))throw late;return arrows.map(({n})=>line(n,'东湾'));}).run(toFill,()=>false,()=>true);
+          rows.push(...done.rows.map(item=>PlacementSchema.parse({...item,at:'2026-05-21T00:00:00.000Z'})));faulted.push(...done.notes.flatMap(note=>faultedIn(note)??[]));break;}catch(error){assert.equal(error,late);unanswered=source%2?'front':'back';}}}};
+  for(const count of [1,2,3,4,7])for(let worst=0;worst<count;worst++){if(count===1)continue;const {rows,faulted}=await work(count,claims[worst]!.id,0);
+    assert.deepEqual([rows.map(({claim})=>claim.id).sort(),faulted.filter(({claim})=>claim.id===claims[worst]!.id).length],[claims.slice(0,count).map(({id})=>id).filter(id=>id!==claims[worst]!.id).sort(),2],`${count} arrows, the ${worst+1}. of them bad`);}
+  const {rows,faulted,sources}=await work(5,null,6);assert.deepEqual([rows.length,faulted,sources],[5,[],7],'as soon as there are answers again');
+});
 test('what is to be placed is what came in under the topic or under none and has no row yet, in whichever version, and nothing that fell',()=>{
   const key=({id,version}:Claim)=>`${id}/${version}`,of=(claims:Claim[],placements:Placement[]=[],elsewhere:Claim[]=[],faulted:Faulted[]=[])=>placesToFill({topic,claims,placements,faulted,elsewhere:new Set(elsewhere.map(key)),readersOf:claim=>[claim.id],again:false});
   const found=of([cranes,welders,steel],[],[steel])!;assert.deepEqual([found.topic.id,found.arrows.map(({claim,readers,doubted})=>[claim.id,readers,doubted]),found.known,found.again],[topic.id,[[welders.id,[welders.id],false],[cranes.id,[cranes.id],false]],[],false],'the newest first');
@@ -141,7 +171,8 @@ test('what was turned down, or put down unsure, is asked about once more, after 
   // An answer that was of no use as a whole is counted apart: whatever else was said of the arrow, it is asked about once more, and what it is told is that other thing.
   const spoil=fault(cranes,'整份答话不能用'),left=(rows:Placement[],faults:Faulted[])=>placesToFill({topic,claims:[cranes],placements:rows,faulted:faults,elsewhere:new Set(),readersOf:()=>[],again:false})?.arrows.map(({tried,doubted})=>[tried?.why??null,doubted])??[];
   for(const [rows,faults,told] of [[[],[spoil],'整份答话不能用'],[[no],[spoil],'说的是一处'],[[],[spoil,fault(cranes)],'太长']] as [Placement[],Faulted[],string][])assert.deepEqual(left(rows,faults),[[told,true]]);
-  for(const [rows,faults] of [[[],[spoil,spoil]],[[no,twice],[spoil]],[[no],[spoil,fault(cranes)]],[[row(cranes,'东湾')],[spoil]]] as [Placement[],Faulted[]][])assert.deepEqual(left(rows,faults),[]);
+  const silent=fault(cranes,'问了，没等到答话');for(const [rows,faults,told] of [[[],[silent],'问了，没等到答话'],[[no],[silent],'说的是一处'],[[],[silent,fault(cranes)],'太长']] as [Placement[],Faulted[],string][])assert.deepEqual(left(rows,faults),[[told,true]]);
+  for(const [rows,faults] of [[[],[spoil,spoil]],[[],[silent,silent]],[[],[spoil,silent]],[[no,twice],[spoil]],[[no],[spoil,fault(cranes)]],[[row(cranes,'东湾')],[spoil]]] as [Placement[],Faulted[]][])assert.deepEqual(left(rows,faults),[]);
   // The writer is told, and the reviewer looks at the new line with nothing said before.
   const {asked,run}=placer([line(1,'青石一处')]),tried={said,why:'说的是一处'},{rows}=await run({topic,again:false,arrows:[at(cranes,{tried})],known:[]});
   assert.deepEqual([asked.place!.arrows[0]!.tried,asked.check!.arrows[0]!.tried,rows[0]!.wrong],[tried,null,null]);

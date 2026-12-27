@@ -21,14 +21,14 @@ export const elsewhereOf=async(client:Queryable,args:readonly string[],questionI
     UNION SELECT q.id FROM under JOIN ccl_knowledge_questions q ON q.project_id=$1 AND q.space_id=$2 AND q.question->>'parent'=under.id)
   SELECT claim_id||'/'||claim_version AS key FROM ccl_knowledge_claim_changes WHERE ${here} AND from_state IS NULL AND question_id IS NOT NULL AND question_id NOT IN(SELECT id FROM under)`,[...args,questionId])).rows.map(row=>row.key));
 /**
- * For a caller that holds the project's writer transaction: the arrows still to be placed under the topic of this question. Null where there are none, or no topic. `again`: the last answer about them could not be used.
+ * For a caller that holds the project's writer transaction: the arrows still to be placed under the topic of this question. Null where there are none, or no topic. `spoiled`: what became of the last answer about them, if it could not be used or never came.
  */
-export async function placesLeft(client:PoolClient,context:ReadContext,questionId:string|null,again:boolean):Promise<PlacesToFill|null>{
+export async function placesLeft(client:PoolClient,context:ReadContext,questionId:string|null,spoiled:Pick<PlacesToFill,'again'|'unanswered'>):Promise<PlacesToFill|null>{
   const args=scoped(context),topic=await topicOf(client,args,questionId);if(!topic)return null;
   // A row that was refused because both models are of one family names no topic: that is for the owner of the space to put right, and no fault of the arrow.
   const notes=(await client.query<{note:DigestNote}>(`SELECT note FROM ccl_knowledge_digest_notes WHERE ${here} AND note->>'kind'='not_placed' AND note#>>'{detail,topic}'=$3 ORDER BY seq`,[...args,topic.id])).rows,readers=await readersOfClaims(client,args);
   return placesToFill({topic,claims:(await ledgerRows(client,context)).map(({claim})=>claim).filter(({kind})=>kind==='drives'),elsewhere:await elsewhereOf(client,args,topic.id),faulted:notes.flatMap(({note})=>faultedIn(note)??[]),
-    placements:(await placementHistory(client,args,{questionId:topic.id})).map(({value})=>value),readersOf:({id,version})=>readers.get(`${id}/${version}`)??[],again});
+    placements:(await placementHistory(client,args,{questionId:topic.id})).map(({value})=>value),readersOf:({id,version})=>readers.get(`${id}/${version}`)??[],...spoiled});
 }
 /** For the same kind of caller. Every row of one placing is written in one moment, and that is no earlier than what is on the ledger already. */
 export async function placeInto(client:PoolClient,context:ReadContext,rows:readonly PlacedRow[],clock:Date):Promise<void>{

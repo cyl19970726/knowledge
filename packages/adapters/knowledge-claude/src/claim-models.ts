@@ -1,13 +1,13 @@
 import {z} from 'zod';
-import {ComparisonSchema,ProposalSchema,ReadingSchema,ReviewSchema,groundsOf,sentenceOf,siftAnswer,siftPlaces,PlaceCheckSchema,PlacingSchema,type Answer,type AskedFor,type BeginCall,type ClaimForReview,type ClaimModels,type Desk,type LibraryModels,type Misfit,type PlaceLine,type PlacesAsked,type Tried,type Verdict} from '@commerce/knowledge-application';
+import {ComparisonSchema,ProposalSchema,ReadingSchema,ReviewSchema,groundsOf,sentenceOf,siftAnswer,siftConclusion,siftPlaces,ConclusionCheckSchema,ConclusionWrittenSchema,PlaceCheckSchema,PlacingSchema,piecesOf,saysOnly,type Answer,type AskedFor,type BeginCall,type ClaimForReview,type ClaimModels,type ConclusionAsked,type ConclusionDraft,type Desk,type LibraryModels,type Misfit,type PlaceLine,type PlacesAsked,type Tried,type Verdict} from '@commerce/knowledge-application';
 import {knowledgeCost,type ClaudeModelPort} from './model-port.ts';
 import type {LocalRole} from './config.ts';
 import {LIST,asWritten,cells,dayNames,escape,fenced,lay,outputFormat,textsOf} from './model-text.ts';
 import {invalidOutput,parseOutput} from './providers.ts';
-import {COMPARE_PROMPT,MEND_PROMPT,PLACE_PROMPT,PLACE_REVIEW_PROMPT,PROPOSE_PROMPT,READ_PROMPT,REVIEW_PROMPT} from './claim-prompts.ts';
+import {COMPARE_PROMPT,CONCLUDE_PROMPT,CONCLUDE_REVIEW_PROMPT,MEND_PROMPT,PLACE_PROMPT,PLACE_REVIEW_PROMPT,PROPOSE_PROMPT,READ_PROMPT,REVIEW_PROMPT} from './claim-prompts.ts';
 
 /** Each step has its own job, and each job its own model. */
-const ROLES={read:'source_read',propose:'claim_write',mend:'claim_write',compare:'number_compare',review:'claim_review',recheck:'arrow_review',place:'place_write',checkPlaces:'place_review'} as const satisfies Record<keyof ClaimModels,LocalRole>;
+const ROLES={read:'source_read',propose:'claim_write',mend:'claim_write',compare:'number_compare',review:'claim_review',recheck:'arrow_review',place:'place_write',checkPlaces:'place_review',conclude:'conclude_write',checkConclusion:'conclude_review'} as const satisfies Record<keyof ClaimModels,LocalRole>;
 export type ClaimRole=typeof ROLES[keyof typeof ROLES];
 /** A library needs every one of them. */
 export const CLAIM_ROLES:readonly ClaimRole[]=[...new Set(Object.values(ROLES))];
@@ -41,6 +41,20 @@ const placing=({topic,arrows,known}:PlacesAsked)=>({topic:`题：${escape(topic.
   known:`已经有的“哪一处”：\n<资料>\n${known.map(name=>`- ${escape(name)}`).join('\n')||'（没有）'}\n</资料>`,
   arrows:`箭头：\n<资料>\n${arrows.map(({n,claim:{text,scope,drives},from,tried})=>[`${n}. ${escape(text)}`,`范围：${escape(scope??'没写')}`,`左：${escape(drives!.from.name)}`,`右：${escape(drives!.to.name)}（${DIRECTION[drives!.direction]}）`,
     `出自：${from.map(({title,publisher})=>`${escape(title??'没有标题')}（${escape(publisher??'不知道谁发的')}）`).join('；')}`,...tried?triedText(tried):[]].join('\n   ')).join('\n')}\n</资料>`});
+
+const KIND={drives:'谁推着谁',explanation:'解释',forecast:'预测',number:'数',view:'看法',fact:'事实'} as const,SURE={low:'低',medium:'中',high:'高'} as const;
+/** The question is a person's words, or else the library's own, and then it stands where the words of sources stand, with the names in it. What the sentence said before came out of claims, and they out of sources. */
+const concluding=({question:{text,about,wondered},withColumns,claims,before}:ConclusionAsked)=>({question:[wondered?`题，是库自己提的：\n<资料>\n${escape(text)}`:`题：${escape(text)}`,...wondered&&!about.length?['</资料>']:[],`题里问的那样东西：${about.map(escape).join('、')||'没写，照题看'}`,...wondered&&about.length?['</资料>']:[]].join('\n'),
+  columns:withColumns?'这道题要分栏。':'这道题不分栏，columns 写空的。',
+  before:before?`上一版：\n<资料>\n答案：${escape(before.text??'没写，那时撑不住')}\n${before.columns.map(({title,note})=>`栏：${escape(title)}；${escape(note??'')}`).join('\n')||'没分栏'}\n</资料>${before.fell?'\n上一版靠的判断里，有的现在站不住了。':''}`:'没有上一版。',
+  claims:`判断：\n<资料>\n${claims.map(({n,claim:{text,kind,scope,confidence,state,view,forecast,times},from,place})=>{const by=view?.saidBy??forecast?.saidBy;return [`${n}. ${escape(text)}`,
+    `${KIND[kind]}；范围：${escape(scope??'没写')}；把握：${confidence?SURE[confidence]:'不给'}${[...state==='contested'?['有争']:[],...saysOnly({kind,text})].map(mark=>`；${mark}`).join('')}`,...by?[`谁说的：${escape(by)}`]:[],`出自：${from.map(name=>escape(name??'不知道谁发的')).join('、')}（${times.published??'不知道哪天发的'}）`,
+    ...place?[`归位：${escape(place.where!)}${place.spot?`，只说其中一处${place.called?`，叫${escape(place.called)}`:''}`:''}；怎么样了：${escape(place.what!)}；因为：${escape(place.cause??'')}`]:[]].join('\n   ');}).join('\n')}\n</资料>`});
+/** Each piece under the name that it goes back by. */
+const conclusionText=(said:ConclusionDraft)=>[...piecesOf(said).map(({called,text})=>`${called}：${escape(text)}`),...said.because.length?[`头一句靠：${LIST(said.because.map(String))}`]:[]].join('\n');
+/** Each piece with a number of its own, and with the claims it is held against. Whoever checks it sees the mark that readers will see. */
+const piecesText=(written:ConclusionDraft,claims:ConclusionAsked['claims'])=>piecesOf(written,claims).map(({key,called,text,on},index)=>{const [n]=on,marked=/\.\d+$/.test(key)&&claims.some(item=>item.n===n&&item.claim.state==='contested');
+  return `${index+1}. ${called}：${escape(text)}${marked?'（有争）':''}${on.length?`\n   只拿这几号对：${LIST(on.map(String))}`:''}`;}).join('\n');
 
 /** Every job through the command on this machine, whose own ledger counts the calls of each round once more. Whoever writes the claims and whoever checks them stand for the two sides. */
 export function createLocalLibraryModels(forRole:(role:ClaimRole,round:string|null)=>ClaudeModelPort):LibraryModels{
@@ -78,5 +92,9 @@ export function createClaudeClaimModels(options:{portFor:(role:ClaimRole)=>Claud
     place:input=>{const {topic,known,arrows}=placing(input);return ask('place',PLACE_PROMPT,PlacingSchema,siftPlaces.place,`${known}\n\n${arrows}`,`${topic}\n给上面每根箭头填一行。`);},
     checkPlaces:({lines,...input})=>{const {topic,arrows}=placing(input);return ask('checkPlaces',PLACE_REVIEW_PROMPT,PlaceCheckSchema,siftPlaces.checkPlaces,arrows,
       `${topic}\n填好的几行，一行一行审：\n<资料>\n${lines.map(line=>`${line.n}. ${lineText(line)}`).join('\n')}\n</资料>`);},
+    conclude:({sentBack,...input})=>{const {question,columns,before,claims}=concluding(input);return ask('conclude',CONCLUDE_PROMPT,ConclusionWrittenSchema,siftConclusion.conclude,claims,
+      `${question}\n${columns}\n\n${before}${sentBack?`\n\n刚才写的这一版退回来了：\n<资料>\n${conclusionText(sentBack.said)}\n\n不行的就这几样：\n${sentBack.faults.map(({called,why})=>`- ${called}：${escape(why)}`).join('\n')}\n</资料>\n只改这几样，别的一个字都不动，整份重交。`:'\n\n写这道题的答案。'}`);},
+    checkConclusion:({written,...input})=>{const {question,claims}=concluding(input);return ask('checkConclusion',CONCLUDE_REVIEW_PROMPT,ConclusionCheckSchema,siftConclusion.checkConclusion,claims,
+      `${question}\n\n写好的，一样一样审：\n<资料>\n${piecesText(written,input.claims)}\n</资料>`);},
   };
 }

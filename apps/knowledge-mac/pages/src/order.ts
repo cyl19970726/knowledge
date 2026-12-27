@@ -46,16 +46,6 @@ export function crossings(links: readonly Link[], causes: readonly string[], pla
   const at = links.map(({ from, to }) => [causes.indexOf(from.id), places.indexOf(to.id)] as const);
   return at.reduce((sum, [a, b], i) => sum + at.slice(i + 1).filter(([c, d]) => (a - c) * (b - d) < 0).length, 0);
 }
-/** Turns an order into the next one, the way words follow each other in a dictionary, so that what is nearest to the first comes first. False after the last. */
-function turned(order: number[]): boolean {
-  let i = order.length - 2, j = order.length - 1;
-  while (i >= 0 && order[i]! > order[i + 1]!) i -= 1;
-  if (i < 0) return false;
-  while (order[j]! < order[i]!) j -= 1;
-  [order[i], order[j]] = [order[j]!, order[i]!];
-  for (let a = i + 1, b = order.length - 1; a < b; a += 1, b -= 1) [order[a], order[b]] = [order[b]!, order[a]!];
-  return true;
-}
 /** The things that lines join with each other, however far round. What no line joins cannot cross. */
 function partsOf(links: readonly Link[]): Link[][] {
   const parts: { ids: Set<string>; links: Link[] }[] = [];
@@ -69,6 +59,7 @@ function partsOf(links: readonly Link[]): Link[][] {
 }
 /** So many orders of the smaller side are looked at: all of them for seven things, which is as many as a map can put there. */
 const MOST = 5_040;
+const ordersOf = (things: number): number => things < 2 ? 1 : things * ordersOf(things - 1);
 /** The order of both sides with the fewest crossings. Of several that are as good, the one nearest to the order the lines were given in. With fewer orders to look at, only a good one. */
 export function untangled(links: readonly Link[], most = MOST): { causes: string[]; places: string[] } {
   const all = { causes: [] as string[], places: [] as string[] };
@@ -77,26 +68,37 @@ export function untangled(links: readonly Link[], most = MOST): { causes: string
     /** How many lines join each of the free ones to each of the fixed ones. */
     const joins = free.map(() => new Array<number>(fixed.length).fill(0)), at = [new Map(fixed.map((id, i) => [id, i])), new Map(free.map((id, i) => [id, i]))] as const;
     for (const link of part) joins[at[1].get(link[far].id)!]![at[0].get(link[near].id)!]! += 1;
-    const degree = joins.map(row => row.reduce((sum, one) => sum + one, 0)), crossed = free.map(() => new Array<number>(free.length).fill(0));
-    let best = { order: fixed.map((_, i) => i), other: free.map((_, i) => i), least: Infinity };
-    const order = [...best.order];
-    for (let looked = 0; best.least > 0 && looked < most && (looked === 0 || turned(order)); looked += 1) {
-      // How many lines cross when one of the free ones comes before another. If even the better way round of every pair does not beat the best so far, this order cannot.
-      let floor = 0;
-      for (let a = 0; a < free.length && floor < best.least; a += 1) for (let b = a + 1; b < free.length; b += 1) {
-        const [ofA, ofB] = [joins[a]!, joins[b]!];
-        let before = 0, after = 0, seenA = 0, seenB = 0;
-        for (let i = 0; i < order.length; i += 1) { const here = ofA[order[i]!]!, there = ofB[order[i]!]!; before += here * seenB; after += there * seenA; seenA += here; seenB += there; }
-        crossed[a]![b] = before; crossed[b]![a] = after; floor += Math.min(before, after);
-      }
-      if (floor >= best.least) continue;
+    const degree = joins.map(row => row.reduce((sum, one) => sum + one, 0)), size = free.length, deep = fixed.length;
+    let best = { order: fixed.map((_, i) => i), other: free.map((_, i) => i), least: Infinity }, looked = 0;
+    // With so many of the fixed ones in place: how many lines cross when one of the free ones comes before another, and how many each of the free ones has there already.
+    const crossed = Array.from({ length: deep + 1 }, () => new Float64Array(size * size)), seen = Array.from({ length: deep + 1 }, () => new Float64Array(size)), order: number[] = [];
+    const look = () => {
       // The free side follows the fixed one: each thing level with the middle of what it is joined to. If nothing has to cross, this finds it. Then neighbours change places while that helps.
-      const middle = joins.map((row, i) => order.reduce((sum, spot, where) => sum + row[spot]! * where, 0) / degree[i]!), other = free.map((_, i) => i).sort((a, b) => middle[a]! - middle[b]!);
-      for (let i = 0; i + 1 < other.length;) { const [a, b] = [other[i]!, other[i + 1]!]; if (crossed[b]![a]! < crossed[a]![b]!) { other[i] = b; other[i + 1] = a; i = Math.max(0, i - 1); } else i += 1; }
+      const ways = crossed[deep]!, middle = joins.map((row, i) => order.reduce((sum, spot, where) => sum + row[spot]! * where, 0) / degree[i]!), other = free.map((_, i) => i).sort((a, b) => middle[a]! - middle[b]!);
+      for (let i = 0; i + 1 < other.length;) { const [a, b] = [other[i]!, other[i + 1]!]; if (ways[b * size + a]! < ways[a * size + b]!) { other[i] = b; other[i + 1] = a; i = Math.max(0, i - 1); } else i += 1; }
       let least = 0;
-      for (let i = 0; i < other.length; i += 1) for (let j = i + 1; j < other.length; j += 1) least += crossed[other[i]!]![other[j]!]!;
+      for (let i = 0; i < other.length; i += 1) for (let j = i + 1; j < other.length; j += 1) least += ways[other[i]! * size + other[j]!]!;
       if (least < best.least) best = { order: [...order], other, least };
-    }
+    };
+    /** Puts the fixed ones in place one after the other, so that what is nearest to the first order comes first. */
+    const goOn = () => {
+      const down = order.length;
+      if (down === deep) { looked += 1; look(); return; }
+      const [ways, had, next, have] = [crossed[down]!, seen[down]!, crossed[down + 1]!, seen[down + 1]!];
+      for (let spot = 0; spot < deep && best.least > 0 && looked < most; spot += 1) {
+        if (order.includes(spot)) continue;
+        // What crosses by now still does with the rest in place. If even the better way round of every pair does not beat the best so far, no order that begins like this can.
+        let floor = 0;
+        for (let a = 0; a < size; a += 1) { const ofA = joins[a]![spot]!; for (let b = a + 1; b < size; b += 1) {
+          const before = ways[a * size + b]! + ofA * had[b]!, after = ways[b * size + a]! + joins[b]![spot]! * had[a]!;
+          next[a * size + b] = before; next[b * size + a] = after; floor += Math.min(before, after);
+        } }
+        if (floor >= best.least) { looked += ordersOf(deep - down - 1); continue; }
+        for (let a = 0; a < size; a += 1) have[a] = had[a]! + joins[a]![spot]!;
+        order.push(spot); goOn(); order.pop();
+      }
+    };
+    goOn();
     const [fixedIds, freeIds] = [best.order.map(i => fixed[i]!), best.other.map(i => free[i]!)];
     all.causes.push(...fewer ? fixedIds : freeIds); all.places.push(...fewer ? freeIds : fixedIds);
   }

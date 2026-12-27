@@ -404,6 +404,51 @@ export const PlacementSchema = z.strictObject({
 });
 export type Placement = z.infer<typeof PlacementSchema>;
 
+// ---------------------------------------------------------------- conclusion
+
+/** In characters, so that any language has room. How short a sentence has to be is for whoever writes it to keep. */
+export const CONCLUSION_MAX = Object.freeze({ text: 200, title: 40, note: 100, short: 100, because: 20, columns: 4, inColumn: 20, nearest: 3 });
+const conclusionBody = {
+  questionId: IdSchema,
+  /** What the question comes down to for now, in one sentence. Null when the claims do not carry one: then `nearest` names those that come closest. */
+  text: Text(CONCLUSION_MAX.text).nullable(),
+  /** The claims this sentence leans on, each in the version it was written from. */
+  because: List(ClaimRefSchema, CONCLUSION_MAX.because),
+  nearest: List(ClaimRefSchema, CONCLUSION_MAX.nearest),
+  round: z.int().min(1).max(1_000_000), by: ActorSchema, reviewedBy: ActorSchema.nullable(),
+};
+const ConclusionItemSchema = z.strictObject({ claim: ClaimRefSchema, /** The claim in a few words. Null where none held up: then a page shows the claim's own. */ short: Text(CONCLUSION_MAX.short).nullable() });
+const columnOf = <T extends z.ZodTypeAny>(item: T) => z.strictObject({ title: Text(CONCLUSION_MAX.title), /** The line under the title. Null where none held up. */ note: Text(CONCLUSION_MAX.note).nullable(), claims: z.array(item).min(1).max(CONCLUSION_MAX.inColumn) });
+const checkConclusion = (row: { text: string | null; because: readonly ClaimRef[]; nearest: readonly ClaimRef[]; columns: readonly { claims: readonly { claim: ClaimRef }[] }[] }, ctx: z.RefinementCtx) => {
+  if ((row.text === null) !== (row.because.length === 0)) issue(ctx, ['because'], 'A sentence names the claims it leans on, and only a sentence does');
+  if (row.text === null && row.columns.length) issue(ctx, ['columns'], 'Columns stand under a sentence');
+  if (row.text !== null && row.nearest.length) issue(ctx, ['nearest'], 'Only where there is no sentence is something nearest to one');
+  if (row.columns.length === 1) issue(ctx, ['columns'], 'One column divides nothing');
+  for (const [path, refs] of [['because', row.because], ['nearest', row.nearest], ['columns', row.columns.flatMap(({ claims }) => claims.map(({ claim }) => claim))]] as const)
+    if (!distinct(refs.map(claimKey))) issue(ctx, [path], 'Each claim stands here once');
+};
+/** One row of the ledger of conclusions. Rows are only ever added, and the last one of a question counts. Nothing in it is worked out by a program. */
+export const ConclusionRowSchema = z.strictObject({ ...conclusionBody, columns: List(columnOf(ConclusionItemSchema), CONCLUSION_MAX.columns) }).superRefine(checkConclusion);
+export type ConclusionRow = z.infer<typeof ConclusionRowSchema>;
+/** The same as somebody reads it, with what a program works out from the claims as they stand at that moment. */
+export const ConclusionSchema = z.strictObject({
+  ...conclusionBody, columns: List(columnOf(ConclusionItemSchema.extend({ /** Somebody says the opposite, and nobody has settled it. */ contested: z.boolean() })), CONCLUSION_MAX.columns),
+  at: TimestampSchema,
+  /** That of the weakest claim it leans on. One that carries none, a view or a forecast, counts as low. Null without a sentence. */
+  confidence: ConfidenceSchema.nullable(),
+  /** One of the claims it names fell since it was written, by the same rule as for an explanation. The next round that can writes it anew. */
+  needsReview: z.boolean(),
+  /** What it said before, the last time it said something else. Null when it never did. */
+  previous: z.strictObject({ text: Text(CONCLUSION_MAX.text).nullable(), because: List(ClaimRefSchema, CONCLUSION_MAX.because), round: conclusionBody.round, at: TimestampSchema }).nullable(),
+  /** The claims it leans on now and did not lean on then. Empty when there is no `previous`. */
+  newBecause: List(ClaimRefSchema, CONCLUSION_MAX.because),
+}).superRefine((row, ctx) => {
+  checkConclusion(row, ctx);
+  if ((row.text === null) !== (row.confidence === null)) issue(ctx, ['confidence'], 'A sentence, and only that, has a confidence');
+  if (row.previous === null && row.newBecause.length) issue(ctx, ['newBecause'], 'Nothing is new without a previous one');
+});
+export type Conclusion = z.infer<typeof ConclusionSchema>;
+
 // ---------------------------------------------------------------- driver map
 
 /** `page:…`, `name:…`, `place:…`, `spot:…` or `question:…`. Long enough for a name whose normalized form grows. */
@@ -474,7 +519,7 @@ export const RoundSchema = z.strictObject({
 }).superRefine((round, ctx) => { if ((round.endedAt === null) !== (round.step !== null)) issue(ctx, ['step'], 'A running round, and only that, has a step'); });
 export type Round = z.infer<typeof RoundSchema>;
 
-// ---------------------------------------------------------------- the five ports, plus ten reads
+// ---------------------------------------------------------------- the five ports, plus eleven reads
 
 const Purpose = Text(100);
 export const QuestionDraftSchema = z.strictObject({
@@ -572,6 +617,10 @@ export const ReadDraftResultSchema = z.strictObject({
 export type ReadDraftResult = z.infer<typeof ReadDraftResultSchema>;
 
 export const MapRequestSchema = z.strictObject({ questionId: IdSchema, asOf: TimestampSchema.optional() });
+/** `asOf`: how it stood then. */
+export const ConclusionsRequestSchema = z.strictObject({ questionIds: z.array(IdSchema).min(1).max(100), asOf: TimestampSchema.optional() });
+/** The latest of each of these questions, in the order they were asked for. A question is missing here while nobody has written one, and just so when it, or a claim that the sentence was written from, is none that the caller may read: then it is the latest one that they may, if any. */
+export const ConclusionsResultSchema = z.strictObject({ conclusions: List(ConclusionSchema, 100) });
 /**
  * Why a stored source has not become claims yet: a model is at it now (`being_done`), it waits its turn in the open round (`in_line`), a later round
  * takes it (`next_round`), the calls or rounds of the day are used up (`day_used_up`), the models cannot be asked and are tried again later
@@ -665,6 +714,7 @@ export const V2_PORTS = Object.freeze({
   search: { tool: 'search', path: '/search', request: SearchRequestSchema, result: SearchResultSchema },
   readDraft: { tool: 'read_draft', path: '/read-draft', request: ReadDraftRequestSchema, result: ReadDraftResultSchema },
   map: { tool: 'map', path: '/map', request: MapRequestSchema, result: DriverMapSchema },
+  conclusions: { tool: 'conclusions', path: '/conclusions', request: ConclusionsRequestSchema, result: ConclusionsResultSchema },
   rounds: { tool: 'rounds', path: '/rounds', request: RoundsRequestSchema, result: RoundsResultSchema },
   claims: { tool: 'claims', path: '/claims', request: ListRequestSchema, result: ClaimsResultSchema },
   questions: { tool: 'questions', path: '/questions', request: ListRequestSchema, result: QuestionsResultSchema },

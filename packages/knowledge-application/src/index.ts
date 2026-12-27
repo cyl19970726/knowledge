@@ -425,6 +425,7 @@ export * from './claim-writing.ts';
 export {partsIn,readText} from './quantities.ts';
 export * from './source-digest.ts';
 export * from './placing.ts';
+export * from './concluding.ts';
 export {SplitSchema,WrittenSchema,AnswerReviewSchema,askerOf,MAX_POINTS,type Point,type Sentence} from './answer-writing.ts';
 export * from './library-ask.ts';
 export * from './rounds.ts';

@@ -232,7 +232,8 @@ const DAY_WAYS:readonly [RegExp,(match:RegExpMatchArray,published:number|null)=>
     [new RegExp(`\\b(?:H([12])|(first|second)[ -]half)\\s+(?:of\\s+)?(?:(${YEAR})|(${NOW}))`,'giu'),(match,published)=>({half:match[1]?Number(match[1]):ORDER.indexOf(match[2]!.toLowerCase())+1,...said(match[3],match[4],published)})],
     [new RegExp(`\\b${NOW}\\b`,'giu'),(match,published)=>away(match[0],published)],
     [new RegExp(`(?<![\\d.月${NUMERAL}])(\\d{1,2}|${numeral}{1,3})\\s*日(?![本元报均])`,'gu'),match=>({day:match[1]==='一'?NaN:small(match[1]),count:small(match[1])})],
-    [new RegExp(`(?<![\\d.$€£¥])${YEAR}(?!\\.\\d|\\s*(?:%|[${NUMERAL}]|${COUNTED}))`,'gu'),match=>({year:Number(match[0]),count:Number(match[0])})],
+    // Of 2026 项目 the 项 counts nothing: they are the projects of that year. But 共有 2026 项目 is how many there are.
+    [new RegExp(`(?<![\\d.$€£¥])${YEAR}(?!\\.\\d|\\s*(?:%|[${NUMERAL}]|(?!(?<![共约約超過过近达達了满滿]有?\\s*${YEAR}\\s*)项目(?!标))${COUNTED}))`,'gu'),match=>({year:Number(match[0]),count:Number(match[0])})],
   ];
 })();
 /** From one to the other: whatever the second leaves out is what the first one said. */
