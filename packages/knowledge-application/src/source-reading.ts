@@ -16,3 +16,5 @@ export interface SourcePassagePort {
   passage(context:ReadContext,sourceRef:KnowledgeRef,id:string):Promise<SourcePassage|null>;
   passages(context:ReadContext,sourceRef:KnowledgeRef):Promise<SourcePassage[]|null>;
 }
+
+export * from './source-features.ts';
