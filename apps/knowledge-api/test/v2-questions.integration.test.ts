@@ -50,7 +50,7 @@ dbTest('v2 routes: nothing without a grant, contract shapes, idempotent writes, 
         const response=await fetch(`${options.at??base}/api/v2/projects/${seed.projectId}/spaces/${options.space??seed.spaceId}/knowledge${V2_PORTS[name].path}`,{method:'POST',
           headers:{authorization:`Bearer ${tokens[who]}`,'content-type':'application/json',...options.key===undefined?{}:{'idempotency-key':options.key}},body:JSON.stringify(body)});
         return {status:response.status,body:response.headers.get('content-type')?.includes('json')?await response.json() as any:null};};
-      const draft=(text:string,from='unknown')=>({text,parent:null,about:[],from,why:'synthetic'}),list={purpose:'exploration_reading',limit:50},key=()=>randomUUID();
+      const draft=(text:string,from='unknown')=>({text,parent:null,about:[],from,why:'synthetic',wrongClaim:null}),list={purpose:'exploration_reading',limit:50},key=()=>randomUUID();
 
       for(const [name,body] of [['putQuestion',draft('无权的题')],['takeQuestion',want()],['questions',list]] as const){
         const refused=await send('nobody',name,body,{key:key()});assert.deepEqual([refused.status,refused.body.code],[403,'CAPABILITY_FORBIDDEN'],name);}
@@ -77,6 +77,12 @@ dbTest('v2 routes: nothing without a grant, contract shapes, idempotent writes, 
       assert.deepEqual((await send('worker','questions',list,{space:'synthetic-other-space'})).body.data,{questions:[],nextCursor:null});
       assert.deepEqual((await send('worker','takeQuestion',want(),{key:key(),space:'synthetic-other-space'})).body.data,{assignment:null});
       assert.equal((await send('worker','putQuestion',draft('合成：轻土够吗'),{key:key(),space:'synthetic-other-space'})).body.data.merged,false,'only questions of one space merge');
+      const wrongClaim={id:randomUUID(),version:randomUUID()},wrong=async(from:string,claim=wrongClaim)=>send('person','putQuestion',{...draft('合成：这句不对',from),wrongClaim:claim},{key:key(),space:'synthetic-other-space'});
+      const said=EnvelopeV2Schema(V2_PORTS.putQuestion.result).parse((await wrong('person')).body).data;
+      assert.deepEqual([said.merged,said.question.lane,said.question.from,said.question.wrongClaim],[false,'fix','person',wrongClaim]);
+      assert.deepEqual((await wrong('chat')).body.data,{merged:true,question:said.question},'said again of the same claim');
+      assert.equal((await wrong('person',{...wrongClaim,version:randomUUID()})).body.data.merged,false,'the same words about another version are another question');
+      assert.equal((await wrong('unknown')).status,400,'the library does not call a claim wrong this way');
       assert.equal((await send('worker','questions',list,{space:'synthetic-third-space'})).body.code,'SCOPE_FORBIDDEN');
       assert.equal((await send('worker','questions',{...list,purpose:'synthetic-other-purpose'})).body.code,'SCOPE_FORBIDDEN');
 
@@ -192,7 +198,7 @@ dbTest('a lease holds until it runs out, moves only with its own id, and an ende
     await assert.rejects(internal.park(context,question.id,hold),code('QUESTION_LEASE_INVALID'));
 
     assert.deepEqual([(await internal.put(context,seedOf('合成： 租约？'))).question.state,await take()],['answered',null],'the library asking again does not reopen it');
-    const reopened=await questions.putQuestion({...context,principal:{...context.principal,actor:{kind:'human',model:null}}},{...seedOf('合成： 租约？'),from:'person'},randomUUID());
+    const reopened=await questions.putQuestion({...context,principal:{...context.principal,actor:{kind:'human',model:null}}},{...seedOf('合成： 租约？'),from:'person',wrongClaim:null},randomUUID());
     assert.deepEqual(reopened,{merged:true,question:{...question,from:'person',lane:'person'}});
     const fifth=(await take())!;assert.equal((await internal.park(context,question.id,fifth.lease.id)).state,'parked');
     assert.equal(await take(),null);

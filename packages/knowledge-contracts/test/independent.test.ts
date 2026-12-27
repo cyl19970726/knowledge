@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {confidenceOf,countIndependent,nameKey,type Cite,type Claim,type HeardFrom,type Source} from '../src/v2/index.js';
+import {confidenceOf,countIndependent,nameKey,type Cite,type Claim,type CountedSource,type HeardFrom,type Source} from '../src/v2/index.js';
 import {createDemo} from '../src/v2/demo.js';
 import {seededRandom} from '../../../scripts/runtime/test-random.ts';
 
@@ -12,13 +12,13 @@ const refOf=(index:number):Cite['sourceRef']=>({...base.record.ref,objectId:uuid
 const pageOf=(index:number):HeardFrom=>({pageRef:{...base.record.ref,domain:'knowledge',objectId:uuid(23,index),versionId:uuid(24,index)}});
 const cite=(index:number,passage=1):Cite=>({sourceRef:refOf(index),passage:`p${passage}`});
 const from=(index:number):HeardFrom=>({sourceRef:refOf(index)});
-function source(index:number,publisher:string|null,heard:(HeardFrom|null)[],over:Partial<Source['features']>={}):Source{
+function source(index:number,publisher:string|null,heard:(HeardFrom|null)[],over:Partial<Source['features']>={}):CountedSource{
   return {...base,record:{...base.record,ref:refOf(index),head:refOf(index)},
     features:{...base.features,publisher,kind:'original_document',publishedAt:'2026-05-01',fingerprint:String(index).padStart(64,'0'),...over},
     passages:heard.map((heardFrom,at)=>({id:`p${at+1}`,text:'合成的一段。',heardFrom}))};
 }
 const own=(name:string):HeardFrom=>({name});
-const counted=(cites:Cite[],sources:Source[],aliases?:Map<string,string>)=>{const {independent,traced,firstHand}=countIndependent(cites,sources,aliases);return [independent,traced,firstHand];};
+const counted=(cites:Cite[],sources:CountedSource[],aliases?:Map<string,string>)=>{const {independent,traced,firstHand}=countIndependent(cites,sources,aliases);return [independent,traced,firstHand];};
 
 test('the demo data counts to the numbers written in it',()=>{
   const claims=new Map(demo.claims.map(item=>[item.version,item]));
@@ -58,7 +58,7 @@ test('copies are one text, and it belongs to whoever all of them name',()=>{
   assert.deepEqual([counted([cite(1)],[pair,points]),counted([cite(2,2)],[pair,points])],[[1,1,1],[1,1,0]],'a copy that points at the original means the same passage there');
   const longer={...copy(own('合成甲')),passages:[...first.passages,{id:'p2',text:'合成的后一段。',heardFrom:own('合成丙')}]};
   assert.deepEqual([counted([cite(1)],[first,longer]),counted([cite(3)],[first,longer,source(3,'合成丁',[from(1)],{kind:'report'})])],[[1,1,1],[1,0,0]],'whoever points at one copy may mean what only the other one has');
-  const loud=recut('合成的','一段。'),silent:Source={...loud,passages:loud.passages.map(item=>({...item,heardFrom:null}))},two=source(1,'合成甲',[own('合成甲'),own('合成某人')],same);
+  const loud=recut('合成的','一段。'),silent:CountedSource={...loud,passages:loud.passages.map(item=>({...item,heardFrom:null}))},two=source(1,'合成甲',[own('合成甲'),own('合成某人')],same);
   assert.deepEqual([counted([cite(1)],[two,silent]),counted([cite(2)],[two,silent])],[[1,0,0],[1,0,0]],'one that names nobody leaves all of it open');
   assert.deepEqual(counted([cite(1)],[two,{...loud,passages:loud.passages.map((item,at)=>({...item,heardFrom:at?null:own('合成甲')}))}]),[1,0,0],'and so does one that leaves out half, cut otherwise');
 });
@@ -220,11 +220,11 @@ test('a source that is reached in very many ways is looked at once',()=>{
 });
 
 /** What is in a world, by name. */
-function kindsOf(sources:readonly Source[]):string[]{
-  const versionOf=(source:Source)=>source.record.ref.versionId,signedBy=({features:{publisher}}:Source)=>publisher&&nameKey(publisher),said=(source:Source)=>source.passages.flatMap(({heardFrom})=>heardFrom??[]);
-  const leads=(source:Source)=>sources.filter(other=>other!==source&&said(source).some(from=>'sourceRef' in from?from.sourceRef.versionId===versionOf(other):'name' in from&&nameKey(from.name)===signedBy(other)&&signedBy(other)!==signedBy(source)));
-  const reach=(from:Source)=>{const found=new Set(leads(from));for(const one of found)for(const other of leads(one))found.add(other);return found;};
-  const some=(test:(one:Source,other:Source)=>boolean)=>sources.some(one=>sources.some(other=>one!==other&&test(one,other))),copies=(one:Source,other:Source)=>one.features.fingerprint===other.features.fingerprint;
+function kindsOf(sources:readonly CountedSource[]):string[]{
+  const versionOf=(source:CountedSource)=>source.record.ref.versionId,signedBy=({features:{publisher}}:CountedSource)=>publisher&&nameKey(publisher),said=(source:CountedSource)=>source.passages.flatMap(({heardFrom})=>heardFrom??[]);
+  const leads=(source:CountedSource)=>sources.filter(other=>other!==source&&said(source).some(from=>'sourceRef' in from?from.sourceRef.versionId===versionOf(other):'name' in from&&nameKey(from.name)===signedBy(other)&&signedBy(other)!==signedBy(source)));
+  const reach=(from:CountedSource)=>{const found=new Set(leads(from));for(const one of found)for(const other of leads(one))found.add(other);return found;};
+  const some=(test:(one:CountedSource,other:CountedSource)=>boolean)=>sources.some(one=>sources.some(other=>one!==other&&test(one,other))),copies=(one:CountedSource,other:CountedSource)=>one.features.fingerprint===other.features.fingerprint;
   return Object.entries({
     'passages nobody labelled':sources.some(one=>one.passages.some(item=>!item.heardFrom)),
     'passages that point at their own source':sources.some(one=>said(one).some(from=>'sourceRef' in from&&from.sourceRef.versionId===versionOf(one))),
@@ -278,7 +278,7 @@ function world(seed:number){
     made.push(item);
   }
   for(let index=13;index<=16;index+=1)make(index,next(5)?`Paper ${index}`:null,0,Array.from({length:1+next(2)},()=>pick(made)));
-  const sources=made.map(({index,heard,texts,over}):Source=>{const {publisher,...rest}=over,whole=source(index,publisher??null,heard,rest);return {...whole,passages:whole.passages.map((item,at)=>({...item,text:texts[at]!}))};});
+  const sources=made.map(({index,heard,texts,over}):CountedSource=>{const {publisher,...rest}=over,whole=source(index,publisher??null,heard,rest);return {...whole,passages:whole.passages.map((item,at)=>({...item,text:texts[at]!}))};});
   const cites:Cite[]=[],speakers=new Set<string>(),only=next(2)?[pick(made.flatMap(item=>item.said)),pick(made.flatMap(item=>item.said))]:null;
   for(const {index,said} of made)said.forEach((who,at)=>{if(only?.includes(who)??true)if(!next(4)){cites.push(cite(index,at+1));speakers.add(who);}});
   return {sources,cites,speakers:speakers.size,aliases,pick,kinds:[...kindsOf(sources),...aliases.size?['aliases']:[],...only?['one or two speakers']:[]]};
@@ -286,7 +286,7 @@ function world(seed:number){
 test('it never counts more speakers than there are, and nothing uncertain makes it count more',t=>{
   let found=0,sure=0;const worlds=new Set<string>(),seen=new Map<string,number>();
   for(let seed=1;seed<=3000;seed+=1){
-    const {sources,cites,speakers,aliases,pick,kinds}=world(seed),count=(cited:Cite[],held:Source[])=>counted(cited,held,aliases) as [number,number,number],[independent,traced,firstHand]=count(cites,sources);
+    const {sources,cites,speakers,aliases,pick,kinds}=world(seed),count=(cited:Cite[],held:CountedSource[])=>counted(cited,held,aliases) as [number,number,number],[independent,traced,firstHand]=count(cites,sources);
     assert.ok(traced<=speakers&&firstHand<=traced&&independent-traced<=1&&independent>=traced,`world ${seed}: ${[independent,traced,firstHand,speakers].join(' ')}`);
     assert.deepEqual(count([...cites].reverse(),[...sources].reverse()),[independent,traced,firstHand],`world ${seed}, the other way round`);
     worlds.add(JSON.stringify([cites.map(item=>item.sourceRef.versionId+item.passage),sources.map(({features,passages})=>[features.publisher,features.fingerprint,features.kind,passages])]));for(const kind of kinds)seen.set(kind,(seen.get(kind)??0)+1);

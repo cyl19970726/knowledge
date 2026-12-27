@@ -59,16 +59,16 @@ const sourceRef = (name: string) => {
   return { ...DEMO_SCOPE, domain: 'source' as const, objectId: uuid(2, index), versionId: uuid(201, index), contentDigest: sha(2, index) };
 };
 const cite = (at: string): Cite => { const [name, passage] = at.split('#') as [string, string]; return { sourceRef: sourceRef(name), passage }; };
-const sources = Object.entries(SOURCES).map(([name, [title, publisher, publishedAt, kind, side, passages, untraced = []]], index): Source => {
+const sources = Object.entries(SOURCES).map(([name, [title, publisher, publishedAt, kind, side, passages, untraced = []]], index) => {
   const ref = sourceRef(name), model = { model: 'demo-model-a' };
-  return {
+  const source: Omit<Source, 'passages'> = {
     title,
     record: { ref, head: ref, sourceSchemaVersion: 'synthetic/1', sourceKind: 'synthetic', assertionKind: 'source_claim', sourceGroups: [], supersedes: null, receiptId: uuid(4, index + 1), actualCoverage: [],
       readability: { metadataVisible: true, contentReadable: true, anchorResolved: true, assurance: 'local_transaction', reasons: [] }, limitations: [SYNTHETIC_NOTICE] },
     features: { language: 'zh', publishedAt, publisher, fingerprint: sha(5, index + 1), kind, side, mentions: [],
       by: { language: 'program', publishedAt: 'program', publisher: 'program', fingerprint: 'program', kind: model, side: model, mentions: model } },
-    passages: Object.entries(passages).map(([id, text]) => ({ id, text, heardFrom: untraced.includes(id) ? null : { name: publisher } })),
   };
+  return { ...source, name, passages: Object.entries(passages).map(([id, text]) => ({ id, text, heardFrom: untraced.includes(id) ? null : { name: publisher } })) };
 });
 
 // ---------------------------------------------------------------- claims
@@ -165,12 +165,14 @@ function claimIn(item: Script, round: number): Claim {
   };
 }
 const claimsIn = (round: number) => SCRIPT.filter(item => item.round <= round).map(item => claimIn(item, round));
+/** The claims that lean on one passage now. */
+const leaningOn = (at: string): ClaimRef[] => SCRIPT.filter(item => item.supports.includes(at) && stateIn(item, NOW_ROUND) !== 'replaced').map(item => claimRef(item.key));
 
 // ---------------------------------------------------------------- questions, pages, rounds
 
-const topic: Question = { id: uuid(6, 1), text: '城市屋顶菜园往哪走', parent: null, pageRef: pageRef('城市屋顶菜园往哪走'), about: [thing(TOPIC)], from: 'person', lane: 'person', impact: 3, uncertainty: 2, costEstimate: 40, state: 'digesting', why: '人给的选题', proposedBy: person, reviewedBy: null, lease: null, createdAt: startOf(1) };
-const gap: Question = { id: uuid(6, 2), text: '楼顶的水谁来接？', parent: topic.id, pageRef: null, about: [thing('楼顶的水')], from: 'empty_cell', lane: 'self', impact: 3, uncertainty: 3, costEstimate: 8, state: 'waiting', why: '两份原文都说水没接上，没有一份说谁来接、要等多久。', proposedBy: writer, reviewedBy: reviewer, lease: null, createdAt: learnedIn(4) };
-const dispute: Question = { id: uuid(6, 3), text: '再带出两支工队，防水还要不要排？', parent: topic.id, pageRef: null, about: [thing('防水层')], from: 'disputed', lane: 'fix', impact: 3, uncertainty: 2, costEstimate: 6, state: 'waiting', why: '一家说排满了，一家说很快就不用排。', proposedBy: writer, reviewedBy: reviewer, lease: null, createdAt: learnedIn(4) };
+const topic: Question = { id: uuid(6, 1), text: '城市屋顶菜园往哪走', parent: null, pageRef: pageRef('城市屋顶菜园往哪走'), about: [thing(TOPIC)], wrongClaim: null, from: 'person', lane: 'person', impact: 3, uncertainty: 2, costEstimate: 40, state: 'digesting', why: '人给的选题', proposedBy: person, reviewedBy: null, lease: null, createdAt: startOf(1) };
+const gap: Question = { id: uuid(6, 2), text: '楼顶的水谁来接？', parent: topic.id, pageRef: null, about: [thing('楼顶的水')], wrongClaim: null, from: 'empty_cell', lane: 'self', impact: 3, uncertainty: 3, costEstimate: 8, state: 'waiting', why: '两份原文都说水没接上，没有一份说谁来接、要等多久。', proposedBy: writer, reviewedBy: reviewer, lease: null, createdAt: learnedIn(4) };
+const dispute: Question = { id: uuid(6, 3), text: '再带出两支工队，防水还要不要排？', parent: topic.id, pageRef: null, about: [thing('防水层')], wrongClaim: null, from: 'disputed', lane: 'fix', impact: 3, uncertainty: 2, costEstimate: 6, state: 'waiting', why: '一家说排满了，一家说很快就不用排。', proposedBy: writer, reviewedBy: reviewer, lease: null, createdAt: learnedIn(4) };
 const questionsIn = (round: number) => round < 4 ? [topic] : [topic, gap, dispute];
 
 const published = (ref: Page['pageRef']): Pick<Page, 'pageRef' | 'needsReview' | 'legacy' | 'status' | 'publishedAt' | 'asOf'> => ({
@@ -235,5 +237,6 @@ export function createDemo(): Demo {
     const goBackTo = momentsOfChange([...moments.map(moment => moment.map), buildDriverMap({ ...input, goBackTo: [] })]);
     moments.push({ round, asOf: asOf(round), claims, questions, map: buildDriverMap({ ...input, goBackTo }) });
   }
-  return structuredClone({ notice: SYNTHETIC_NOTICE, now: asOf(NOW_ROUND), rules, question: topic, questions: questionsIn(NOW_ROUND), sources, claims: claimsIn(NOW_ROUND), pages, rounds, changes, map: moments.at(-1)!.map, moments });
+  return structuredClone({ notice: SYNTHETIC_NOTICE, now: asOf(NOW_ROUND), rules, question: topic, questions: questionsIn(NOW_ROUND),
+    sources: sources.map(({ name, passages, ...source }) => ({ ...source, passages: passages.map(passage => ({ ...passage, leanedOnBy: leaningOn(`${name}#${passage.id}`) })) })), claims: claimsIn(NOW_ROUND), pages, rounds, changes, map: moments.at(-1)!.map, moments });
 }

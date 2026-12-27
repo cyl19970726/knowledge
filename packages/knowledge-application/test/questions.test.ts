@@ -4,6 +4,7 @@ import {randomUUID} from 'node:crypto';
 import {QuestionSchema,TakeQuestionResultSchema,type Question} from '@commerce/knowledge-contracts/v2';
 import {DEFAULT_COST_ESTIMATE,DEFAULT_IMPACT,DEFAULT_UNCERTAINTY,DRY_ROUNDS,QUESTION_MOVES,afterRound,askAgain,createQuestionApplication,moveQuestion,newQuestion,questionKey,questionScope} from '../src/questions.ts';
 import type {CapabilityContext} from '../src/sources.ts';
+import {seededRandom} from '../../../scripts/runtime/test-random.ts';
 
 const same=(...texts:string[])=>assert.equal(new Set(texts.map(questionKey)).size,1,texts.join(' | '));
 const differ=(...texts:string[])=>assert.equal(new Set(texts.map(questionKey)).size,texts.length,texts.join(' | '));
@@ -30,9 +31,9 @@ test('anything else makes another question',()=>{
   differ('能不能停？电够吗','能不能停电？够吗','能不能停电够吗');differ('停了，-5 度够吗','停了 -5 度够吗');differ('Who saw it? Alone','Who saw it alone');
   differ('轻土够吗','轻土够吗，','轻土够吗……','「轻土」够吗');
 });
-test('one letter, one mark or one capital that is changed anywhere makes another question, however it is dressed',()=>{
-  let state=7;const next=(below:number)=>{state=(state*1103515245+12345)%2147483648;return Math.floor(state/65536)%below;},pick=<T,>(from:readonly T[])=>from[next(from.length)]!;
-  const words=['轻土','够吗','会不会','停电','三'],plain=['GB','Gb','mW','HBM3E','roof','Is','5','1.5','-3','10²','$7','C#','MΩ','é'],marks=[...'?!.,:;-/%‰()"=。，、…「」～'],signs=[...marks,...'轻不三aZmMkK059²₂ΩµÉ'];
+test('one letter, one mark or one capital that is changed anywhere makes another question, however it is dressed',t=>{
+  const {next,pick}=seededRandom(7),tried=new Set<string>();
+  const words=['轻土','够吗','会不会','停电','三'],plain=['GB','Gb','mW','HBM3E','roof','Is','5','1.5','-3','10²','$7','C#','MΩ','é'],marks=[...'?!.,:;-/%‰()"=。、…「」～'],signs=[...marks,...'轻不三aZmMkK059²₂ΩµÉ'];
   const isHan=(char:string|undefined)=>!!char&&/\p{Script=Han}/u.test(char),ends=(char:string)=>'?!.。'.includes(char);
   /** As short as it can be written: half width, no space that does not count, no mark at the end. */
   function text():string{let made='';for(let left=2+next(6);left>0;left-=1){const word=pick([...words,...plain]),last=[...made].at(-1);made+=(made&&!isHan(last)&&!isHan([...word][0])?pick([' ',',','?','. ']):made&&!next(4)?pick([',','?']):'')+word;}return made;}
@@ -40,11 +41,13 @@ test('one letter, one mark or one capital that is changed anywhere makes another
     +(isHan(char)||isHan(chars[at+1])?pick(['','',' ','\u00a0']):'')).join('')+pick(['','？','?!',' 。','.','！ ']);};
   for(let round=0;round<4000;round+=1){
     const bare=text(),chars=[...bare],at=next(chars.length),char=chars[at]!,flipped=char===char.toLowerCase()?char.toUpperCase():char.toLowerCase();
-    const put=pick(at===chars.length-1?signs.filter(item=>!ends(item)):signs),how=next(4);
+    const put=pick(at===chars.length-1?signs.filter(item=>!ends(item)):signs),how=next(flipped===char?3:4);
     const other=[...chars.slice(0,at),...how===0?[put]:how===1?[char,put]:how===2?[]:[flipped],...chars.slice(at+1)].join('');
     assert.equal(questionKey(dress(bare)),bare,'the three things that do not count are all that goes');
-    if(other!==bare)assert.notEqual(questionKey(dress(other)),bare,`${bare} | ${other}`);
+    if(other===bare)continue;
+    assert.notEqual(questionKey(dress(other)),bare,`${bare} | ${other}`);tried.add(`${bare}\n${other}`);
   }
+  t.diagnostic(`${tried.size} different pairs`);assert.ok(tried.size>3500,'the row does not repeat itself');
 });
 test('the same words about another thing, or under another question, are another question',()=>{
   const ref=(objectId:string)=>({projectId:'synthetic',spaceId:'synthetic-space',domain:'knowledge' as const,objectId,versionId:randomUUID(),contentDigest:null}),page=randomUUID(),other=randomUUID();
@@ -73,6 +76,16 @@ test('a question only moves along the table',()=>{
     try{QuestionSchema.parse(moveQuestion(question,to,to==='taken'?lease:null));moved.push(`${from}>${to}`);}catch(error){assert.equal((error as {code?:string}).code,'QUESTION_MOVE_FORBIDDEN');}
   }
   assert.deepEqual(moved.sort(),['waiting>taken','taken>waiting','taken>taken','taken>digesting','taken>parked','digesting>waiting','digesting>answered','digesting>parked','answered>waiting','parked>waiting'].sort());
+});
+test('a claim that a person calls wrong goes first, and is not the same question as another claim called wrong',()=>{
+  const wrongClaim={id:randomUUID(),version:randomUUID()},seed={text:'合成：这句不对',parent:null,about:[],from:'person' as const,why:'synthetic'};
+  const made={id:randomUUID(),createdAt:at,proposedBy:{principalId:'synthetic',kind:'human' as const,model:null}};
+  const said=QuestionSchema.parse(newQuestion({...seed,wrongClaim},made));assert.deepEqual([said.lane,said.from,said.wrongClaim],['fix','person',wrongClaim]);
+  assert.deepEqual([newQuestion(seed,made).lane,newQuestion(seed,made).wrongClaim],['person',null]);
+  const scope=(claim:typeof wrongClaim|null)=>JSON.stringify(questionScope({...seed,wrongClaim:claim}));
+  assert.equal(scope(wrongClaim),scope({...wrongClaim}));assert.notEqual(scope(wrongClaim),scope({...wrongClaim,id:randomUUID()}));assert.notEqual(scope(wrongClaim),scope({...wrongClaim,version:randomUUID()}));
+  for(const other of [seed,{...seed,wrongClaim:null}])assert.deepEqual(questionScope(other),{parent:null,about:[]},'the keys of all other questions stay what they were');
+  assert.deepEqual(askAgain({...said,state:'answered'},'person'),said);
 });
 test('a person asking again takes the question over and reopens it; the library only wondering again changes nothing',()=>{
   const own=make('unknown'),answered:Question={...own,state:'answered'},parked:Question={...make('person'),state:'parked'};
