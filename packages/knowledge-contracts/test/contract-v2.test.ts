@@ -132,6 +132,16 @@ test('a replaced claim names what replaced it; one that is settled may have a su
   assert.equal(ok(V2_PORTS.claims.result, { claims: [base, { ...forecast, ...next, state: 'came_false', judgedBy: forecast.reviewedBy }], nextCursor: null }), true, 'and the whole list still opens');
 });
 
+test('the list of claims says for which question each was taken in, for none, or nothing of it, and these are three things', () => {
+  const claims = demo.claims.slice(0, 3), refs = claims.map(({ id, version }) => ({ id, version })), foundFor = refs.map((claim, i) => ({ claim, questionId: i ? demo.question.id : null }));
+  const read = (more: object) => V2_PORTS.claims.result.safeParse({ claims, nextCursor: null, ...more });
+  assert.deepEqual(read({ foundFor }).data!.foundFor, foundFor); assert.equal('foundFor' in read({}).data!, false, 'a service from before there was this cell');
+  for (const wrong of [null, foundFor.slice(1), [...foundFor, foundFor[0]!], [...foundFor].reverse(), foundFor.map(({ claim }) => ({ claim })), foundFor.map(({ claim, questionId }) => ({ claim: { ...claim, version: demo.question.id }, questionId }))]) assert.equal(read({ foundFor: wrong }).success, false, JSON.stringify(wrong));
+  assert.deepEqual(read({ claims: [], foundFor: [] }).data!.foundFor, []);
+  const { data } = V2_PORTS.claims.result.safeParse({ claims: demo.claims, foundFor: demo.foundFor, nextCursor: null }); assert.ok(data!.foundFor!.every(({ questionId }) => demo.questions.some(({ id }) => id === questionId)));
+  for (const { claim, questionId } of demo.rounds.flatMap(round => round.changes)) if (claim) assert.equal(demo.foundFor.find(line => line.claim.version === claim.version && line.claim.id === claim.id)!.questionId, questionId);
+});
+
 test('more support means the same words: nothing a reader would act on may differ', () => {
   const pairs = demo.claims.filter(item => item.replaces).map(item => [demo.claims.find(old => old.version === item.replaces!.claim.version)!, item] as const);
   assert.deepEqual(new Set(pairs.map(([, after]) => after.replaces!.why)), new Set(['was_wrong', 'has_changed', 'more_support']));

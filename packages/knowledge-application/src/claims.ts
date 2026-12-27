@@ -341,7 +341,9 @@ export function createClaimApplication(options:{port:ClaimPort;rules?:Rules;
   function mayRead(context:CapabilityContext,purpose:string){authorizeCapability(context,'claims:read');
     if(purpose!==context.purpose)throw new KnowledgeError('PURPOSE_MISMATCH','Requested purpose differs from authenticated context',403);}
   return {
-    async claims(context:CapabilityContext,request:Request<'claims'>){mayRead(context,request.purpose);return port.claims(context,request);},
+    /** Whoever may not read questions is not told of any, and not told either that there was none. */
+    async claims(context:CapabilityContext,request:Request<'claims'>):Promise<Result<'claims'>>{mayRead(context,request.purpose);const {foundFor,...listed}=await port.claims(context,request);
+      return foundFor&&context.authorization.actions.includes('questions:read')?{...listed,foundFor}:listed;},
     async changes(context:CapabilityContext,request:Request<'changes'>){mayRead(context,request.purpose);return port.changes(context,request);},
     /** For the service itself. Never routed: whoever calls these has already decided the caller may. */
     internal:{

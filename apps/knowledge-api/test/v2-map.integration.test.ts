@@ -6,7 +6,7 @@ import pg from 'pg';
 import {SourceUpsertSchema,type KnowledgeRef} from '@commerce/knowledge-contracts';
 import {ClaimDraftSchema,EnvelopeV2Schema,QuestionSchema,V2_PORTS,buildDriverMap,type Claim,type ClaimRef,type DriverMap,type Endpoint,type Question} from '@commerce/knowledge-contracts/v2';
 import {claimFingerprint,createClaimApplication,type CapabilityContext,type MapHistory,type NamedSubmission,type PlacedRow,type PlacesToFill,type WrittenClaim} from '@commerce/knowledge-application';
-import {createPgClaims,createPgLibrarySources,createPgMap,createPgRounds,createPgSourceRegistry} from '@commerce/knowledge-service-adapter';
+import {createPgClaims,createPgLibrarySources,createPgMap,createPgQuestions,createPgRounds,createPgSourceRegistry} from '@commerce/knowledge-service-adapter';
 import {assertKnowledgeWriterAuthority} from '@commerce/knowledge-core/writer-authority';
 import {readTestDatabase} from '../../../scripts/runtime/test-database.mjs';
 import {openEmptyLibrary} from '../../../scripts/runtime/knowledge-empty-library.ts';
@@ -30,6 +30,8 @@ interface Library {clock:{at:number};ask:(text:string,about:string[],from?:'pers
   under:{questionId:string|null};asked:(PlacesToFill|null)[];
   /** What the map of this reader is made of. */
   history:(who:string,questionId:string)=>Promise<MapHistory>;
+  /** What the library asks by itself, out of a claim from this source: only the readers of the source hear of it. */
+  raise:(text:string,parent:string|null,claim:ClaimRef,sourceRef:KnowledgeRef)=>Promise<string>;
   /** One more row on what became of this claim, for the sake of another question, and nothing else changed. */
   touch:(claim:ClaimRef,questionId:string)=>Promise<void>;
   /** The rows on where this claim lands once more, as they were before there were cells for one spot. */
@@ -86,6 +88,7 @@ async function withLibrary(run:(library:Library)=>Promise<void>){
       older:({id,version})=>asWriter(`INSERT INTO ccl_knowledge_placements(project_id,space_id,at,claim_id,claim_version,question_id,placement) SELECT project_id,space_id,$3,claim_id,claim_version,question_id,placement-'spot'-'called' FROM ccl_knowledge_placements WHERE claim_id=$1 AND claim_version=$2`,[id,version,now()]),
       withdraw:async sourceRef=>{await createPgSourceRegistry(pool,{writerGrant}).revoke(person,sourceRef,1,randomUUID());return createClaimApplication({port:createPgClaims(pool,{writerGrant,now})}).internal.restate(writer);},
       ask:async(text,about,from='person')=>(await good(send('person','putQuestion',{text,parent:null,about:about.map(named),from,why:'synthetic',wrongClaim:null}))).question.id,
+      raise:async(text,parent,claim,sourceRef)=>(await createPgQuestions(pool,{writerGrant,now}).put(writer,{text,parent,about:[],from:'unknown',why:'synthetic',cameFrom:{claim,sourceRef}},null)).question.id,
       map:async(who,questionId,asOf)=>good(send(who,'map',{questionId,...asOf?{asOf}:{}})),
       async round(...drafts){
         await store.enqueue(person,{sourceRef:await keep(`合成的由头 ${++rounds}`),questionId:under.questionId,leaseId:null});const task=(await store.next(writer))!;assert.equal(task.round,rounds);clock.at+=HOUR;
@@ -163,6 +166,26 @@ dbTest('an arrow belongs to the topic it first came in for, whatever moves it la
   // A row from before there was a cell for it says by its words that it is about one spot: each has its own, and whoever writes next is not told of it.
   Object.assign(places,{合成的吊机坏了:'东湾一处',合成的浓雾:'东湾一处',合成的潮位:'西湾'});await round();await older(crane!);await older(fog!);clock.at+=HOUR;
   assert.deepEqual((await map('person',wharf)).nodes.filter(({kind})=>kind==='place').map(({name,spot})=>[name,spot]).sort(),[['东湾一处',{called:null}],['东湾一处',{called:null}],['西湾',null]].sort());await round();assert.deepEqual(asked.at(-1)!.known.map(({where})=>where),['西湾']);
+}));
+
+dbTest('each claim says for which question it was taken in, and to whoever may not hear of that one, only for the nearest above it',{timeout:90_000},async()=>withLibrary(async({clock,ask,raise,keep,round,under,touch,send})=>{
+  const [open,closed]=[await keep('合成甲刊'),await keep('合成乙刊',{half:false})],wharf=await ask('合成：什么在拖慢新码头？',[]),ferry=await ask('合成：什么在推着渡轮？',[]);clock.at+=HOUR;
+  const takeIn=async(questionId:string|null,from:string,over:Partial<WrittenClaim>={})=>{under.questionId=questionId;return (await round(arrow(from,'合成的进度',open,over)))[0]!;};
+  const crane=await takeIn(wharf,'合成的吊机坏了'),part=await raise('合成：吊机哪天修好？',wharf,crane,open),secret=await raise('合成：谁不肯出钱修？',part,crane,closed),alone=await raise('合成：谁先说起的？',null,crane,closed);
+  const parts=await takeIn(part,'合成的配件没到'),money=await takeIn(secret,'合成的钱没到'),said=await takeIn(alone,'合成的传话'),oil=await takeIn(ferry,'合成的油价涨了'),fog=await takeIn(null,'合成的浓雾');
+  // Another wording was found while something else was looked into, and later rows about the first one are for the sake of others as well.
+  const later=await takeIn(ferry,'合成的配件没到',{replaces:{claim:parts,why:'was_wrong'},text:'合成：配件到了一半'});await touch(crane,ferry);await touch(fog,wharf);
+  const of=async(who:string,more:object={})=>(await send(who,'claims',{purpose,limit:200,...more})).data,want=(...lines:[ClaimRef,string|null][])=>lines.map(([claim,questionId])=>({claim,questionId}));
+  const all=want([crane,wharf],[parts,part],[money,secret],[said,alone],[oil,ferry],[fog,null],[later,ferry]),some=want([crane,wharf],[parts,part],[money,part],[said,null],[oil,ferry],[fog,null],[later,ferry]);
+  assert.deepEqual((await of('person')).foundFor,all);assert.deepEqual((await of('half')).foundFor,some);
+  const told=JSON.stringify(await of('half')),heard=(await send('half','questions',{purpose,limit:200})).data.questions.map(({id}:Question)=>id);
+  assert.ok(!told.includes(secret)&&!told.includes(alone),'nothing tells of a question that is kept from this reader');assert.deepEqual(heard,[wharf,ferry,part]);
+  const {foundFor,...blind}=await of('blind');assert.equal(foundFor,undefined,'who may read no questions is not told that there were none');assert.equal(blind.claims.length,all.length);
+  const paged:unknown[]=[];let cursor:string|null=null;do{const next:any=await of('half',{limit:2,...cursor?{cursor}:{}});assert.deepEqual(next.foundFor.map(({claim}:{claim:ClaimRef})=>claim.version),next.claims.map(({version}:Claim)=>version));paged.push(...next.foundFor);cursor=next.nextCursor;}while(cursor);
+  assert.deepEqual(paged,some);assert.deepEqual((await of('person',{asOf:hour(7)})).foundFor,all.slice(0,2));
+  // Once a person has asked the same everybody hears of it. How it looked before that stays as it was.
+  const before=hour((clock.at-T0)/HOUR);clock.at+=HOUR;assert.equal((await send('person','putQuestion',{text:'合成：谁不肯出钱修？',parent:part,about:[],from:'person',why:'synthetic',wrongClaim:null})).data.question.id,secret);
+  assert.deepEqual([(await of('half')).foundFor[2].questionId,(await of('half',{asOf:before})).foundFor[2].questionId],[secret,part]);
 }));
 
 dbTest('only who may read both lists gets a map, of a question that was there, and only where the library may write',{timeout:90_000},async()=>withLibrary(async({clock,ask,map,send,readOnly})=>{

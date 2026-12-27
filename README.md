@@ -24,7 +24,7 @@ npm run dev:knowledge-worker
 npm run dev:knowledge-web
 ```
 
-三个进程分别启动，网页配置见 `apps/knowledge-web/`。合成演示使用显式指定的可丢弃数据库：
+三个进程分别启动，网页配置见 `apps/knowledge-web/`。Mac 客户端见 `apps/knowledge-mac/`。合成演示使用显式指定的可丢弃数据库：
 
 ```sh
 KNOWLEDGE_DEMO_DATABASE_URL=postgresql://localhost/ccl_test_knowledge_demo npm run dev:knowledge-demo
