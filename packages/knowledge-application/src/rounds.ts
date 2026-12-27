@@ -69,18 +69,24 @@ export interface RoundPort {
   enqueue(context:CapabilityContext,stored:Parameters<OnStored>[1]):Promise<NonNullable<PutBackJob>>;
   /** Goes on with the open round, or opens one if a part is waiting that the day still has room for. */
   open(scope:Scope):Promise<boolean>;
-  /** Runs this only if nobody else is working in the space, and first puts back what they left lying. `lost` tells that somebody else may work there from now on. */
-  alone(scope:Scope,run:(lost:AbortSignal)=>Promise<void>):Promise<boolean>;
+  /**
+   * Runs this only if nobody else is working in the space, and first puts back what they left lying. `lost` tells that somebody else may work there from
+   * now on; that may only be heard a moment later, and `look` makes sure.
+   */
+  alone(scope:Scope,run:(lost:AbortSignal,look:()=>Promise<void>)=>Promise<void>):Promise<boolean>;
   /** The next part. Null when nothing is left that may be done now; every round has then ended. */
   next(context:ReadContext):Promise<DigestTask|null>;
   begin(scope:Scope,task:DigestTask,call:{step:keyof ClaimModels;model:string}):Promise<{end(outcome:CallOutcome):Promise<void>}>;
   rename(context:ReadContext,names:Parameters<Parameters<typeof createSourceDigest>[0]['rename']>[1]):Promise<void>;
   /**
-   * The claims, what did not become one, and that the part is done: all of it or nothing. An `unfinished` part keeps its claims and is worked through
+   * The claims, what did not become one, and that the part is done: all of it or nothing, and only by the attempt that has the part now. An `unfinished` part keeps its claims and is worked through
    * once more in a later round; when it stays that way the source is left for a person.
    */
   finish(context:ReadContext,task:DigestTask,done:{last:boolean;submissions:readonly NamedSubmission[];notes:readonly DigestNote[];unfinished:boolean}):Promise<void>;
-  /** `reason` begins with a code, and only that is ever told outside. With `endRound` the round ends as well, and leaves the rest in line. */
+  /**
+   * `reason` begins with a code, and only that is ever told outside. With `endRound` the round ends as well, and leaves the rest in line. Changes nothing
+   * once this attempt no longer has the part, so it can be said late.
+   */
   giveBack(scope:Scope,task:DigestTask,why:GiveBack,reason:string,options?:{endRound:boolean}):Promise<void>;
   rounds(context:ReadContext,request:Request):Promise<Omit<Result,'limits'>>;
 }
@@ -96,6 +102,9 @@ export function howToGiveBack(error:unknown):GiveBack{
 /** How long to leave the models alone after they could not be asked, longer each time in a row. */
 export const RETRY_MINUTES=[15,30,60,120,240] as const;
 const MINUTE=60_000;
+/** Each space that is worked in holds a connection all the while, and takes others for its writes. */
+export const SPACES_AT_ONCE=3;
+const LOST='LOCK_LOST: The connection that kept others out broke';
 const reasonOf=(error:unknown)=>(error instanceof KnowledgeError?`${error.code}: ${error.message}`:`UNEXPECTED_ERROR: ${error instanceof Error?error.message:'no more is known'}`).slice(0,1000);
 
 /**
@@ -110,6 +119,14 @@ export function createRoundRunner(options:{port:RoundPort;digest:ReturnType<type
   if(limits.modelCallsPerRound<CALLS_PER_PART)throw new Error(`A round needs at least ${CALLS_PER_PART} model calls`);
   const stopping=new AbortController(),working=new Map<string,Promise<void>>(),again=new Set<string>(),pauses=new Map<string,{failures:number;until:number}>();
   const keyOf=(scope:Scope)=>`${scope.projectId}/${scope.spaceId}`,served=new Set(scopes.map(keyOf));
+  /** Parts that could not even be handed back, by space: the ledger was out of reach, which says nothing about the source. */
+  const owed=new Map<string,DigestTask>();
+  let busy=0;const inLine:(()=>void)[]=[];
+  async function inTurn(run:()=>Promise<void>):Promise<void>{
+    if(busy<SPACES_AT_ONCE)busy++;else await new Promise<void>(resolve=>{inLine.push(resolve);});
+    // Whoever comes next takes over the place as it is.
+    try{await run();}finally{const next=inLine.shift();if(next)next();else busy--;}
+  }
 
   async function work(scope:Scope,task:DigestTask,halt:AbortSignal):Promise<{last:boolean}&DigestResult>{
     const context:CapabilityContext={...writer,scope,purpose:task.purpose},operation=`${task.job}/${task.part}/${task.attempt}`;
@@ -128,21 +145,33 @@ export function createRoundRunner(options:{port:RoundPort;digest:ReturnType<type
     return {last,...await digest({writer:context,reviewer,models:models.forRound(`${keyOf(scope)}/${task.round}`,begin),source,part,first:task.part===0,questions:task.questions,now:now(),operation})};
   }
   async function run(scope:Scope):Promise<void>{
-    const key=keyOf(scope),context={scope,principal:writer.principal,purpose:writer.principal.purposes[0]!};
-    await port.alone(scope,async lost=>{
+    if(stopping.signal.aborted)return;
+    const key=keyOf(scope),context={scope,principal:writer.principal,purpose:writer.principal.purposes[0]!},resting=(pauses.get(key)?.until??0)>realNow();
+    // Said before anybody looks for what was left lying, or it would be taken for the part that killed its process.
+    const late=owed.get(key);if(late){await port.giveBack(scope,late,'later',LOST);owed.delete(key);}
+    await port.alone(scope,async(lost,look)=>{
       const halt=AbortSignal.any([stopping.signal,lost]);
+      const giveBack=async(task:DigestTask,why:GiveBack,reason:string,options?:{endRound:boolean})=>port.giveBack(scope,task,why,reason,options).catch((error:unknown)=>{owed.set(key,task);throw error;});
       for(let task=await port.next(context);task;task=lost.aborted?null:await port.next(context)){
         try{const {last,submissions,notes,unknowns,unfinished}=await work(scope,task,halt);
           lost.throwIfAborted();
           await port.finish({...context,purpose:task.purpose},task,{last,submissions,unfinished,notes:[...notes,...unknowns.map(text=>({kind:'unknown' as const,text,detail:null}))]});
           pauses.delete(key);
         }catch(error){
+          const why=howToGiveBack(error);
+          // When the whole ledger went down, the work may hear of it before the connection that keeps others out does.
+          if(why==='again'&&!halt.aborted)await look();
           // Told to stop, or no longer alone: the round stays open, and whoever looks next goes on with it.
-          if(halt.aborted){await port.giveBack(scope,task,'later',lost.aborted?'LOCK_LOST: The connection that kept others out broke':'SERVICE_STOPPED: The service was stopped');return;}
-          const why=howToGiveBack(error);report(`Digesting ${task.job}, part ${task.part}, came to nothing (${why}): ${reasonOf(error)}`);
-          await port.giveBack(scope,task,why,reasonOf(error),{endRound:why==='later'});
-          if(why==='later'){const failures=(pauses.get(key)?.failures??0)+1;pauses.set(key,{failures,until:realNow()+RETRY_MINUTES[Math.min(failures,RETRY_MINUTES.length)-1]!*MINUTE});return;}
+          if(halt.aborted){await giveBack(task,'later',lost.aborted?LOST:'SERVICE_STOPPED: The service was stopped');return;}
+          report(`Digesting ${task.job}, part ${task.part}, came to nothing (${why}): ${reasonOf(error)}`);
+          await giveBack(task,why,reasonOf(error),{endRound:why==='later'});
+          if(why==='later'){
+            // Whatever is handed in during a pause is tried at once. That it fails as well is no news, so the pause stays what it was.
+            if(!resting){const failures=(pauses.get(key)?.failures??0)+1;pauses.set(key,{failures,until:realNow()+RETRY_MINUTES[Math.min(failures,RETRY_MINUTES.length)-1]!*MINUTE});}
+            return;}
         }
+        // One part each, then the next space has its turn.
+        if(inLine.length){again.add(key);return;}
       }
     });
   }
@@ -150,7 +179,7 @@ export function createRoundRunner(options:{port:RoundPort;digest:ReturnType<type
   function wake(scope:Scope):void{
     const key=keyOf(scope);if(stopping.signal.aborted)return;
     if(working.has(key)){again.add(key);return;}
-    working.set(key,(async()=>{do{again.delete(key);await run(scope).catch(error=>report(`The round in ${scope.spaceId} broke off: ${reasonOf(error)}`));}while(again.has(key)&&!stopping.signal.aborted);})()
+    working.set(key,(async()=>{do{again.delete(key);await inTurn(()=>run(scope)).catch(error=>report(`The round in ${scope.spaceId} broke off: ${reasonOf(error)}`));}while(again.has(key)&&!stopping.signal.aborted);})()
       .finally(()=>{working.delete(key);}));
   }
   async function tick():Promise<void>{
