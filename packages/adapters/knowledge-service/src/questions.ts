@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
 import {QuestionSchema,type Lease,type Question} from '@commerce/knowledge-contracts/v2';
-import {LANE_ORDER,afterDigest,afterRound,askAgain,asksInEarnest,backWithNothing,canTake,cannotBeDone,comeBack,moveQuestion,newQuestion,questionKey,questionScope,raiseAgain,takerKey,type CapabilityContext,type Counts,type NothingFound,type PassedBy,type QuestionPort,type QuestionSeed,type ReadContext,type Standing} from '@commerce/knowledge-application';
+import {LANE_ORDER,afterDigest,afterRound,askAgain,asksInEarnest,backWithNothing,canTake,cannotBeDone,comeBack,moveQuestion,newQuestion,questionKey,questionScope,raiseAgain,stillCannot,takerKey,type CapabilityContext,type Counts,type NothingFound,type PassedBy,type QuestionPort,type QuestionSeed,type ReadContext,type Standing,type Stood} from '@commerce/knowledge-application';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {digest} from '@commerce/knowledge-core/utils';
 import {assertKnowledgeWriterAuthority,type KnowledgeWriterGrant} from '@commerce/knowledge-core/writer-authority';
@@ -14,7 +14,7 @@ import {capabilityTransaction,installCapabilityWriterGuards,migrateCapabilityRec
  * for moving the impact, `lost_digests` how often in a row digesting it ended without a word, `passed_by` who handed it back without a source.
  * `holder` is whoever has it now, `handed_in` the jobs of the sources that came in under the lease it is out on, and `found_new` whether one of them brought
  * something new. All three belong to that one lease.
- * A change keeps who took the question (`taken_by`), and what somebody said who found nothing or could not do it (`nothing_found`).
+ * A change keeps who took the question (`taken_by`), what somebody said who found nothing or could not do it (`nothing_found`), and who had passed it by after it.
  */
 export async function migrateQuestions(pool:Pool):Promise<void>{
   await migrateCapabilityReceipts(pool);
@@ -27,7 +27,7 @@ export async function migrateQuestions(pool:Pool):Promise<void>{
       at timestamptz NOT NULL,round integer,asked_again jsonb,question jsonb NOT NULL,PRIMARY KEY(project_id,space_id,question_id,seq));
     ALTER TABLE ccl_knowledge_questions ADD COLUMN IF NOT EXISTS impact_was integer,ADD COLUMN IF NOT EXISTS impact_why text,ADD COLUMN IF NOT EXISTS lost_digests integer NOT NULL DEFAULT 0,ADD COLUMN IF NOT EXISTS passed_by jsonb NOT NULL DEFAULT '{}',
       ADD COLUMN IF NOT EXISTS holder text,ADD COLUMN IF NOT EXISTS handed_in text[] NOT NULL DEFAULT '{}',ADD COLUMN IF NOT EXISTS found_new boolean NOT NULL DEFAULT false;
-    ALTER TABLE ccl_knowledge_question_changes ADD COLUMN IF NOT EXISTS taken_by text,ADD COLUMN IF NOT EXISTS nothing_found jsonb;
+    ALTER TABLE ccl_knowledge_question_changes ADD COLUMN IF NOT EXISTS taken_by text,ADD COLUMN IF NOT EXISTS nothing_found jsonb,ADD COLUMN IF NOT EXISTS passed_by jsonb NOT NULL DEFAULT '{}';
     CREATE OR REPLACE FUNCTION ccl_question_changes_reject_mutation() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'Question changes are append only'; END; $$;
     DROP TRIGGER IF EXISTS ccl_question_changes_immutable ON ccl_knowledge_question_changes;
     CREATE TRIGGER ccl_question_changes_immutable BEFORE UPDATE OR DELETE ON ccl_knowledge_question_changes
@@ -50,7 +50,7 @@ const find=async(db:Pick<PoolClient,'query'>,context:ReadContext,column:'id'|'me
   (await db.query<QuestionRow>(`SELECT ${ROW} FROM ccl_knowledge_questions WHERE ${here} AND ${column}=$3`,[...scoped(context),value])).rows[0];
 type Beside={askedAgain?:object;takenBy?:string;nothingFound?:Pick<NothingFound,'why'|'searched'|'note'>&{taker:string|null;principalId:string}};
 async function record(client:PoolClient,context:ReadContext,question:Question,at:string,round:number|null,{askedAgain,takenBy,nothingFound}:Beside={}){
-  await client.query('INSERT INTO ccl_knowledge_question_changes(project_id,space_id,question_id,at,round,question,asked_again,taken_by,nothing_found) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)',
+  await client.query('INSERT INTO ccl_knowledge_question_changes(project_id,space_id,question_id,at,round,question,asked_again,taken_by,nothing_found,passed_by) SELECT $1,$2,$3,$4::timestamptz,$5::integer,$6::jsonb,$7::jsonb,$8::text,$9::jsonb,passed_by FROM ccl_knowledge_questions WHERE project_id=$1 AND space_id=$2 AND id=$3',
     [...scoped(context),question.id,at,round,question,askedAgain??null,takenBy??null,nothingFound??null]);
 }
 /**
@@ -111,6 +111,12 @@ export async function takeBack(client:PoolClient,context:ReadContext,clocks:Cloc
     await handedOver(client,context,row,time.now.toISOString(),{round});
 }
 
+/** This question and all that say what they are about, as each change left them, in the order they were written. A question about nothing hangs nowhere on a map. */
+export async function questionHistory(client:Pick<PoolClient,'query'>,args:readonly string[],{questionId,asOf}:{questionId:string;asOf:string|null}):Promise<Stood<Question>[]>{
+  return (await client.query<{at:Date;question:Question}>(`SELECT at,question FROM ccl_knowledge_question_changes
+    WHERE ${here} AND ($3::timestamptz IS NULL OR at<=$3::timestamptz) AND (question_id=$4 OR question->'about'<>'[]'::jsonb) ORDER BY seq`,[...args,asOf,questionId])).rows.map(({at,question})=>({at:at.toISOString(),value:question}));
+}
+
 /** Every write holds the project row lock taken by the writer authority check, so two takers are served one after the other. */
 export function createPgQuestions(pool:Pool,options:{writerGrant:KnowledgeWriterGrant;now?:()=>Date;realNow?:()=>number}):QuestionPort{
   const clocks=()=>read(options);
@@ -162,12 +168,13 @@ export function createPgQuestions(pool:Pool,options:{writerGrant:KnowledgeWriter
         const served=self&&Number((await client.query(`SELECT count(DISTINCT question_id) AS n FROM ccl_knowledge_question_changes
           WHERE ${here} AND round=$3 AND question->>'lane'='self' AND question->>'state'='taken'`,[...args,self.round])).rows[0].n);
         const lanes=self&&served!>=self.perRound?LANE_ORDER.filter(lane=>lane!=='self'):LANE_ORDER;
-        // Never one that this taker cannot do, and one that they looked for in vain only when there is no other.
-        const question=canTake(request.can)?(await client.query<{question:Question}>(`SELECT question FROM ccl_knowledge_questions
+        // Never one that this taker cannot do, and one that they looked for in vain only when there is no other. Of those, the one they have not had for longest, or they would get the first of them for ever.
+        const question=canTake(request.can)?(await client.query<{question:Question}>(`SELECT question FROM ccl_knowledge_questions q
           WHERE ${here} AND question->>'state'='waiting' AND question->>'lane'=ANY($3) AND passed_by->>$4::text IS DISTINCT FROM 'cannot_do'
-          ORDER BY passed_by->>$4::text IS NOT NULL,array_position($3::text[],question->>'lane'),
+          ORDER BY passed_by->>$4::text IS NOT NULL,CASE WHEN passed_by->>$4::text IS NOT NULL THEN (SELECT max(c.seq) FROM ccl_knowledge_question_changes c
+              WHERE c.project_id=q.project_id AND c.space_id=q.space_id AND c.question_id=q.id AND c.taken_by=$5 AND c.question#>>'{lease,takenBy}'=$6) END,array_position($3::text[],question->>'lane'),
             (question->>'impact')::int DESC,(question->>'uncertainty')::float8/(question->>'costEstimate')::float8 DESC,
-            seq LIMIT 1`,[...args,lanes,holder])).rows[0]?.question:undefined;
+            seq LIMIT 1`,[...args,lanes,holder,context.principal.id,request.taker])).rows[0]?.question:undefined;
         if(!question)return {questionId:null,leaseId:null};
         const leaseId=randomUUID(),held={takenBy:request.taker,expiresAt:new Date(time.real.getTime()+request.leaseSeconds*1000).toISOString()};
         await save(client,context,moveQuestion(question,'taken',held),time.now.toISOString(),{leaseId,holder,takenBy:context.principal.id,...self?{round:self.round}:{}});
@@ -186,7 +193,10 @@ export function createPgQuestions(pool:Pool,options:{writerGrant:KnowledgeWriter
       const known=!!row&&(held||mayRead||!!(await client.query(`SELECT 1 FROM ccl_knowledge_question_changes WHERE ${here} AND question_id=$3 AND taken_by=$4 LIMIT 1`,[...scoped(context),questionId,principalId])).rowCount);
       if(!known)throw new KnowledgeError('QUESTION_UNKNOWN','There is no such question here',404);
       const {question}=row,taker=held?question.lease?.takenBy??null:null,words={why,searched,note,taker,principalId};
-      if(leaseId===null){await record(client,context,question,at,null,{nothingFound:words});return question;}
+      if(leaseId===null){
+        // An answer got lost, the lease had ended by then, and the same words come once more without it.
+        const kept=(await client.query(`SELECT 1 FROM ccl_knowledge_question_changes WHERE ${here} AND question_id=$3 AND nothing_found@>$4 AND nothing_found->'searched'=$4::jsonb->'searched' LIMIT 1`,[...scoped(context),questionId,{why,searched,note,principalId}])).rowCount;
+        if(!kept)await record(client,context,question,at,null,{nothingFound:words});return question;}
       if(taker===null)throw new KnowledgeError('QUESTION_LEASE_INVALID','This lease does not hold the question, or has ended; send what was searched for without it, and it is kept',409);
       const who=takerKey(principalId,taker),counts=countsOf(row),passedBy={...counts.passedBy,[who]:why};
       // With a source handed in, that source says whether there was anything new, and saying "nothing more" is not a second round.
@@ -194,8 +204,9 @@ export function createPgQuestions(pool:Pool,options:{writerGrant:KnowledgeWriter
       const {question:next,...after}=backWithNothing(question,counts,why,who);
       return save(client,context,next,at,{counts:after,nothingFound:words});
     }),
-    tried:async(context,questionId)=>(await pool.query<{at:Date;searched:string[];note:string}>(`SELECT at,nothing_found->'searched' AS searched,nothing_found->>'note' AS note
-      FROM ccl_knowledge_question_changes WHERE ${here} AND question_id=$3 AND nothing_found->>'why'='not_found' ORDER BY seq DESC LIMIT 20`,[...scoped(context),questionId]))
+    // Whoever says the same again takes no second place in it.
+    tried:async(context,questionId)=>(await pool.query<{at:Date;searched:string[];note:string}>(`SELECT max(at) AS at,nothing_found->'searched' AS searched,nothing_found->>'note' AS note
+      FROM ccl_knowledge_question_changes WHERE ${here} AND question_id=$3 AND nothing_found->>'why'='not_found' GROUP BY nothing_found->>'principalId',2,3 ORDER BY max(seq) DESC LIMIT 20`,[...scoped(context),questionId]))
       .rows.map(({at,searched,note})=>({searched,note,at:at.toISOString()})),
     settle:(context,questionId,leaseId,to,extra)=>write(context,async client=>{
       const time=clocks();await releaseExpired(client,context,time);
@@ -218,12 +229,16 @@ export function createPgQuestions(pool:Pool,options:{writerGrant:KnowledgeWriter
       }catch{throw new KnowledgeError('INVALID_CURSOR','Cursor does not match this space, purpose and time',400);}
       if((await pool.query(`SELECT 1 ${due} LIMIT 1`,[...args,time.real])).rowCount)await write(context,client=>releaseExpired(client,context,time));
       // Order of arrival: a question asked while someone is paging lands after every page already read.
-      const rows=(await pool.query<{seq:string;question:Question}>(`SELECT q.seq,c.question FROM ccl_knowledge_questions q JOIN LATERAL(
-          SELECT question FROM ccl_knowledge_question_changes WHERE project_id=q.project_id AND space_id=q.space_id AND question_id=q.id
-            AND ($3::timestamptz IS NULL OR at<=$3) ORDER BY seq DESC LIMIT 1) c ON true
+      const rows=(await pool.query<{seq:string;question:Question;passed_by:PassedBy;note:string|null;said_at:Date|null}>(`SELECT q.seq,c.question,c.passed_by,s.note,s.at AS said_at FROM ccl_knowledge_questions q JOIN LATERAL(
+          SELECT question,passed_by FROM ccl_knowledge_question_changes WHERE project_id=q.project_id AND space_id=q.space_id AND question_id=q.id
+            AND ($3::timestamptz IS NULL OR at<=$3) ORDER BY seq DESC LIMIT 1) c ON true LEFT JOIN LATERAL(
+          SELECT nothing_found->>'note' AS note,at FROM ccl_knowledge_question_changes WHERE project_id=q.project_id AND space_id=q.space_id AND question_id=q.id
+            AND nothing_found->>'why'='cannot_do' AND ($3::timestamptz IS NULL OR at<=$3) ORDER BY seq DESC LIMIT 1) s ON true
         WHERE q.project_id=$1 AND q.space_id=$2 AND q.seq>$4 ORDER BY q.seq LIMIT $5`,[...args,asOf??null,after,limit+1])).rows;
       const page=rows.slice(0,limit);
-      return {questions:page.map(row=>row.question),nextCursor:rows.length>limit?Buffer.from(JSON.stringify({binding,after:page.at(-1)!.seq})).toString('base64url'):null};
+      const turnedDown=page.flatMap(({question,passed_by,note,said_at})=>{const takers=Object.keys(stillCannot(passed_by)).length;
+        return question.state==='waiting'&&takers&&note&&said_at?[{questionId:question.id,takers,note,at:said_at.toISOString()}]:[];});
+      return {questions:page.map(row=>row.question),turnedDown,nextCursor:rows.length>limit?Buffer.from(JSON.stringify({binding,after:page.at(-1)!.seq})).toString('base64url'):null};
     },
   };
 }

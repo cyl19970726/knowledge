@@ -19,7 +19,7 @@ export const DEFAULT_COST_ESTIMATE=5;
 export const DRY_ROUNDS=2;
 /** A question whose digesting ended without a word this many times in a row is put aside, for a person to look at. */
 export const LOST_DIGESTS=3;
-/** So many different takers have to say that they cannot do a question before it is put aside, for a person to look at. */
+/** So many different identities have to say that they cannot do a question before it is put aside, for a person to look at. */
 export const ENOUGH_CANNOT=3;
 /** Lanes in the order they are served. */
 export const LANE_ORDER:readonly Lane[]=['fix','person','self'];
@@ -120,7 +120,8 @@ export function backWithNothing(question:Question,counts:Counts,why:NothingFound
   if(why==='not_found')return afterRound(question,{...counts,passedBy},false);
   return cannotBeDone(passedBy)?{...counts,question:moveQuestion(question,'parked'),passedBy:{}}:{...counts,question:moveQuestion(question,'waiting'),passedBy};
 }
-export const cannotBeDone=(passedBy:PassedBy):boolean=>Object.keys(stillCannot(passedBy)).length>=ENOUGH_CANNOT;
+/** Identities are counted, not names. One that has many helpers is one, whatever names it gives them, or it could put aside by itself what a person asked. */
+export const cannotBeDone=(passedBy:PassedBy):boolean=>new Set(Object.keys(stillCannot(passedBy)).map(key=>(JSON.parse(key) as [string,string])[0])).size>=ENOUGH_CANNOT;
 /** Whether whoever asks again is a person, or found something wrong. The library only wondering again raises nothing. */
 export const asksInEarnest=(from:Origin):boolean=>LANE_OF_ORIGIN[from]!=='self';
 /** Every question today is one to find something out for. Whoever can only write reports has nothing to write yet. */

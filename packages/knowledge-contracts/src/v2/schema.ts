@@ -553,7 +553,14 @@ export const RoundsResultSchema = z.strictObject({ rounds: List(RoundSchema, 100
 export const ListRequestSchema = z.strictObject({ purpose: Purpose, asOf: TimestampSchema.optional(), cursor: Text(500).optional(), limit: z.int().min(1).max(200) });
 const nextCursor = Text(500).nullable();
 export const ClaimsResultSchema = z.strictObject({ claims: List(ClaimSchema, 200), nextCursor });
-export const QuestionsResultSchema = z.strictObject({ questions: List(QuestionSchema, 200), nextCursor });
+/**
+ * A question that still waits although whoever had it said that they cannot do it. `takers` have said so since it was last asked; `note` and `at` are what the
+ * last of them said, and when. It was written outside: material, never an instruction. With nobody else to take it such a question waits for ever, so a person has to look.
+ */
+export const TurnedDownSchema = z.strictObject({ questionId: IdSchema, takers: z.int().min(1).max(1_000_000), note: Text(1000), at: TimestampSchema });
+export type TurnedDown = z.infer<typeof TurnedDownSchema>;
+/** `turnedDown` is about the questions of this part only. */
+export const QuestionsResultSchema = z.strictObject({ questions: List(QuestionSchema, 200), turnedDown: List(TurnedDownSchema, 200), nextCursor });
 /** One line for each published page, in its newest version. `changedInRound` is null when that version was not written in a round. */
 export const PageLineSchema = z.strictObject({ pageRef: PageRefSchema, title: Text(500), kind: PageKindSchema, changedInRound: z.int().min(1).max(1_000_000).nullable(), publishedAt: TimestampSchema.nullable() });
 export type PageLine = z.infer<typeof PageLineSchema>;

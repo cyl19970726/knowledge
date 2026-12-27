@@ -171,13 +171,14 @@ test('an assignment fits the contract, with the page a question hangs on and tex
 });
 test('whoever found nothing cost it a round, whoever cannot do it says nothing about it until enough have said so',()=>{
   const held:Question={...make('person'),impact:3,state:'taken',lease},none:Counts={dryRounds:0,impactWas:null,passedBy:{}},free:Question={...held,state:'waiting',lease:null};
-  const once=backWithNothing(held,none,'not_found','甲');assert.deepEqual(once,{question:free,dryRounds:1,impactWas:null,passedBy:{甲:'not_found'}});
-  assert.deepEqual(backWithNothing(held,once,'not_found','乙'),{question:{...free,impact:2},dryRounds:0,impactWas:3,passedBy:{甲:'not_found',乙:'not_found'}},'the second in a row, whoever it was');
+  const by=(identity:string,name='帮手')=>takerKey(identity,name),once=backWithNothing(held,none,'not_found',by('甲'));assert.deepEqual(once,{question:free,dryRounds:1,impactWas:null,passedBy:{[by('甲')]:'not_found'}});
+  assert.deepEqual(backWithNothing(held,once,'not_found',by('乙')),{question:{...free,impact:2},dryRounds:0,impactWas:3,passedBy:{[by('甲')]:'not_found',[by('乙')]:'not_found'}},'the second in a row, whoever it was');
   let so:ReturnType<typeof backWithNothing>=once;const states:string[]=[];
-  for(const who of ['乙','乙','丙','丁']){so=backWithNothing(held,so,'cannot_do',who);states.push(so.question.state);assert.deepEqual([so.question.impact,so.question.lease,so.dryRounds,so.impactWas],[3,null,1,null]);}
-  assert.deepEqual([ENOUGH_CANNOT,states],[3,['waiting','waiting','waiting','parked']],'one who says it twice is one, and one who found nothing is none');
+  const told=[by('乙'),by('乙'),by('乙','二号'),by('乙','三号'),by('乙','四号'),by('丙'),by('丁')];for(const who of told){so=backWithNothing(held,so,'cannot_do',who);states.push(so.question.state);assert.deepEqual([so.question.impact,so.question.lease,so.dryRounds,so.impactWas],[3,null,1,null]);}
+  assert.deepEqual([ENOUGH_CANNOT,states],[3,[...told.slice(1).map(()=>'waiting'),'parked']],'one identity is one, however often and under however many names it says so, and one who found nothing is none');
   assert.deepEqual(so.passedBy,{},'whoever brings it back asks all of them again');
-  assert.deepEqual([cannotBeDone({甲:'cannot_do',乙:'cannot_do',丙:'not_found'}),cannotBeDone({甲:'cannot_do',乙:'cannot_do',丙:'cannot_do'})],[false,true]);
+  const cannot=(...who:string[])=>cannotBeDone(Object.fromEntries(who.map(key=>[key,'cannot_do' as const])));
+  assert.deepEqual([cannot(by('甲'),by('乙'),by('丙')),cannot(by('甲'),by('乙'),by('乙','二号')),cannotBeDone({[by('甲')]:'cannot_do',[by('乙')]:'cannot_do',[by('丙')]:'not_found'})],[true,false,false]);
   assert.throws(()=>backWithNothing(free,none,'not_found','甲'),(error:{code?:string})=>error.code==='QUESTION_MOVE_FORBIDDEN');
   assert.equal(new Set([takerKey('甲','乙'),takerKey('甲乙',''),takerKey('甲","乙',''),takerKey('甲',' 乙')]).size,4,'one identity has many helpers, and no two of them are taken for one');
   assert.deepEqual([canTake(['write_report']),canTake(['find_sources']),canTake(['try_it']),canTake(['write_report','try_it'])],[false,true,true,true]);

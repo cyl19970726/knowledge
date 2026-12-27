@@ -74,7 +74,7 @@ dbTest('v2 routes: nothing without a grant, contract shapes, idempotent writes, 
       const asked=(await send('person','putQuestion',draft(' 合成： 轻土够吗？','person'),{key:key()})).body.data;
       assert.equal(asked.merged,true);assert.deepEqual(asked.question,{...made.question,from:'person',lane:'person'});
 
-      assert.deepEqual((await send('worker','questions',list,{space:'synthetic-other-space'})).body.data,{questions:[],nextCursor:null});
+      assert.deepEqual((await send('worker','questions',list,{space:'synthetic-other-space'})).body.data,{questions:[],turnedDown:[],nextCursor:null});
       assert.deepEqual((await send('worker','takeQuestion',want(),{key:key(),space:'synthetic-other-space'})).body.data,{assignment:null});
       assert.equal((await send('worker','putQuestion',draft('合成：轻土够吗'),{key:key(),space:'synthetic-other-space'})).body.data.merged,false,'only questions of one space merge');
       const wrong=async(from:string)=>send('person','putQuestion',{...draft('合成：这句不对',from),wrongClaim:{id:randomUUID(),version:randomUUID()}},{key:key(),space:'synthetic-other-space'}),kept=async()=>(await send('worker','questions',list,{space:'synthetic-other-space'})).body.data.questions.length,before=await kept();
@@ -241,7 +241,7 @@ dbTest('nothing found is a round without anything new, and the words of it are t
     clock.at+=2*MINUTE;assert.deepEqual((await take(finder))!.tried.map(item=>item.searched[0]),Array.from({length:20},(_,index)=>`第 ${19-index} 回`),'no more than the contract has room for');
   });
 });
-dbTest('whoever cannot do a question does not get it again, and when three cannot it is put aside',{timeout:90_000},async()=>{
+dbTest('whoever cannot do a question does not get it again, and when three identities cannot it is put aside',{timeout:90_000},async()=>{
   await withLibrary(async({pool,clock,context,questions})=>{
     const {internal}=questions,as=(id:string):CapabilityContext=>({...context,principal:{...context.principal,id},authorization:{...context.authorization,actions:['questions:take']}});
     const take=async(id:string,taker:string)=>(await questions.takeQuestion(as(id),want({taker}),randomUUID())).assignment;
@@ -250,14 +250,52 @@ dbTest('whoever cannot do a question does not get it again, and when three canno
       return questions.nothingFound(as(id),{questionId:question.id,leaseId:lease.id,why:'cannot_do',searched:[],note:'合成：我出不了门'},randomUUID());};
     assert.deepEqual(await refuse('synthetic-a','甲'),question,'as it was');assert.equal(await take('synthetic-a','甲'),null);
     assert.equal((await questions.takeQuestion(as('synthetic-b'),{...want({taker:'甲'}),can:['write_report']},randomUUID())).assignment,null,'there is no report to write yet');
-    assert.deepEqual(await refuse('synthetic-a','乙'),question,'another helper of the same identity');
+    // One identity cannot put aside what somebody asked, whatever names it gives. None of those names gets it again, and another one does.
+    for(const taker of ['乙','丙'])assert.deepEqual(await refuse('synthetic-a',taker),question,'another helper of the same identity');for(const taker of ['甲','乙','丙'])assert.equal(await take('synthetic-a',taker),null);
+    assert.deepEqual(await refuse('synthetic-b','甲'),question);
     clock.at+=1000;const {question:other}=await internal.put(context,seedOf('合成：谁都能做的',{impact:1}));assert.equal((await take('synthetic-a','甲'))!.question.id,other.id);
-    assert.equal((await refuse('synthetic-b','甲')).state,'parked');assert.equal(await take('synthetic-c','丙'),null);
+    assert.equal((await refuse('synthetic-c','甲')).state,'parked');assert.equal(await take('synthetic-d','丁'),null);
     assert.deepEqual((await pool.query('SELECT dry_rounds,passed_by FROM ccl_knowledge_questions WHERE id=$1',[question.id])).rows,[{dry_rounds:0,passed_by:{}}]);
     assert.equal((await internal.put(context,seedOf('合成：要去现场看的'))).question.state,'parked');
     assert.equal((await internal.put(context,seedOf('合成：要去现场看的',{from:'person'}))).question.state,'waiting');assert.equal((await take('synthetic-a','甲'))!.question.id,question.id,'a person wants to know, so everybody is asked again');
     assert.deepEqual((await pool.query('SELECT nothing_found->>\'why\' AS why,nothing_found->>\'taker\' AS taker,nothing_found->>\'principalId\' AS who FROM ccl_knowledge_question_changes WHERE nothing_found IS NOT NULL ORDER BY seq')).rows,
-      [['synthetic-a','甲'],['synthetic-a','乙'],['synthetic-b','甲']].map(([who,taker])=>({why:'cannot_do',taker,who})),'who said so is kept');
+      [['synthetic-a','甲'],['synthetic-a','乙'],['synthetic-a','丙'],['synthetic-b','甲'],['synthetic-c','甲']].map(([who,taker])=>({why:'cannot_do',taker,who})),'who said so is kept');
+  });
+});
+dbTest('those who looked in vain for all of them get each in its turn, and words that come twice are kept once',{timeout:90_000},async()=>{
+  await withLibrary(async({pool,clock,context,questions})=>{
+    const {internal}=questions,as=(id:string):CapabilityContext=>({...context,principal:{...context.principal,id},authorization:{...context.authorization,actions:['questions:take']}}),finder=as('synthetic-finder'),helper=as('synthetic-helper');
+    const take=async(who:CapabilityContext,taker='甲')=>(await questions.takeQuestion(who,want({taker}),randomUUID())).assignment!;
+    const say=(who:CapabilityContext,questionId:string,leaseId:string|null,word:string)=>questions.nothingFound(who,{questionId,leaseId,why:'not_found',searched:[word,'合成的词'],note:'合成：没有'},randomUUID());
+    const ids:string[]=[];for(const text of ['合成：头一道','合成：第二道','合成：第三道'])ids.push((await internal.put(context,seedOf(text,{impact:3}))).question.id);
+    const got:string[]=[];for(let index=0;index<9;index++){const {question,lease}=await take(finder);got.push(question.id);await say(finder,question.id,lease.id,`第 ${index} 回`);clock.at+=1000;}
+    assert.deepEqual(got,[...ids,...ids,...ids],'not the first of them over and over');
+    assert.equal((await take(finder,'乙')).question.id,ids[0],'to another helper all of them are new');
+    // The answer to these words got lost, the lease was over by then, and they come once more without it.
+    const [id]=[ids[1]!],length=async()=>(await historyOf(pool,id)).length,before=await length();
+    await say(finder,id,null,'第 1 回');assert.equal(await length(),before);await say(finder,id,null,'迟来的');await say(finder,id,null,'迟来的');assert.equal(await length(),before+1);await say({...helper,authorization:{...helper.authorization,actions:['questions:take','questions:read']}},id,null,'迟来的');assert.equal(await length(),before+2,'somebody else has looked as well');
+    // Under a lease of its own it is one more round, and still one line to read.
+    const mine=await take(helper);assert.equal(mine.question.id,ids[1]);await say(helper,id,mine.lease.id,'迟来的');clock.at+=1000;
+    assert.equal((await take(helper,'丙')).question.id,ids[2],'the other one has sunk to the lowest by now');const {question,tried}=await take(helper,'丙');assert.equal(question.id,id);assert.deepEqual(tried.map(item=>item.searched[0]),['迟来的','迟来的','第 7 回','第 4 回','第 1 回']);
+  });
+});
+dbTest('a question that waits although those who had it cannot do it is there for a person to see',{timeout:90_000},async()=>{
+  await withLibrary(async({clock,context,questions})=>{
+    const {internal}=questions,as=(id:string):CapabilityContext=>({...context,principal:{...context.principal,id},authorization:{...context.authorization,actions:['questions:take']}}),T=clock.at;
+    const {question}=await internal.put(context,seedOf('合成：要去现场看的',{from:'person',impact:3}));await internal.put(context,seedOf('合成：谁都能做的',{impact:1}));
+    const list=async(over:{asOf?:string;limit?:number;cursor?:string}={})=>questions.questions(context,{purpose:context.purpose,limit:50,...over}),told=async(over={})=>(await list(over)).turnedDown,when=(minutes:number)=>new Date(T+minutes*MINUTE).toISOString();
+    const refuse=async(id:string,taker:string,note:string)=>{clock.at+=MINUTE;const {assignment}=await questions.takeQuestion(as(id),want({taker}),randomUUID());assert.equal(assignment!.question.id,question.id);
+      return questions.nothingFound(as(id),{questionId:question.id,leaseId:assignment!.lease.id,why:'cannot_do',searched:[],note},randomUUID());};
+    assert.deepEqual(await told(),[]);await refuse('synthetic-a','甲','合成：我出不了门');await refuse('synthetic-a','乙','合成：我也出不了门');
+    const line={questionId:question.id,takers:2,note:'合成：我也出不了门',at:when(2)};assert.deepEqual(await told(),[line]);
+    assert.deepEqual([await told({asOf:when(1)}),await told({asOf:when(0)})],[[{...line,takers:1,note:'合成：我出不了门',at:when(1)}],[]],'as it stood');
+    const first=await list({limit:1});assert.deepEqual([first.turnedDown,(await list({limit:1,cursor:first.nextCursor!})).turnedDown],[[line],[]],'only about the questions of that part');
+    // Somebody who has it now, or nobody any more once it is put aside, and nobody again when a person asks anew.
+    clock.at+=MINUTE;const {assignment}=await questions.takeQuestion(as('synthetic-b'),want({taker:'甲'}),randomUUID());assert.deepEqual(await told(),[]);
+    await questions.nothingFound(as('synthetic-b'),{questionId:question.id,leaseId:assignment!.lease.id,why:'cannot_do',searched:[],note:'合成：我不会'},randomUUID());assert.deepEqual((await told()).map(item=>[item.takers,item.note]),[[3,'合成：我不会']]);
+    assert.equal((await refuse('synthetic-c','甲','合成：我不行')).state,'parked');assert.deepEqual(await told(),[]);
+    await internal.put(context,seedOf('合成：要去现场看的',{from:'person'}));assert.deepEqual([(await list()).questions[0]!.state,await told()],['waiting',[]]);
+    await refuse('synthetic-a','甲','合成：还是出不了门');assert.deepEqual((await told()).map(item=>[item.takers,item.note]),[[1,'合成：还是出不了门']]);
   });
 });
 dbTest('what a question was worth comes back when a person asks again, also after it was put aside or answered',{timeout:90_000},async()=>{
