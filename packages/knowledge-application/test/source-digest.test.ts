@@ -141,19 +141,27 @@ test('what came back as it was is looked at again when what it leans on was mend
 });
 test('what is wrong with a claim itself stays wrong when only what it leans on was mended',async()=>{
   const better=fact({text:'新吊机还要等两年'}),says_=(at:string,quote:string)=>({what:`${at||'哪里都没有'} 说的不是这样`,at:at||'S1 p2',quote,changeTo:'改'}) as Verdict['mustFix'][number],below=says_('S1 p2','要等两年');
-  const turn=async(top:ProposedClaim,wrong:Verdict['mustFix'],over:Partial<Verdict>={})=>{const all=library({proposal:{claims:[fact(),top]},mended:{claims:[better,top]},reviews:[()=>[flawed('n1'),says(top.id,{verdict:'fix',mustFix:wrong,...over})]]}),{submissions,notes}=await all.run();
-    return {in:submissions.map(item=>item.id),second:all.asked.review[1].claims.map((claim:any)=>claim.id),person:notes.filter(note=>note.kind==='needs_person').map(note=>[(note.detail as any).claim.id,(note.detail as any).problems.map((problem:any)=>problem.what)]),aside:notes.filter(note=>/底下那条改过了/.test(note.text)).map(note=>(note.detail as any).problems.map((problem:any)=>problem.what))};};
+  const turn=async(top:ProposedClaim,wrong:Verdict['mustFix'],base:Verdict['mustFix']=[below],mended=better)=>{const all=library({proposal:{claims:[fact(),top]},mended:{claims:[mended,top]},reviews:[()=>[says('n1',{verdict:'fix',mustFix:base}),says(top.id,{verdict:'fix',mustFix:wrong})]]}),{submissions,notes}=await all.run();
+    return {in:submissions.map(item=>item.id),second:all.asked.review[1].claims.map((claim:any)=>claim.id),person:notes.filter(note=>note.kind==='needs_person').map(note=>[(note.detail as any).claim.id,(note.detail as any).problems.map((problem:any)=>problem.what)]),aside:notes.filter(note=>/底下那条也因为同一段被挑过，改过了/.test(note.text)).map(note=>(note.detail as any).problems.map((problem:any)=>problem.what))};};
   const own=(...what:string[])=>({in:['n1'],second:['n1'],person:[['n2',what]],aside:[]});
-  assert.deepEqual(await turn(explained(),[below]),{in:['n1','n2'],second:['n1','n2'],person:[],aside:[['S1 p2 说的不是这样']]},'that passage is under n1, and n1 was mended; what was said is written down');
+  assert.deepEqual(await turn(explained(),[below]),{in:['n1','n2'],second:['n1','n2'],person:[],aside:[['S1 p2 说的不是这样']]},'n1 was sent back over that passage as well, and was mended; what was said is written down');
   assert.deepEqual(await turn(explained({supports:['S1 p1']}),[says_('S1 p1','停了两天')]),own('S1 p1 说的不是这样'),'its own passage');
   assert.deepEqual(await turn(explained({supports:['S1 p2']}),[below]),own('S1 p2 说的不是这样'),'it cites that passage as well');
   assert.deepEqual(await turn(explained({opposes:['S1 p2']}),[below]),own('S1 p2 说的不是这样'));
-  assert.deepEqual(await turn(explained(),[says_('S1 p3','改名叫新港')]),own('S1 p3 说的不是这样'),'neither of the two stands on that one');
+  assert.deepEqual(await turn(explained(),[says_('S1 p3','改名叫新港')]),own('S1 p3 说的不是这样'),'nobody said anything of that passage about n1');
   assert.deepEqual(await turn(explained(),[says_('','')]),own('哪里都没有 说的不是这样'),'nobody can tell where that would have to stand');
   assert.deepEqual(await turn(explained(),[below,says_('S1 p3','改名叫新港')]),own('S1 p2 说的不是这样','S1 p3 说的不是这样'),'one of them is enough, and a person reads both');
+  // What was mended beneath it is something else: the passage that it is wrong about says what it said before.
+  const reach=says_('S1 p1','停了两天'),widened=fact({scope:'西码头'});
+  for(const base of [[reach],[says_('','')]])assert.deepEqual(await turn(explained({text:'扩建要等三年'}),[below],base,widened),own('S1 p2 说的不是这样'),'n1 stands on that passage, but only its scope was sent back');
+  assert.deepEqual(await turn(explained({text:'扩建要等三年'}),[below],[reach,below],widened),{in:['n1','n2'],second:['n1','n2'],person:[],aside:[['S1 p2 说的不是这样']]},'sent back over both');
+  assert.deepEqual(await turn(explained(),[says_('S1 p3','改名叫新港')],[says_('S1 p3','改名叫新港')]),{in:['n1','n2'],second:['n1','n2'],person:[],aside:[['S1 p3 说的不是这样']]},'neither cites it, and both were wrong about it');
   // In between is one that nobody touched. What it stands on was not mended.
-  const middle=explained({supports:['S1 p3']}),top=explained({id:'n3',text:'工期也要等',because:['n2']}),three=async(at:string,quote:string)=>{const {submissions}=await library({proposal:{claims:[fact(),middle,top]},mended:{claims:[better,top]},reviews:[()=>[flawed('n1'),says('n2'),says('n3',{verdict:'fix',mustFix:[says_(at,quote)]})]]}).run();return submissions.map(item=>item.id);};
-  assert.deepEqual([await three('S1 p2','要等两年'),await three('S1 p3','改名叫新港')],[['n1','n2','n3'],['n1','n2']]);
+  const middle=explained({supports:['S1 p3']}),top=explained({id:'n3',text:'工期也要等',because:['n2']}),three=async(at:string,quote:string,base=below)=>{const {submissions}=await library({proposal:{claims:[fact(),middle,top]},mended:{claims:[better,top]},reviews:[()=>[says('n1',{verdict:'fix',mustFix:[base]}),says('n2'),says('n3',{verdict:'fix',mustFix:[says_(at,quote)]})]]}).run();return submissions.map(item=>item.id);};
+  assert.deepEqual([await three('S1 p2','要等两年'),await three('S1 p3','改名叫新港'),await three('S1 p2','要等两年',reach)],[['n1','n2','n3'],['n1','n2'],['n1','n2']]);
+  // Nor does the one in between mend anything when it was sent back itself and came back as it was.
+  const stubborn=explained({supports:['S1 p2']}),both=await library({proposal:{claims:[fact({supports:['S1 p1']}),stubborn,top]},mended:{claims:[fact({supports:['S1 p1'],scope:'西码头'}),stubborn,top]},reviews:[()=>[says('n1',{verdict:'fix',mustFix:[reach]}),...['n2','n3'].map(name=>says(name,{verdict:'fix',mustFix:[below]}))]]}).run();
+  assert.deepEqual([both.submissions.map(item=>item.id),both.notes.filter(note=>/原样交回来，没有改/.test(note.text)).map(note=>(note.detail as any).claim.id)],[['n1'],['n2','n3']]);
 });
 test('a claim that leans on one a person has to decide about waits for that, and is not given up',async()=>{
   const waits=(notes:{kind:string;text:string;detail:unknown}[])=>notes.filter(note=>note.text==='它靠的那条转给人了，等那条看完').map(note=>{const {claim,waitsFor,letThrough,against}=note.detail as any;return [note.kind,claim.id,waitsFor,letThrough,against.length];}),dropped=(notes:{kind:string;detail:unknown}[])=>notes.filter(note=>note.kind==='dropped').map(note=>(note.detail as any).claim.id);
@@ -408,7 +416,7 @@ test('whatever the models say, the ledger takes the whole batch',async t=>{
     right:Claim={...old(35,{kind:'forecast',supports:[cite(customs,'p1')],times:{happened:null,published:null,learned,due:'2026-05-30'},forecast:{lookAt:'吊机',where:'西码头',countsAsTrue:'到了',countsAsFalse:'没到',saidBy:'海关',saidOdds:null,ourOdds:null}}),state:'came_true'},onIt=old(36,{kind:'explanation',supports:[cite(customs,'p2')],because:[{id:right.id,version:right.version}]}),
     unseen=old(37,{supports:[cite(source(9,['别的']),'p1')],because:[{id:counted.id,version:counted.version}]}),far=old(38,{kind:'explanation',supports:[cite(customs,'p3')],because:[{id:unseen.id,version:unseen.version}]}),
     thinks=old(39,{kind:'view',view:{saidBy:'海关',saidIn:cite(customs,'p3')}}),held=[base,counted,above,arrow,right,onIt,unseen,far,thinks];
-  const labels=['S1 p1','S1 p2','S1 p3','S2 p1','S2 p2','S2 p3'],seen={claims:0,replaced:0,onIt:0,views:0,apart:0,twice:0,torn:0,lost:0,whole:0,earlier:0,stood:0,waits:0,lost_:0},refused=new Map<string,number>();
+  const labels=['S1 p1','S1 p2','S1 p3','S2 p1','S2 p2','S2 p3'],seen={claims:0,replaced:0,onIt:0,views:0,apart:0,twice:0,torn:0,lost:0,whole:0,earlier:0,stood:0,waits:0,lost_:0,mendedBelow:0},refused=new Map<string,number>();
   for(let seed=1;seed<=2_000;seed++){
     const {next,pick}=seededRandom(seed),odds=()=>next(1_000)/1_000,some=<T>(all:readonly T[],chance:number)=>all.filter(()=>odds()<chance),names=['n1','n2','n3','n4','n5'];
     const claimed=(name:string):ProposedClaim=>{const kind=pick(['fact','number','explanation','drives','view'] as const),at=pick(labels);
@@ -428,10 +436,12 @@ test('whatever the models say, the ledger takes the whole batch',async t=>{
       if(!name.startsWith('n')||step==='recheck'&&checkedAs(draft,round.asked.propose.desk).statedIn===null)continue;
       const last=round.said[step].filter(turn=>turn.asked.includes(name)).at(-1)!,known=names as string[];
       assert.deepEqual([last.value.filter(item=>item.claimId===name).length,last.misfits.filter(item=>item.id===name||item.id===null||!known.includes(item.id)).length],[1,0],`seed ${seed}: ${step} of ${name}`);}
-    // What a reviewer sent back and the writer did not touch is in the hands of a person. One that leans on others of the batch may be looked at again.
+    // What a reviewer sent back and the writer did not touch is in the hands of a person, unless something beneath it was sent back over the same passage and did change.
+    const beneath=(claim:ProposedClaim,met=new Set<string>()):Set<string>=>{for(const item of [claim,...[...proposals,...mended].filter(item=>item.id===claim.id)])for(const base of item.because)if(base.startsWith('n')&&!met.has(base)){met.add(base);const found=[...proposals,...mended].find(item=>item.id===base);if(found)beneath(found,met);}return met;};
+    const excused=(claim:ProposedClaim,at:string)=>[...beneath(claim)].some(base=>round.asked.mend.claims.some((sent:any)=>sent.claim.id===base&&sent.problems.some((problem:any)=>problem.at===at)&&!mended.includes(sent.claim)));
     if(!notes.some(note=>note.kind==='commands_in_source'&&(note.detail as string[]).includes('第二段')))for(const {claim,problems} of round.asked.mend?.claims??[]){
-      const back=mended.filter(item=>item.id===claim.id);if(back.length!==1||back[0]!==claim||!problems.some((problem:any)=>problem.what==='错'&&(!claim.because.some((base:string)=>base.startsWith('n'))||[...claim.supports,...claim.opposes].includes(problem.at))))continue;
-      seen.stood++;assert.deepEqual([submissions.some(item=>item.id===claim.id),notes.some(note=>note.kind==='needs_person'&&(note.detail as any).claim.id===claim.id)],[false,true],`seed ${seed}: ${claim.id} came back as it was`);}
+      const back=mended.filter(item=>item.id===claim.id);if(back.length!==1||back[0]!==claim||!problems.some((problem:any)=>problem.what==='错'&&([...claim.supports,...claim.opposes].includes(problem.at)||!excused(claim,problem.at))))continue;
+      seen.stood++;if(claim.because.some((base:string)=>base.startsWith('n')&&mended.some(item=>item.id===base&&!proposals.includes(item))))seen.mendedBelow++;assert.deepEqual([submissions.some(item=>item.id===claim.id),notes.some(note=>note.kind==='needs_person'&&(note.detail as any).claim.id===claim.id)],[false,true],`seed ${seed}: ${claim.id} came back as it was`);}
     // Nothing is given up only because a person has to decide about what it leans on.
     const asked_=(name:string)=>notes.some(note=>note.kind==='needs_person'&&(note.detail as any).claim.id===name);
     for(const {kind,text,detail} of notes as {kind:string;text:string;detail:any}[]){

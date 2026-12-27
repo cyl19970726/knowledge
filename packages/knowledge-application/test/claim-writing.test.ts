@@ -25,7 +25,7 @@ test('a quote counts when it stands in the passage letter by letter, spaces and 
 });
 test('a sentence is the same without its spaces and punctuation, but a number keeps what makes it that number',()=>{
   const all=['新吊机要等两年','新吊机要等两年。',' 新吊机，要等“两年”！','判断：新吊机要等两年','（新吊机要等两年）……'];assert.deepEqual(new Set(all.map(sentenceOf)),new Set(['新吊机要等两年']));
-  for(const [one,two] of [['涨了 1.5 倍','涨了 15 倍'],['涨了 -5%','涨了 5%'],['占 5%','占 5'],['2024-2025 年','20242025 年'],['新吊机要等两年','新吊机还要等两年']] as const)assert.notEqual(sentenceOf(one),sentenceOf(two));
+  for(const [one,two] of [['涨了 1.5 倍','涨了 15 倍'],['涨了 -5%','涨了 5%'],['亏了 -$5','亏了 $5'],['亏了 － ￥5 万','亏了 ￥5 万'],['差 –€5','差 €5'],['占 5%','占 5'],['2024-2025 年','20242025 年'],['新吊机要等两年','新吊机还要等两年']] as const)assert.notEqual(sentenceOf(one),sentenceOf(two));
   assert.equal(sentenceOf('等到 2026.'),sentenceOf('等到（2026）'),'at its edge it is punctuation again');
 });
 test('what a reviewer says counts only with words that are there; what does not count is no pass',()=>{

@@ -209,8 +209,8 @@ export function createSourceDigest(options:SourceDigestOptions){
     }
     /** What stood of all that was said of each claim. What speaks against a sentence still does when it comes back as another kind of claim: rather one too many contested, for a person. */
     const heard=new Map<string,{whole:string;problems:Problem[];sentence:string;against:Judgement['against'];
-      /** The passages it stood on, and those together with what it named against itself. */
-      grounds:string[];cites:string[]}>(),wholeOf=(proposed:ProposedClaim)=>plain(JSON.stringify({...proposed,text:sentenceOf(proposed.text)}));
+      /** Every passage it pointed at, for or against itself. */
+      cites:string[]}>(),wholeOf=(proposed:ProposedClaim)=>plain(JSON.stringify({...proposed,text:sentenceOf(proposed.text)}));
     const whatWasWrong=(problems:readonly Problem[])=>problems.map(problem=>({...problem,cite:problem.at===null?null:desk.cite(problem.at)}));
     const whereItStands=(against:Judgement['against'])=>against.map(({at,claim})=>({at,cite:desk.cite(at),old:(claim&&desk.claim(claim)?.version)??null}));
     /** The claims it leans on. The words of an old one lean on what they always did, whatever is written beside them. */
@@ -221,13 +221,13 @@ export function createSourceDigest(options:SourceDigestOptions){
     const wait=(proposed:ProposedClaim,bases:readonly string[],letThrough:boolean)=>askPerson(proposed,'它靠的那条转给人了，等那条看完',{waitsFor:bases,letThrough,against:whereItStands(heard.get(proposed.id)?.against??[])});
     /** Program first, then the reviewers. `sendBack` takes what does not hold. */
     async function check(claims:readonly ProposedClaim[],sendBack:(claim:ProposedClaim,problems:Problem[])=>void):Promise<void>{
-      // Claims that are not what was looked at before, or lean on such a one, and the passages on which those that changed had stood.
+      // Claims that are not what was looked at before, or lean on such a one, and the passages over which those that changed had been sent back.
       const ready:Item[]=[],renewed=new Map<string,ReadonlySet<string>>();
       for(const proposed of inOrder(claims)){
         const said=heard.get(proposed.id),asItWas=said?.whole===wholeOf(proposed),beneath=leaningOn(proposed).flatMap(base=>renewed.get(base)??[]);
-        if(!asItWas||beneath.length)renewed.set(proposed.id,new Set([...asItWas?[]:said?.grounds??[],...beneath.flatMap(passages=>[...passages])]));
-        // Told what is wrong with it, the writer sent it back as it was: neither of the two gets the last word. Only what was said about a passage that a claim
-        // beneath it stood on, and not it, may be mended by now, because that claim was.
+        if(!asItWas||beneath.length)renewed.set(proposed.id,new Set([...asItWas?[]:said?.problems.flatMap(({at})=>at??[])??[],...beneath.flatMap(passages=>[...passages])]));
+        // Told what is wrong with it, the writer sent it back as it was: neither of the two gets the last word. Only where a claim beneath it was sent back over
+        // the very same passage and has changed since, and it does not point at that passage itself, may that have mended it. Any other change beneath it has not.
         if(asItWas&&said.problems.some(({at})=>at===null||said.cites.includes(at)||!beneath.some(passages=>passages.has(at)))){
           askPerson(proposed,'审的人要它改，写的人原样交回来，没有改，要人看',{problems:whatWasWrong(said.problems),against:whereItStands(said.against)});continue;}
         const {bases,waits}=missingFrom(drafts,proposed);if(waits){wait(proposed,bases,asItWas&&!said.problems.length);continue;}
@@ -254,11 +254,11 @@ export function createSourceDigest(options:SourceDigestOptions){
       for(const item of ready){const {proposed,draft}=item,{id}=proposed,one=first.get(id)!,two=second.get(id),sentence=sentenceOf(draft.text),before=heard.get(id);
         const earlier=before?.against.filter(({at})=>!desk.distrusted(at))??[],kept=before?.sentence===sentence?earlier:[],{supports}=checkedAs(draft,desk),against=distinct([...kept,...one.against,...two?.against??[]]),
           problems=distinct([...one.problems,...two?.problems??[],...kept.flatMap(({at})=>supports.includes(at)?[bothWays(at,null)]:[])]);
-        heard.set(id,{whole:wholeOf(proposed),problems,sentence,against,grounds:labels(groundsOf(draft)),cites:labels([...groundsOf(draft),...draft.opposes,...draft.drives?.statedIn??[]])});
+        heard.set(id,{whole:wholeOf(proposed),problems,sentence,against,cites:labels([...groundsOf(draft),...draft.opposes,...draft.drives?.statedIn??[]])});
         const lost=earlier.filter(({at})=>!labels(draft.opposes).includes(at)&&!against.some(item=>item.at===at));
         if(lost.length)notes.push({kind:'void_finding',text:'上一回有这条反对，话改了，没再挂',detail:{claim:id,against:whereItStands(lost)}});
         if(before?.problems.length&&before.whole===wholeOf(proposed)&&!problems.length)
-          notes.push({kind:'void_finding',text:'上一回说的毛病引的是底下那条的段，底下那条改过了，这一回没人再提',detail:{claim:id,problems:whatWasWrong(before.problems)}});
+          notes.push({kind:'void_finding',text:'上一回说的毛病，底下那条也因为同一段被挑过，改过了，这一回没人再提',detail:{claim:id,problems:whatWasWrong(before.problems)}});
         if(problems.length){drafts.delete(id);
           sendBack(proposed,[...problems,...[...new Set(against.map(({at})=>at))].filter(at=>!supports.includes(at)).map(at=>({what:`${at} 和这句说反了，漏写了`,changeTo:'写进 opposes',at:null,quote:null}))]);continue;}
         if(one.outcome==='again'||two?.outcome==='again'){drafts.delete(id);askPerson(proposed,'审了两次，没有一次算得上放行，要人看',{against:whereItStands(against)});continue;}
