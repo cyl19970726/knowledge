@@ -2102,7 +2102,7 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 <tbody>
 <tr>
 <td><code>/put-question</code></td>
-<td>放一道题。问的是同一样东西、上一级也相同、只差空格、标点、大小写、全半角的，并成一道；会变意思的不并，像 GB 和 Gb、1.5 和 15、-5 和 5</td>
+<td>放一道题。问的是同一样东西、上一级也相同，字也一样的，并成一道。只放过三样：全半角、空白、句尾的问号句号叹号</td>
 <td><code>questions:write</code></td>
 <td>要</td>
 </tr>
@@ -2123,12 +2123,14 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 <ul>
 <li><strong>三条道</strong>：先“改错的”，再“人问的”，最后“自己想问的”。替人问（<code>from</code> 填 <code>person</code> 或 <code>chat</code>）的主体，身份得是人，不是人的要另有 <code>questions:ask-for-person</code>，没有就退 <code>QUESTION_ORIGIN_FORBIDDEN</code>。</li>
 <li><strong>同一条道里</strong>：先看影响大不大，一样大再比“没把握 ÷ 花多少”，再一样就先来先查。同一道题接连两圈没带来新东西，影响降一档，降到最低为止。</li>
-<li><strong>拿不准的不并</strong>：1.5 和 15、-$5 和 $5、16Gb 和 16GB、5 mW 和 5 MW、“停？电够吗”和“停电？够吗”都算两道。<code>about</code> 或 <code>parent</code> 不一样，字一样也算两道。并掉的那一道为什么问，记在底账里。</li>
+<li><strong>别的差一个字就是两道</strong>：大小写、中间的标点、正负号、单位都照原样比，1.5 和 15、16Gb 和 16GB、HBM3E 和 hbm3e 都算两道。并错了会丢一道，没并只是多查一次，所以程序不猜。空白连着的算一个，头尾的、挨着汉字的不算。只有“问的是什么东西”那一格的名字不分大小写，和库里别处认名字一样。<code>about</code> 或 <code>parent</code> 不一样，字一样也算两道。并掉的那一道为什么问，记在底账里。</li>
 <li><strong>又问了一遍</strong>：人问的，自己想问的那道挪到“人问的”。发现写错了、过期了、预测到期了，挪到“改错的”。已经答完、放下的，重新打开。库自己又想到一次，什么都不变。</li>
+<li><strong>说哪一句错了</strong>：<code>wrongClaim</code> 填那条判断的号和版本，题直接进“改错的”；没有就写 <code>null</code>，不能不写。只有 <code>from</code> 是 <code>person</code> 或 <code>chat</code> 的能填，指着不同判断的算两道。那条判断在不在，这一步还不核。</li>
 <li><strong>租约</strong>：租约号只在领题的回话里给，题上只写谁领着、到几点。过了期题自动放回去，拿旧租约再来退 <code>QUESTION_LEASE_INVALID</code>，换一个新的幂等键重新领。</li>
 <li><strong>消化</strong>：交回去以后有期限，等于一圈最多几次模型调用乘每次最长几秒，过了期题也自动放回去。</li>
 <li><strong>说哪一句错了</strong>：<code>wrongClaim</code> 填那条判断的号和版本，题直接进“改错的”。只有人能填，指着不同判断的算两道；没有这条判断，或者填的人看不到它，退 <code>CLAIM_UNKNOWN</code>。</li>
-<li><strong>带出来的页</strong>：题挂在某一页上，领的时候带上那页现在的正文，前提是领的人读得到。</li>
+<li><strong>带出来的页</strong>：题挂在某一页上，领的时候带上那页现在的正文，前提是领的人读得到。那页或者被说错的那句没读到，题照样给，<code>known</code> 空着，回话的 <code>warnings</code> 里说一句。</li>
+<li><strong>要不要原样再试</strong>：新口只有 503 的 <code>retryable</code> 是 <code>true</code>。409 是撞上了，不改点什么，再送一遍还是撞。</li>
 <li>账不改 epoch，不让任何页失效。</li>
 </ul>
 <h3 id="knowledge-onboarding--放原件读原件合同第二版开发工作树候选">放原件、读原件（合同第二版，开发工作树候选）</h3>
@@ -2161,7 +2163,7 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 <li><strong>现在只收原件</strong>。<code>what</code> 填 <code>report</code> 或 <code>withdraw</code>，退 <code>PUT_BACK_KIND_UNSUPPORTED</code>。只存地址的原件和调用者反馈切不成段，正文全是空白的没东西可读，都退 <code>PUT_BACK_TEXT_REQUIRED</code>。</li>
 <li><strong>存不下的字先拒</strong>：空字符、半个表情（落单的代理项）数据库存不下，退 <code>TEXT_NOT_STORABLE</code>，写明是哪一格、第几个字。老的登记接口也一样。</li>
 <li><strong>一起成一起败</strong>：核题、存原件、标题、特征在一个事务里。存好以后才起后面的活；后面的活没起来，回 <code>PUT_BACK_UNFINISHED</code>，<code>commitStatus</code> 是 <code>committed</code>，拿原来的键再送一次就补上。</li>
-<li><strong>同一份再送一次</strong>：同一个人、同一版、内容没变，<code>expectedSourceHead</code> 填现在这一版，只改标题和特征，不出新版本，不让任何页失效。发布者和日期也算特征，改了照收；没填的不算改。同一版的内容变了，退 <code>SOURCE_VERSION_CONFLICT</code>。</li>
+<li><strong>同一份再送一次</strong>：同一个人、内容没变，就回原来那一份，只改标题和特征，不出新版本，不让任何页失效。<code>expectedSourceHead</code> 填 <code>null</code> 也行，不用知道现在是哪一版。内容变了又没写现在是哪一版，退 <code>SOURCE_HEAD_CONFLICT</code>，话里写明现在是哪一版，只有放它的人听得到。改了发布者，<code>record.provenance</code> 里仍是当初报的，特征里才是新的。发布者和日期也算特征，改了照收；没填的不算改。同一版的内容变了，退 <code>SOURCE_VERSION_CONFLICT</code>。</li>
 <li><strong>送新的一版</strong>：靠着上一版的页要重新看，和老的登记接口一样。</li>
 <li><strong>特征记在谁名下</strong>：人填的，后来的模型和程序都改不动，别人再送一次也改不动。模型只能改自己填的，人可以改模型填的。没登记型号的智能体不能带特征，退 <code>FEATURE_MODEL_REQUIRED</code>。没采用的不会单说，读一次就看得到。</li>
 <li><strong>读不到的</strong>：没有这份、撤回了、不在读者名单里，回的都是同一句 <code>NOT_FOUND</code>。这一段是听另一份原件说的、而那一份读不到，<code>heardFrom</code> 就空着，<code>limitations</code> 里写“另有出处，你看不到”，不给它的号。</li>
@@ -3646,9 +3648,9 @@ make docs-knowledge-check
 <p>特征是语言、发布日期、发布者、指纹、种类、立场、提到了谁，和原话分开存：<code>ccl_knowledge_source_features</code> 存特征，<code>ccl_knowledge_source_heard_from</code> 存每一段是听谁说的。改它们不出新版本，不改 epoch，不让任何页失效。</p>
 <ul>
 <li>放原件的时候，程序只填自己算得出来的：语言和指纹。没把握的空着，等模型提议。</li>
-<li>发布者和日期是放原件的人报的，记在他名下：人放的记人，智能体放的记它的型号，模型以后能改。主体文件里没写清是谁的，记成 <code>undeclared</code>，也能改。没报的空着，不算有人填过。</li>
+<li>发布者和日期是放原件的人报的，记在他名下：人放的记人，智能体放的记它的型号，模型以后能改。服务放的记“程序”，模型改不动，只有人能改。主体文件里没写清是谁的，记成 <code>undeclared</code>，也能改。没报的空着，不算有人填过。</li>
 <li>提议要有 <code>sources:features</code> 这个权限动作，现有的主体配置都没带，要用的人单独加。模型盖不掉人填的，也盖不掉程序填实的；人填的要由身份是人的主体来写。没盖成的格子在返回的 <code>kept</code> 里。</li>
-<li>数独立来源按说话的人数，<strong>说不准就算查不到</strong>：同一个说话人写几份、名字换种写法都算一个，转述的算到原来那个人。照抄的几份先并成一份，几份说得不一样就算查不到。同一份原件的几个版本不会越加越多。有名字的说话人各算一个，只有他自己的原件或数据才算第一手。查不到的合起来最多加一个；它可能的那个人已经数过了，就不加。</li>
+<li>数独立来源按说话的人数，<strong>说不准就算查不到</strong>：同一个说话人写几份、名字换种写法都算一个，转述的算到原来那个人。照抄的几份先并成一份，几份说得不一样就算查不到。同一份原件的几个版本不会越加越多。有名字的说话人各算一个，可能是同一个人的只算一个，只有他自己的原件或数据才算第一手。查不到的合起来最多加一个；它可能的那个人已经数过了，就不加。</li>
 <li>现在只有里面的口，还没有 HTTP 接口。</li>
 </ul>
 <h2 id="knowledge-operations--修改文档后的检查">修改文档后的检查</h2>

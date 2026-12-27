@@ -33,6 +33,9 @@ export function sameSource(stored:SourceUpsert,sent:SourceUpsert):boolean{
   const frozen=({obtainedAt:_at,expectedSourceHead:_head,existingObjectId:_object,publisher:_publisher,publishedAt:_day,...rest}:SourceUpsert)=>digest(rest);
   return frozen(stored)===frozen(sent);
 }
+/** Whoever does not say which version they saw may only send what is there already. What their own side calls that version does not matter then. */
+export const sameWithoutVersion=(stored:SourceUpsert,sent:SourceUpsert):boolean=>
+  sameSource({...stored,externalIdentity:{...stored.externalIdentity,externalVersion:sent.externalIdentity.externalVersion}},sent);
 /** The ledger keeps the id of a lease beside the question, never in it. */
 export const leaseHolds=({lease}:Pick<Question,'lease'>,held:string|null,leaseId:string,now:Date):boolean=>lease!==null&&held===leaseId&&Date.parse(lease.expiresAt)>now.getTime();
 
@@ -47,7 +50,8 @@ export const createPutBack=(options:{port:LibrarySourcePort;onStored?:OnStored})
   // Neither is ever cut into passages, so nobody could read it back or cite it.
   if(source.custody.mode!=='managed_copy'||source.sourceKind==='caller_feedback')
     throw new KnowledgeError('PUT_BACK_TEXT_REQUIRED','A source for the library brings its own text; an address or feedback cannot be read back',422);
-  if(!/[^\s\p{C}\p{Default_Ignorable_Code_Point}]/u.test(source.custody.text))
+  // Private-use characters are somebody's letters: some PDFs come out in nothing else.
+  if(!/[^\s\p{Cc}\p{Cf}\p{Cs}\p{Cn}\p{Default_Ignorable_Code_Point}]/u.test(source.custody.text))
     throw new KnowledgeError('PUT_BACK_TEXT_REQUIRED','custody.text has nothing to read in it, only blanks',422);
   const sourceRef=await options.port.put(context,{title,source,features,questionId,leaseId},key);
   try{return {what,sourceRef,job:await options.onStored?.(context,{sourceRef,questionId,leaseId})??null};

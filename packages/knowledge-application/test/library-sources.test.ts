@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {SourceUpsertSchema,type SourceUpsert} from '@commerce/knowledge-contracts';
 import {PutBackRequestSchema,PutBackResultSchema,type PutBackRequest,type Source,type SourceFeatures} from '@commerce/knowledge-contracts/v2';
-import {createPutBack,createReadSource,fillKnown,leaseHolds,sameSource,type LibrarySourcePort,type OnStored,type SourcePutBack} from '../src/library-sources.ts';
+import {createPutBack,createReadSource,fillKnown,leaseHolds,sameSource,sameWithoutVersion,type LibrarySourcePort,type OnStored,type SourcePutBack} from '../src/library-sources.ts';
 import {UNDECLARED,firstFeatures,type FeatureAuthor} from '../src/source-features.ts';
 import type {Principal} from '../src/index.ts';
 import {createSourceApplication,type CapabilityContext} from '../src/sources.ts';
@@ -60,6 +60,10 @@ test('the same source is the same words from the same place, whenever it was fet
   assert.equal(sameSource(JSON.parse(JSON.stringify(stored)),source({obtainedAt:'2026-12-01T00:00:00.000Z',expectedSourceHead:id(2),existingObjectId:id(1)})),true);
   for(const over of [{publisher:null},{publishedAt:'2026-11-01T00:00:00.000Z'}])assert.equal(sameSource(stored,source(over)),true,'publisher and day are features');
   for(const over of [{limitations:[]},{author:'合成作者'},{custody:{mode:'managed_copy' as const,text:`${TEXT}。`}}])assert.equal(sameSource(stored,source(over)),false);
+  const later={externalIdentity:{...stored.externalIdentity,externalVersion:'合成的另一版'}};
+  assert.deepEqual([sameSource(stored,source(later)),sameWithoutVersion(stored,source(later))],[false,true],'what the sender calls the version matters only once a version is named');
+  for(const over of [{rightsPolicyRef:'synthetic-other'},{externalIdentity:{...stored.externalIdentity,externalObjectId:'合成的另一份'}},{custody:{mode:'managed_copy' as const,text:`${TEXT}。`}}])
+    assert.equal(sameWithoutVersion(stored,source(over)),false);
 });
 
 test('a lease holds only its own question, and only until it runs out',()=>{
@@ -87,8 +91,8 @@ test('only a source with its own words, from someone who may write it, reaches t
   for(const blank of [' \n\t','\u3000\u3000','\u200b\ufeff\n\u3164'])
     await assert.rejects(putBack(context(),handIn({source:source({custody:{mode:'managed_copy',text:blank}})}),'key'),(error:unknown)=>code('PUT_BACK_TEXT_REQUIRED',422)(error)&&/only blanks/.test((error as Error).message));
   assert.equal(seen.length,0);
-  for(const words of ['？！','\u{1f6a2}','a'])await putBack(context(),handIn({source:source({custody:{mode:'managed_copy',text:words}})}),'key');
-  await putBack(context(who('nobody')),handIn(),'key');assert.equal(seen.length,4,'a source on its own needs no name');seen.length=0;
+  for(const words of ['？！','\u{1f6a2}','a','\ue000\ue001'])await putBack(context(),handIn({source:source({custody:{mode:'managed_copy',text:words}})}),'key');
+  await putBack(context(who('nobody')),handIn(),'key');assert.equal(seen.length,5,'a source on its own needs no name');seen.length=0;
   const request=handIn({features:{mentions:[{name:'合成本处',pageRef:page}]},questionId:id(5),leaseId:id(6)});
   assert.deepEqual(PutBackResultSchema.parse(await putBack(context(),request,'key')),{what:'source',sourceRef:ref,job:null});
   assert.deepEqual([{what:'source',...seen[0]}],[request],'title, features, question and lease all go along');
