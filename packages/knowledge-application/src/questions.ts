@@ -15,7 +15,7 @@ type Lane=Question['lane'];
 /** Used until a model or a program says otherwise. */
 export const DEFAULT_UNCERTAINTY:Question['uncertainty']=3;
 export const DEFAULT_COST_ESTIMATE=5;
-/** After this many rounds in a row that brought nothing new, a question makes room for others. */
+/** After this many rounds in a row that brought nothing new, a question makes room for others. At the lowest impact it is put aside instead. */
 export const DRY_ROUNDS=2;
 /** A question whose digesting ended without a word this many times in a row is put aside, for a person to look at. */
 export const LOST_DIGESTS=3;
@@ -86,27 +86,41 @@ export function askAgain(question:Question,from:Origin):Question{
   const asked:Question=LANE_ORDER.indexOf(lane)<LANE_ORDER.indexOf(question.lane)?{...question,from:question.lane==='self'?from:question.from,lane}:question;
   return asked.state==='answered'||asked.state==='parked'?moveQuestion(asked,'waiting'):asked;
 }
-/** What the ledger remembers beside a question: how many rounds in a row brought nothing, and the impact it had before that lowered it. */
-export interface DryCount {dryRounds:number;impactWas:Question['impact']|null}
-/** Something new came up, or somebody asked again: the question is worth what it was worth before. */
-export const raiseAgain=(question:Question,{impactWas}:Pick<DryCount,'impactWas'>):Question=>impactWas===null?question:{...question,impact:impactWas};
-/** One more round is over and the question stays open. */
-export function afterRound(question:Question,{dryRounds,impactWas}:DryCount,foundNew:boolean):{question:Question}&DryCount{
-  if(foundNew)return {question:raiseAgain(question,{impactWas}),dryRounds:0,impactWas:null};
-  if(dryRounds+1<DRY_ROUNDS)return {question,dryRounds:dryRounds+1,impactWas};
-  return {question:{...question,impact:question.impact===3?2:1},dryRounds:0,impactWas:impactWas??question.impact};
-}
 /** Who handed a question back without a source since it was last worth asking, and why. By identity and name, for one identity may have many helpers. */
 export type PassedBy=Readonly<Record<string,NothingFound['why']>>;
+/** What the ledger remembers beside a question: how many rounds in a row brought nothing, the impact it had before that lowered it, and who passed it by. */
+export interface Counts {dryRounds:number;impactWas:Question['impact']|null;passedBy:PassedBy}
 export const takerKey=(principalId:string,taker:string):string=>JSON.stringify([principalId,taker]);
 /** Something new came up: it is worth another look, also to those who found nothing. What somebody cannot do they still cannot. */
 export const stillCannot=(passedBy:PassedBy):PassedBy=>Object.fromEntries(Object.entries(passedBy).filter(([,why])=>why==='cannot_do'));
-/** Looked and found nothing: that was a round without anything new. Not something this taker can do: that says nothing about the question, until enough of them have said it. */
-export function backWithNothing(question:Question,{passedBy,...dry}:DryCount&{passedBy:PassedBy},why:NothingFound['why'],who:string):{question:Question;passedBy:PassedBy}&DryCount{
-  const passed={...passedBy,[who]:why};
-  if(why==='not_found')return {...afterRound(moveQuestion(question,'waiting'),dry,false),passedBy:passed};
-  return {...dry,question:moveQuestion(question,Object.keys(stillCannot(passed)).length<ENOUGH_CANNOT?'waiting':'parked'),passedBy:passed};
+/** Something new came up, or somebody asked again: the question is worth what it was worth before. */
+export const raiseAgain=(question:Question,{impactWas}:Pick<Counts,'impactWas'>):Question=>impactWas===null?question:{...question,impact:impactWas};
+/** Something new for a question, wherever it stands. One that was put aside is asked again; one with an answer keeps it. */
+export const comeBack=(question:Question,counts:Counts):{question:Question}&Counts=>({question:raiseAgain(question.state==='parked'?moveQuestion(question,'waiting'):question,counts),dryRounds:0,impactWas:null,passedBy:stillCannot(counts.passedBy)});
+/** One more round is over for a question that was out, and it stays open. At the lowest it could sink no further and would be handed out for ever, so there it is put aside. */
+export function afterRound(question:Question,{dryRounds,impactWas,passedBy}:Counts,foundNew:boolean):{question:Question}&Counts{
+  const back=moveQuestion(question,'waiting'),was=impactWas??question.impact;
+  if(foundNew)return comeBack(back,{dryRounds,impactWas,passedBy});
+  if(dryRounds+1<DRY_ROUNDS)return {question:back,dryRounds:dryRounds+1,impactWas,passedBy};
+  if(question.impact===1)return {question:moveQuestion(question,'parked'),dryRounds:0,impactWas:was,passedBy:stillCannot(passedBy)};
+  return {question:{...back,impact:question.impact===3?2:1},dryRounds:0,impactWas:was,passedBy};
 }
+/**
+ * All that was handed in for a question has come to an end, and however much it was, that is one round. A source that could not be worked through leaves open
+ * whether there was anything in it, so without something new from another one it is no round; but a question to which that keeps happening is put aside.
+ */
+export function afterDigest(question:Question,{lostDigests,...counts}:Counts&{lostDigests:number},{foundNew,failed}:{foundNew:boolean;failed:boolean}):{question:Question;lostDigests:number}&Counts{
+  if(foundNew||!failed)return {...afterRound(question,counts,foundNew),lostDigests:0};
+  const lost=lostDigests+1,parked=lost>=LOST_DIGESTS;
+  return {...counts,question:moveQuestion(question,parked?'parked':'waiting'),lostDigests:lost,passedBy:parked?stillCannot(counts.passedBy):counts.passedBy};
+}
+/** Looked and found nothing: that was a round without anything new. Not something this taker can do: that says nothing about the question, until enough of them have said it. */
+export function backWithNothing(question:Question,counts:Counts,why:NothingFound['why'],who:string):{question:Question}&Counts{
+  const passedBy={...counts.passedBy,[who]:why};
+  if(why==='not_found')return afterRound(question,{...counts,passedBy},false);
+  return cannotBeDone(passedBy)?{...counts,question:moveQuestion(question,'parked'),passedBy:{}}:{...counts,question:moveQuestion(question,'waiting'),passedBy};
+}
+export const cannotBeDone=(passedBy:PassedBy):boolean=>Object.keys(stillCannot(passedBy)).length>=ENOUGH_CANNOT;
 /** Whether whoever asks again is a person, or found something wrong. The library only wondering again raises nothing. */
 export const asksInEarnest=(from:Origin):boolean=>LANE_OF_ORIGIN[from]!=='self';
 /** Every question today is one to find something out for. Whoever can only write reports has nothing to write yet. */

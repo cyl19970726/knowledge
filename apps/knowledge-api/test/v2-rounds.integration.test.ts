@@ -17,6 +17,9 @@ import {createKnowledgeApi,tokenSha256,type ApiPrincipal,type KnowledgeApi} from
 const url=readTestDatabase(),dbTest=url?test:test.skip,purpose='exploration_reading',T0=Date.parse('2026-11-20T00:00:00.000Z'),DAY=86_400_000;
 const COST:Cost={modelCalls:{state:'known',value:1},tokens:{state:'known',value:7},money:{state:'known',amount:0,currency:'USD',source:'synthetic'}};
 type Ports=typeof V2_PORTS;
+/** What a writer that found one new fact in this source would hand in. */
+const factFrom=(writer:CapabilityContext,sourceRef:KnowledgeRef,text:string,over:Partial<WrittenClaim>={}):WrittenClaim=>({text,kind:'fact',times:{happened:null,published:null,due:null},supports:[{sourceRef,passage:'p1'}],opposes:[],because:[],angles:[],scope:null,replaces:null,
+  proposedBy:{principalId:writer.principal.id,kind:'agent',model:LARGE},...over});
 const DONE={last:true,submissions:[],notes:[],unfinished:false};
 
 /**
@@ -231,8 +234,7 @@ dbTest('what could be used goes in, and the part is worked through once more',{t
 dbTest('a batch goes in together: what the gate turns away stays out with whatever leans on it, and a note says why',{timeout:90_000},async()=>{
   await withLibrary(null,async({port,keep,context,claims,pool,writerGrant,clock})=>{
     const writer=context('writer'),person=context('person'),sourceRef=await keep('合成的一段。\n\n合成的另一段。'),store=port();
-    const draft=(text:string,over:Partial<WrittenClaim>={}):WrittenClaim=>({text,kind:'fact',times:{happened:null,published:null,due:null},supports:[{sourceRef,passage:'p1'}],opposes:[],because:[],angles:[],scope:null,replaces:null,
-      proposedBy:{principalId:writer.principal.id,kind:'agent',model:LARGE},...over});
+    const draft=(text:string,over:Partial<WrittenClaim>={})=>factFrom(writer,sourceRef,text,over);
     const made=(id:string,value:WrittenClaim,model=SMALL):NamedSubmission=>({id,made:{id:randomUUID(),version:randomUUID()},draft:value,searchedAgainst:null,reviewedDraft:claimFingerprint(value,null),reviewedBy:{principalId:'library-reviewer',kind:'agent',model}});
     const good=made('n1',draft('站得住的')),bad=made('n2',draft('段号不对的',{supports:[{sourceRef,passage:'p9'}]})),above=(id:string,base:NamedSubmission)=>made(id,draft(`靠着${base.id}`,{kind:'explanation',supports:[],because:[base.made]})),leaning=above('n3',good);
     // Two dry rounds took the question down a step. Something new brings it back.
@@ -371,5 +373,48 @@ dbTest('when the connection that keeps others out breaks, the part is handed bac
     assert.deepEqual([script.seen.map(call=>call.step),await claims(),(await left(questionId)).items.map(item=>[item.job,item.state,item.reason])],[['read'],[],[[job!.id,'queued','LOCK_LOST']]]);
     assert.deepEqual([(await pool.query('SELECT failures FROM ccl_knowledge_digest_jobs')).rows,await holder()],[[{failures:0}],[]]);
     await api.rounds!.tick();await api.rounds!.idle();assert.deepEqual([(await claims()).length,(await left(questionId)).count,await holder()],[1,0,[]]);
+  });
+});
+
+dbTest('a question goes back in line once all that was handed in for it is worked through, and that is one round',{timeout:90_000},async()=>{
+  await withLibrary(null,async({pool,writerGrant,clock,real,context,port,keep})=>{
+    const store=port(),person=context('person'),writer=context('writer'),questions=createPgQuestions(pool,{writerGrant,now:()=>new Date(clock.at),realNow:()=>real.at});
+    const ask=async(text:string,impact:1|3)=>(await questions.put(person,{text,parent:null,about:[],from:'person',why:'synthetic',impact,impactWhy:'合成'},null)).question.id,first=await ask('合成的第一道？',3);
+    const take=async(taker='甲')=>await questions.take(person,{taker,can:['find_sources'],leaseSeconds:60},null),nothing=(leaseId:string)=>questions.nothingFound(person,{questionId:first,leaseId,why:'not_found',searched:['合成的词'],note:'合成：没有别的了'},randomUUID(),true);
+    const kept=new Map<string,KnowledgeRef>(),source=async(text:string)=>{const ref=kept.get(text)??await keep(text);kept.set(text,ref);return ref;},bring=async(text:string,leaseId:string)=>store.enqueue(person,{sourceRef:await source(text),questionId:first,leaseId});
+    const work=async(outcome:Partial<typeof DONE>|'never'={})=>{const task=(await store.next(writer))!;if(outcome==='never')await store.giveBack(writer.scope,task,'never','SYNTHETIC: synthetic');else await store.finish(writer,task,{...DONE,...outcome});return task;};
+    const stands=async(id=first)=>{const row=(await pool.query(`SELECT question->>'state' AS state,(question->>'impact')::int AS impact,dry_rounds,lost_digests,handed_in,found_new FROM ccl_knowledge_questions WHERE id=$1`,[id])).rows[0];return [row.state,row.impact,row.dry_rounds,row.lost_digests,row.handed_in.length,row.found_new];};
+    const history=async()=>(await pool.query<{at:Date;state:string;round:number|null}>(`SELECT at,question->>'state' AS state,round FROM ccl_knowledge_question_changes WHERE question_id=$1 ORDER BY seq`,[first])).rows.map(({at,state,round})=>[at.getTime()-T0,state,round]);
+    const news=async(text:string):Promise<Partial<typeof DONE>>=>{const value=factFrom(writer,await source('合成的底子。'),text);
+      return {submissions:[{id:'n1',made:{id:randomUUID(),version:randomUUID()},draft:value,searchedAgainst:null,reviewedDraft:claimFingerprint(value,null),reviewedBy:{principalId:'library-reviewer',kind:'agent',model:SMALL}}] as never};};
+
+    // Two sources, and "nothing more": one round without anything new, and not before the last of them is done.
+    const one=(await take())!;assert.deepEqual(await stands(),['taken',3,0,0,0,false]);
+    const again=await bring('合成一',one.lease.id);await bring('合成一',one.lease.id);await bring('合成二',one.lease.id);assert.deepEqual(await stands(),['taken',3,0,0,2,false]);
+    assert.equal((await nothing(one.lease.id)).state,'digesting');assert.deepEqual([await take('乙'),await stands()],[null,['digesting',3,0,0,2,false]]);
+    clock.at+=1000;await work();await work();assert.deepEqual(await stands(),['digesting',3,0,0,2,false],'the last one is done, and the next look sees it');
+    assert.equal(await store.next(writer),null);assert.deepEqual([await stands(),(await history()).at(-1)],[['waiting',3,1,0,0,false],[1000,'waiting',1]]);
+
+    // Whoever comes for another one is through with the first, but only by the same name. Something new in one of two is something new.
+    const two=(await take())!,second=await ask('合成的第二道？',1);await bring('合成三',two.lease.id);await bring('合成四',two.lease.id);
+    const other=(await take('乙'))!;assert.deepEqual([other.question.id,(await stands())[0]],[second,'taken']);
+    const third=await ask('合成的第三道？',1);assert.equal((await take())!.question.id,third);assert.deepEqual(await stands(),['digesting',3,1,0,2,false]);
+    await work(await news('合成：新的一句'));assert.deepEqual(await stands(),['digesting',3,0,0,2,true]);await work();assert.equal(await store.next(writer),null);assert.deepEqual(await stands(),['waiting',3,0,0,0,false]);
+    // One that is only held stays with whoever has it.
+    const three=(await take())!;assert.deepEqual([three.question.id,(await stands(third))[0]],[first,'taken']);
+
+    // The lease runs out on its own, and what came in under it still counts, dated by when it ran out and when the work was done.
+    await bring('合成五',three.lease.id);
+    const ended=clock.at+60_000-T0;clock.at+=90_000;real.at+=90_000;await work();assert.deepEqual(await stands(),['digesting',3,0,0,1,false]);clock.at+=5000;assert.equal(await store.next(writer),null);
+    assert.deepEqual([await stands(),(await history()).slice(-2).map(([at,state])=>[at,state])],[['waiting',3,1,0,0,false],[[ended,'digesting'],[clock.at-T0,'waiting']]]);
+
+    // Known sources bring nothing new and need no work. One that could not be worked through leaves open what was in it.
+    const four=(await take())!;assert.equal((await bring('合成一',four.lease.id)).id,again.id);assert.equal((await nothing(four.lease.id)).impact,2);assert.deepEqual(await stands(),['waiting',2,0,0,0,false]);
+    for(const [lost,state] of [[1,'waiting'],[2,'waiting'],[0,'parked']] as const){
+      const {lease}=(await questions.take(person,{taker:`合成${lost}`,can:['find_sources'],leaseSeconds:60},null))!;await bring('合成六',lease.id);
+      assert.equal((await nothing(lease.id)).state,'digesting');await work('never');assert.equal(await store.next(writer),null);assert.deepEqual(await stands(),[state,2,0,lost,0,false]);}
+
+    // Something new for a question that was put aside, and it is asked again for what it was worth at first.
+    await store.enqueue(person,{sourceRef:await keep('合成七'),questionId:first,leaseId:null});await work(await news('合成：又一句新的'));assert.deepEqual(await stands(),['waiting',3,0,0,0,false]);
   });
 });

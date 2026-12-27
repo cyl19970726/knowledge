@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {randomUUID} from 'node:crypto';
 import {QuestionSchema,TakeQuestionResultSchema,type Question} from '@commerce/knowledge-contracts/v2';
-import {ENOUGH_CANNOT,DEFAULT_COST_ESTIMATE,DEFAULT_UNCERTAINTY,DRY_ROUNDS,QUESTION_MOVES,afterRound,askAgain,asksInEarnest,backWithNothing,canTake,createQuestionApplication,impactOf,moveQuestion,newQuestion,questionKey,questionScope,settleImpact,stillCannot,takerKey,type DryCount,type PassedBy,type QuestionPort} from '../src/questions.ts';
+import {ENOUGH_CANNOT,LOST_DIGESTS,afterDigest,cannotBeDone,comeBack,DEFAULT_COST_ESTIMATE,DEFAULT_UNCERTAINTY,DRY_ROUNDS,QUESTION_MOVES,afterRound,askAgain,asksInEarnest,backWithNothing,canTake,createQuestionApplication,impactOf,moveQuestion,newQuestion,questionKey,questionScope,settleImpact,stillCannot,takerKey,type Counts,type PassedBy,type QuestionPort} from '../src/questions.ts';
 import type {CapabilityContext} from '../src/sources.ts';
 import {seededRandom} from '../../../scripts/runtime/test-random.ts';
 
@@ -125,14 +125,18 @@ test('whoever may only ask does not hear why somebody else asked the same',async
     const answer=await app.putQuestion(context,{text:first.text,parent:null,about:[],from:'person',why,wrongClaim:null},'key',text=>void said.push(text));assert.deepEqual(answer,{merged,question:{...first,why:answer.question.why}});return [answer.question.why,said.length];};
   assert.deepEqual([await ask([],true),await ask(['questions:read'],true),await ask([],false),await ask([],true,first.why)],[['合成：我的由头',1],[first.why,0],[first.why,0],[first.why,0]]);
 });
-test('two rounds in a row without anything new lower a question by one step, never below the lowest',()=>{
-  let question:Question={...make('person'),impact:3},dry:DryCount={dryRounds:0,impactWas:null};const seen:[number,number][]=[];
-  const round=(foundNew:boolean)=>{const {question:next,...rest}=afterRound(question,dry,foundNew);question=next;dry=rest;return [question.impact,dry.dryRounds] as [number,number];};
+test('two rounds in a row without anything new lower a question by one step, and at the lowest they put it aside until something new comes up',()=>{
+  let question:Question={...make('person'),impact:3},dry:Counts={dryRounds:0,impactWas:null,passedBy:{甲:'not_found',乙:'cannot_do'}};const seen:[number,number,string][]=[],out=():Question=>({...question,state:'taken',lease});
+  const round=(foundNew:boolean)=>{const {question:next,...rest}=afterRound(out(),dry,foundNew);question=next;dry=rest;return [question.impact,dry.dryRounds,question.state] as [number,number,string];};
   for(const foundNew of [false,true,false,false,false,false,false,false])seen.push(round(foundNew));
   assert.equal(DRY_ROUNDS,2);
-  assert.deepEqual(seen,[[3,1],[3,0],[3,1],[2,0],[2,1],[1,0],[1,1],[1,0]]);
-  assert.deepEqual({...question,impact:3},{...make('person'),id:question.id,impact:3},'nothing else moves');
-  assert.deepEqual([dry.impactWas,round(true),dry.impactWas],[3,[3,0],null],'something new, and it is worth again what it was worth at first');
+  assert.deepEqual(seen,[[3,1,'waiting'],[3,0,'waiting'],[3,1,'waiting'],[2,0,'waiting'],[2,1,'waiting'],[1,0,'waiting'],[1,1,'waiting'],[1,0,'parked']]);
+  assert.deepEqual({...question,impact:3,state:'waiting'},{...make('person'),id:question.id,impact:3},'nothing else moves');
+  assert.deepEqual(dry,{dryRounds:0,impactWas:3,passedBy:{乙:'cannot_do'}},'once it comes back everybody looks again, but for whoever cannot');
+  assert.deepEqual(comeBack(question,dry),{question:{...question,state:'waiting',impact:3},dryRounds:0,impactWas:null,passedBy:{乙:'cannot_do'}},'something new, and it is worth again what it was worth at first');
+  // One that began at the lowest has no step to go down.
+  question={...make('unknown'),impact:1};dry={dryRounds:0,impactWas:null,passedBy:{}};assert.deepEqual([round(false),round(false),dry.impactWas],[[1,1,'waiting'],[1,0,'parked'],1]);
+  for(const state of ['answered','digesting','taken'] as const)assert.equal(comeBack({...question,state,lease:state==='taken'?lease:null},dry).question.state,state,'only one that was put aside moves');
   assert.deepEqual([...['person','chat','disputed','expired','forecast_due','unknown','empty_cell'] as const].map(asksInEarnest),[true,true,true,true,true,false,false]);
 });
 test('an assignment fits the contract, with the page a question hangs on and texts of any allowed length',async()=>{
@@ -166,16 +170,24 @@ test('an assignment fits the contract, with the page a question hangs on and tex
   await assert.rejects(internal.put(context,{text:'合成',parent:null,about:[{name:'别处',pageRef:{...pageRef,spaceId:'synthetic-other'}}],from:'unknown',why:'synthetic'}),(error:{code?:string})=>error.code==='REF_SCOPE_MISMATCH');
 });
 test('whoever found nothing cost it a round, whoever cannot do it says nothing about it until enough have said so',()=>{
-  const held:Question={...make('person'),impact:3,state:'taken',lease},none:DryCount&{passedBy:PassedBy}={dryRounds:0,impactWas:null,passedBy:{}},free:Question={...held,state:'waiting',lease:null};
+  const held:Question={...make('person'),impact:3,state:'taken',lease},none:Counts={dryRounds:0,impactWas:null,passedBy:{}},free:Question={...held,state:'waiting',lease:null};
   const once=backWithNothing(held,none,'not_found','甲');assert.deepEqual(once,{question:free,dryRounds:1,impactWas:null,passedBy:{甲:'not_found'}});
   assert.deepEqual(backWithNothing(held,once,'not_found','乙'),{question:{...free,impact:2},dryRounds:0,impactWas:3,passedBy:{甲:'not_found',乙:'not_found'}},'the second in a row, whoever it was');
   let so:ReturnType<typeof backWithNothing>=once;const states:string[]=[];
   for(const who of ['乙','乙','丙','丁']){so=backWithNothing(held,so,'cannot_do',who);states.push(so.question.state);assert.deepEqual([so.question.impact,so.question.lease,so.dryRounds,so.impactWas],[3,null,1,null]);}
   assert.deepEqual([ENOUGH_CANNOT,states],[3,['waiting','waiting','waiting','parked']],'one who says it twice is one, and one who found nothing is none');
-  assert.deepEqual(stillCannot(so.passedBy),{乙:'cannot_do',丙:'cannot_do',丁:'cannot_do'});
+  assert.deepEqual(so.passedBy,{},'whoever brings it back asks all of them again');
+  assert.deepEqual([cannotBeDone({甲:'cannot_do',乙:'cannot_do',丙:'not_found'}),cannotBeDone({甲:'cannot_do',乙:'cannot_do',丙:'cannot_do'})],[false,true]);
   assert.throws(()=>backWithNothing(free,none,'not_found','甲'),(error:{code?:string})=>error.code==='QUESTION_MOVE_FORBIDDEN');
   assert.equal(new Set([takerKey('甲','乙'),takerKey('甲乙',''),takerKey('甲","乙',''),takerKey('甲',' 乙')]).size,4,'one identity has many helpers, and no two of them are taken for one');
   assert.deepEqual([canTake(['write_report']),canTake(['find_sources']),canTake(['try_it']),canTake(['write_report','try_it'])],[false,true,true,true]);
+});
+test('all the sources handed in for a question are one round, and one that could not be worked through is none',()=>{
+  const out:Question={...make('person'),impact:3,state:'digesting'},free:Question={...out,state:'waiting'},before={dryRounds:1,impactWas:null,passedBy:{甲:'not_found',乙:'cannot_do'} as PassedBy,lostDigests:1};
+  assert.deepEqual(afterDigest(out,before,{foundNew:false,failed:false}),{question:{...free,impact:2},dryRounds:0,impactWas:3,passedBy:before.passedBy,lostDigests:0});
+  for(const failed of [false,true])assert.deepEqual(afterDigest(out,before,{foundNew:true,failed}),{question:free,dryRounds:0,impactWas:null,passedBy:{乙:'cannot_do'},lostDigests:0},'something new from one of them is enough');
+  const lost=afterDigest(out,before,{foundNew:false,failed:true});assert.deepEqual(lost,{...before,question:free,lostDigests:2},'nobody knows whether there was anything in it');
+  assert.deepEqual([LOST_DIGESTS,afterDigest(out,lost,{foundNew:false,failed:true})],[3,{...lost,question:{...free,state:'parked'},lostDigests:3,passedBy:{乙:'cannot_do'}}]);
 });
 test('what was looked for in vain reaches the next taker, and only somebody who may take questions can say so',async()=>{
   const scope={projectId:'synthetic',spaceId:'synthetic-space'},unused=async()=>{throw new Error('Not part of this test');},taken:Question={...make('unknown'),state:'taken',lease},leaseId=randomUUID(),tried=[{searched:['合成的词'],note:'合成：没有',at}];
