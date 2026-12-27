@@ -5,7 +5,7 @@ import type {Server} from 'node:http';
 import pg from 'pg';
 import {SourceUpsertSchema,type Cost,type KnowledgeRef} from '@commerce/knowledge-contracts';
 import {DEFAULT_RULES,EnvelopeV2Schema,UnfinishedSchema,V2_PORTS,type Claim,type ClaimRef,type Conclusion,type DriverMap,type Question,type Round,type Rules,type Unfinished} from '@commerce/knowledge-contracts/v2';
-import {ProviderOutputError,claimFingerprint,type Answer,type CapabilityContext,type ClaimModels,type Concluded,type ConclusionAsked,type ConclusionCheck,type ConclusionTask,type ConclusionWritten,type DigestTask,type LibraryModels,type NamedSubmission,type PlaceLine,type PlacedRow,type ProposedClaim,type Tried,type WrittenClaim} from '@commerce/knowledge-application';
+import {ProviderOutputError,claimFingerprint,piecesOf,type Answer,type CapabilityContext,type ClaimModels,type Concluded,type ConclusionAsked,type ConclusionTask,type ConclusionWritten,type DigestTask,type LibraryModels,type NamedSubmission,type PlaceLine,type PlacedRow,type ProposedClaim,type Tried,type WrittenClaim} from '@commerce/knowledge-application';
 import {createPgClaimLookup,createPgConclusions,createPgLibrarySources,createPgMap,createPgQuestions,createPgRounds,createPgSourceRegistry,migrateClaims,migrateRounds} from '@commerce/knowledge-service-adapter';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {cutPassages} from '@commerce/knowledge-core/passages';
@@ -33,7 +33,7 @@ const DONE={last:true,submissions:[],notes:[],unfinished:false};
 const SMALL='claude-haiku-5-5',LARGE='claude-sonnet-5-6';
 const away=async():Promise<never>=>{throw new KnowledgeError('MODEL_UNAVAILABLE','synthetic',503);};
 function scripted(before:(step:keyof ClaimModels,text:string,signal:AbortSignal)=>Promise<void>|void=()=>undefined,torn:(text:string)=>boolean=()=>false){
-  const seen:{step:string;model:string;round:string;lane:string;operation:string}[]=[],spots:Record<string,Partial<PlaceLine>>={},turnedDown=new Set<string>(),known:string[][]=[],tried:Record<string,Tried|null>[]=[],weighed:ConclusionAsked[]=[],answers:{conclude?:(asked:ConclusionAsked)=>ConclusionWritten;check:()=>ConclusionCheck}={check:()=>({ok:true,wrong:null})};
+  const seen:{step:string;model:string;round:string;lane:string;operation:string}[]=[],spots:Record<string,Partial<PlaceLine>>={},turnedDown=new Set<string>(),known:string[][]=[],tried:Record<string,Tried|null>[]=[],weighed:ConclusionAsked[]=[],answers:{conclude?:(asked:ConclusionAsked)=>ConclusionWritten;/** The pieces that do not hold, by their names. */ against:RegExp|null}={against:null};
   const passes:ClaimModels['review'] extends (input:infer I)=>Promise<Answer<infer O>>?(input:I)=>O:never=({claims})=>claims.map(({id,draft,statedIn:[at]})=>({claimId:id as `n${number}`,verdict:'pass',...draft.drives?{arrow:'stated',arrowQuote:{at:at as `S${number} p${number}`,quote:draft.drives.from.name}}:{arrow:'not_an_arrow',arrowQuote:null},
     mustFix:[],minor:[],missedOpposes:[],numbers:[],lookedAt:[]}));
   const models=(names:{writer:string;reviewer:string}):LibraryModels=>({...names,forRound(round,begin):ClaimModels{
@@ -55,7 +55,7 @@ function scripted(before:(step:keyof ClaimModels,text:string,signal:AbortSignal)
       review:step('review',()=>'',passes),recheck:step('recheck',()=>'',passes),
       place:step('place',({arrows})=>arrows.map(({claim})=>claim.text).join('\n'),({arrows,known:there})=>{known.push([...there]);tried.push(Object.fromEntries(arrows.map(({claim,tried})=>[claim.drives!.from.name,tried])));return arrows.flatMap(({n,claim})=>{const said=spots[claim.drives!.from.name];return said?[{n,lands:true,where:'东湾',spot:false,called:null,what:'合成的事',cause:'合成的缘故',sure:true,...said}]:[];});}),
       checkPlaces:step('checkPlaces',()=>'',({arrows})=>arrows.map(({n,claim})=>{const no=turnedDown.has(claim.drives!.from.name);return {n,ok:!no,called:true,wrong:no?'合成的不对':null};})),
-      conclude:async input=>answers.conclude?step('conclude',()=>'',(asked:typeof input)=>{weighed.push(asked);return answers.conclude!(asked);})(input):away(),checkConclusion:step('checkConclusion',()=>'',()=>answers.check()),
+      conclude:async input=>answers.conclude?step('conclude',()=>'',(asked:typeof input)=>{weighed.push(asked);return answers.conclude!(asked);})(input):away(),checkConclusion:step('checkConclusion',()=>'',({written})=>({parts:piecesOf(written).map(({called},index)=>{const ok=!answers.against?.test(called);return {part:index+1,ok,wrong:ok?null:'合成的不行'};})})),
     };}});
   return {models,seen,spots,turnedDown,known,tried,weighed,answers};
 }
@@ -273,6 +273,10 @@ dbTest('a round at its end says what the question of a person comes down to and 
     const [now]=await read(),said=new Map((await claims()).map(({id,version,text,state})=>[`${id}/${version}`,`${text} ${state}`])),words=(refs:readonly ClaimRef[])=>refs.map(({id,version})=>said.get(`${id}/${version}`));
     assert.deepEqual([now!.text,now!.needsReview,now!.confidence,now!.previous,words(now!.because),words(now!.newBecause),now!.columns.map(({claims})=>claims.map(({contested})=>contested)),now!.round],['看不出来在拖。',false,'low',{text:'有些地方是。',because:[late],round:1,at},['临海省不缺焊工了 contested','临海省缺焊工 contested','海风公司不急 standing'],['临海省不缺焊工了 contested','海风公司不急 standing'],[[true],[true]],6]);
     assert.deepEqual([(await read(then))[0]!.text,(await read(then))[0]!.needsReview,await read(at),await read(new Date(T0-1).toISOString())],['有些地方是。',true,[first],[]],'as it stood then');
+    // One piece that does not hold goes by itself, and nobody is asked again over it.
+    script.answers.against=/^第 1 栏里 \d+ 号的短说法$/;script.answers.conclude=asked=>comesDown(asked.withColumns?'又换了一句。':'够了。',asked,3);clock.at+=1000;assert.deepEqual((await settle('事实：又一句闲话。')).slice(0,4),['conclude person','checkConclusion person','conclude person','checkConclusion person']);
+    const [less]=await read();assert.deepEqual([less!.text,less!.columns.map(({title,claims})=>[title,claims.map(({short})=>short)])],['又换了一句。',[['拖晚了',[null]],['照样在建',['合成的短话']]]]);
+    assert.deepEqual((await pool.query(`SELECT note FROM ccl_knowledge_digest_notes WHERE note->>'kind'='conclusion_cut'`)).rows.map(({note})=>[note.text.replace(/\d+ 号/,'几号'),note.detail]),[['第 1 栏里 几号的短说法不要了：合成的不行',{question:topic,said:'合成的短话'}]]);assert.deepEqual(await settle('同样：又一句闲话。',{publisher:'合成日报'}),[]);
   });
 });
 dbTest('a sentence and all that is in it is only for whoever may read every claim it was written from, and nobody is told that there is another',{timeout:90_000},async()=>{

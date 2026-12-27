@@ -3,7 +3,7 @@ import type {KnowledgeRef} from '@commerce/knowledge-contracts';
 import type {Actor,Cite,Claim,ClaimRef,Source} from '@commerce/knowledge-contracts/v2';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {groundsOf,type ClaimSubmission,type WrittenClaim} from './claims.ts';
-import type {ConclusionAsked,ConclusionCheck,ConclusionWritten} from './concluding.ts';
+import type {ConclusionAsked,ConclusionCheck,ConclusionDraft,ConclusionWritten,SentBack} from './concluding.ts';
 import type {PlaceLine,PlaceVerdict,PlacesAsked} from './placing.ts';
 import type {AskedFor} from './questions.ts';
 import type {ReadContext} from './index.ts';
@@ -40,14 +40,14 @@ export interface ClaimModels {
   place(input:PlacesAsked):Promise<Answer<PlaceLine[]>>;
   /** By another model than the one that placed them: whether each line holds. */
   checkPlaces(input:PlacesAsked&{lines:readonly PlaceLine[]}):Promise<Answer<PlaceVerdict[]>>;
-  /** What the claims under a question come down to. `sentBack`: what was written a moment ago, and why it was not taken. */
-  conclude(input:ConclusionAsked&{sentBack:{said:ConclusionWritten;why:string}|null}):Promise<Answer<ConclusionWritten>>;
-  /** By another model than the one that wrote it. */
-  checkConclusion(input:ConclusionAsked&{written:ConclusionWritten}):Promise<Answer<ConclusionCheck>>;
+  /** What the claims under a question come down to. `sentBack`: what was written a moment ago, and which pieces of it are to be written anew. */
+  conclude(input:ConclusionAsked&{sentBack:SentBack|null}):Promise<Answer<ConclusionWritten>>;
+  /** By another model than the one that wrote it: piece by piece, whether it holds. */
+  checkConclusion(input:ConclusionAsked&{written:ConclusionDraft}):Promise<Answer<ConclusionCheck>>;
 }
 export interface NamedSubmission extends ClaimSubmission {id:string;made:ClaimRef}
 /** Everything that did not become a claim, and why; and who checked an arrow the second time. Kept for people to look at and never shown to a model again. */
-export interface DigestNote {kind:'void_finding'|'needs_person'|'dropped'|'said_already'|'same_words'|'refused'|'commands_in_source'|'not_in_source'|'compared'|'rechecked'|'too_many'|'misfit'|'unknown'|'same_family'|'not_placed'|'not_concluded';text:string;detail:unknown}
+export interface DigestNote {kind:'void_finding'|'needs_person'|'dropped'|'said_already'|'same_words'|'refused'|'commands_in_source'|'not_in_source'|'compared'|'rechecked'|'too_many'|'misfit'|'unknown'|'same_family'|'not_placed'|'not_concluded'|'conclusion_cut';text:string;detail:unknown}
 export interface DigestResult {submissions:NamedSubmission[];notes:DigestNote[];
   /** What the writer left open. Where the claim it came up with is one the library has, it may become a question. Out of a part with commands in it none does: nobody checks these words, and whoever takes a question acts on them. */
   unknowns:{text:string;claim:ClaimRef|null}[];

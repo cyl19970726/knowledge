@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {ClaimSchema,ConclusionRowSchema,ConclusionSchema,PlacementSchema,type Claim,type ClaimRef,type ConclusionRow,type Placement,type Question,type Source} from '@commerce/knowledge-contracts/v2';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
-import {CALLS_PER_CONCLUSION,CLAIMS_SHOWN,CONCLUSION_CHARS,conclusionFrom,conclusionToWrite,createConcluder,createConclusionReader,fitConclusion,siftConclusion,type ClaimToWeigh,type ConclusionAsked,type ConclusionCheck,type ConclusionToWrite,type ConclusionWritten,type ShownClaim} from '../src/concluding.ts';
+import {CALLS_PER_CONCLUSION,CLAIMS_SHOWN,CONCLUSION_CHARS,conclusionFrom,conclusionToWrite,createConcluder,createConclusionReader,fitConclusion,onlyMended,piecesOf,siftConclusion,withoutFaults,type ClaimToWeigh,type Concluded,type ConclusionAsked,type ConclusionDraft,type ConclusionToWrite,type ConclusionWritten,type ShownClaim} from '../src/concluding.ts';
 import type {CapabilityContext} from '../src/sources.ts';
 
 /** Every text and name here is made up. */
@@ -18,55 +18,61 @@ const late=claim(1,'临海省的新泊位因为缺焊工，预计要晚 3 到 5 
 const six=[late,cranes,dropped,built,onTime,old],numbered=(claims:readonly Claim[]):ClaimToWeigh[]=>claims.map((claim,index)=>({n:index+1,claim,place:null,from:['合成周刊']}));
 const good:ConclusionWritten={answer:'有些地方是，预计晚 3 到 5 个月完工；2025 年多取消的码头，六成是贷款没批。',because:[1,3],nearest:[],columns:[{title:'拖晚了',note:'缺焊工，活干得慢',claims:[{n:1,short:'临海省预计晚 3 到 5 个月'},{n:2,short:'东湾市两座，吊机晚装两个月'}]},
   {title:'照样在建',note:'手上还有不少',claims:[{n:4,short:'40 座在建，95% 已租出'},{n:5,short:'海风公司说都能照期完工'}]}]};
-const whyNot=(over:Partial<ConclusionWritten>,claims:readonly Claim[]=six,withColumns=true)=>{const fits=fitConclusion({...good,...over},{claims:numbered(claims),withColumns});return 'why' in fits?fits.why:null;};
+const whyNot=(over:Partial<ConclusionWritten>,claims:readonly Claim[]=six,withColumns=true)=>fitConclusion({...good,...over},{claims:numbered(claims),withColumns}).faults.map(({called,why})=>`${called}：${why}`).join('；')||null;
 /** The first column with one thing in it changed. */
 const column=(over:Partial<ConclusionWritten['columns'][number]>):Partial<ConclusionWritten>=>({columns:[{...good.columns[0]!,...over},good.columns[1]!]}),short=(n:number,text:string)=>column({claims:[{n,short:text}]});
 
-test('a program takes what fits, and turns down what is too long, has too few columns or too many, or puts one claim into two',()=>{
+test('a program takes what fits, and names each piece that is too long, one column too many, or a claim that stands in two',()=>{
   assert.equal(whyNot({}),null);const [answer36,answer37]=[36,37].map(length=>'长'.repeat(length));assert.equal(CONCLUSION_CHARS.answer,36);
   for(const over of [{answer:answer36},{answer:`${'长'.repeat(30)}，， harbourharbo`},{answer:'有的晚了；有的没晚。'},column({title:'长'.repeat(6)}),column({note:'长'.repeat(14)}),short(1,'长'.repeat(16))] as Partial<ConclusionWritten>[])assert.equal(whyNot(over),null,JSON.stringify(over));
   const three=[...good.columns,{title:'别的',note:'别的事',claims:[{n:6,short:'白沙市停收申请'}]}],more=(title:string,n:number)=>({title,note:'别的事',claims:[{n,short:'别的事'}]});
-  for(const [over,says] of [[{answer:answer37},/^答案超过 36 个字/],[{answer:`${'长'.repeat(30)}harbourharbou`},/^答案超过 36 个字/],[{answer:'有的晚。有的没晚。有的停。'},/超过两小句/],[column({title:'长'.repeat(7)}),/标题超过 6 个字/],[column({note:'长'.repeat(15)}),/标题下那句超过 14 个字/],[short(1,'长'.repeat(17)),/1 号的短说法超过 16 个字/],
-    [{columns:[]},/要分二到四栏，写了 0 栏/],[{columns:good.columns.slice(1)},/写了 1 栏/],[{columns:[...three,more('甲',3),{...more('乙',3),claims:[]}]},/写了 5 栏/],[{columns:[good.columns[0]!,{...good.columns[1]!,title:'拖晚了'}]},/两栏的标题一样/],[{columns:[...good.columns,more('别的',1)]},/这几号放了两回：1/],
-    [column({claims:[]}),/“拖晚了”这一栏没填全/],[column({note:' '}),/没填全/],[short(1,' '),/没填全/],[{because:[]},/没写答案靠哪几句/],[{because:[1,3,9]},/没有这几号：9/],[short(8,'别的'),/没有这几号：8/],[{answer:'见 www.example.invalid'},/网址/],[short(1,'看 example.com'),/网址/]] as [Partial<ConclusionWritten>,RegExp][])assert.match(whyNot(over)??'',says,JSON.stringify(over));
+  for(const [over,says] of [[{answer:answer37},/^头一句：超过 36 个字$/],[{answer:`${'长'.repeat(30)}harbourharbou`},/^头一句：超过 36 个字$/],[{answer:'有的晚。有的没晚。有的停。'},/^头一句：超过两小句$/],[column({title:'长'.repeat(7)}),/^第 1 栏的标题：超过 6 个字$/],[column({note:'长'.repeat(15)}),/^第 1 栏标题下那句：超过 14 个字$/],[short(1,'长'.repeat(17)),/^第 1 栏里 1 号的短说法：超过 16 个字$/],
+    [{columns:[]},/^分栏：要分二到四栏，写了 0 栏$/],[{columns:good.columns.slice(1)},/^分栏：要分二到四栏，写了 1 栏$/],[{columns:[...three,more('甲',3),more('乙',7)]},/^第 5 栏的标题：最多 4 栏，这一栏多了$/],[{columns:[good.columns[0]!,{...good.columns[1]!,title:'拖晚了'}]},/^第 2 栏的标题：前头有一栏也叫这个$/],[{columns:[...good.columns,{...more('别的',1),claims:[...more('别的',1).claims,...more('别的',3).claims]}]},/^第 3 栏里 1 号的短说法：前头已经放过这一号，一句只放一回$/],
+    [column({claims:[]}),/^第 1 栏的标题：这一栏没有判断$/],[column({title:' '}),/^第 1 栏的标题：没写$/],[column({note:' '}),/^第 1 栏标题下那句：没写$/],[short(1,' '),/^第 1 栏里 1 号的短说法：没写$/],[{because:[]},/^头一句：没写靠哪几句$/],[{because:[1,3,9]},/^头一句：给你的判断里没有这几号：9$/],[column({claims:[...good.columns[0]!.claims,{n:8,short:'别的'}]}),/^第 1 栏里 8 号的短说法：给你的判断里没有这一号$/],
+    [{answer:'见 www.example.invalid',because:[1]},/^头一句：里头有网址$/],[short(1,'看 example.com'),/^第 1 栏里 1 号的短说法：里头有网址$/]] as [Partial<ConclusionWritten>,RegExp][])assert.match(whyNot(over,over.columns?.length===5?[...six,old]:six)??'',says,JSON.stringify(over));
   assert.equal(whyNot({columns:three}),null);
   // A question that has no columns loses those that came along; it is the same with whoever wrote no sentence.
   const fit=(over:Partial<ConclusionWritten>,withColumns:boolean)=>fitConclusion({...good,...over},{claims:numbered(six),withColumns});
-  assert.deepEqual(fit({because:[3,1,3],nearest:[2]},false),{written:{...good,because:[3,1],columns:[]}});assert.deepEqual(fit({answer:' ',nearest:[4,5,4,1,2]},true),{written:{answer:null,because:[],columns:[],nearest:[4,5,1]}});
+  assert.deepEqual(fit({because:[3,1,3],nearest:[2]},false),{written:{...good,because:[3,1],columns:[]},faults:[]});assert.deepEqual(fit({answer:' ',nearest:[4,5,4,1,2]},true),{written:{answer:null,because:[],columns:[],nearest:[4,5,1]},faults:[]});
   assert.match(whyNot({answer:null,nearest:[]})??'',/没说哪几句最靠近/);assert.match(whyNot({answer:null,nearest:[7]})??'',/没有这几号：7/);
 });
 test('a number has to stand in the very claims that a piece leans on',()=>{
-  for(const [over,says] of [[{answer:'预计晚 6 个月。'},/^答案里这几个数，它靠的判断里没有：6 个月$/],[{answer:'有 40 座在建。'},/答案里.*40 座/],[short(2,'晚 3 到 5 个月'),/^2 号的短说法里这几个数/],[column({note:'一共 40 座'}),/“拖晚了”的标题和下面那句里/],[column({title:'晚 9 个月'}),/标题和下面那句里/]] as [Partial<ConclusionWritten>,RegExp][])assert.match(whyNot(over)??'',says,JSON.stringify(over));
+  for(const [over,says] of [[{answer:'预计晚 6 个月。'},/^头一句：这几个数，它靠的判断里没有：6 个月$/],[{answer:'有 40 座在建。'},/^头一句：.*40 座$/],[short(2,'晚 3 到 5 个月'),/^第 1 栏里 2 号的短说法：这几个数/],[column({note:'一共 40 座'}),/^第 1 栏标题下那句：.*40 座$/],[column({title:'晚 9 个月'}),/^第 1 栏的标题：.*9 个月$/]] as [Partial<ConclusionWritten>,RegExp][])assert.match(whyNot(over)??'',says,JSON.stringify(over));
+  assert.equal(whyNot({columns:[good.columns[0]!,{...good.columns[1]!,note:'要晚 3 到 5 个月',claims:[{n:4,short:'40 座在建'},{n:1,short:'临海省晚了'}]}]}),'第 2 栏里 1 号的短说法：前头已经放过这一号，一句只放一回；第 2 栏标题下那句：这几个数，它靠的判断里没有：3 个月、5 个月','nor in one that has no place there');
   assert.equal(whyNot({answer:'有 40 座在建。',because:[4]}),null);assert.equal(whyNot(short(2,'两座晚装 2 个月')),null);
   // The day on which the source came out was shown as well, and no other year was.
-  assert.deepEqual([whyNot(short(6,'2024 年白沙市停收申请')),whyNot(short(6,'2025 年白沙市停收申请'))],[null,'6 号的短说法里这几个数，它靠的判断里没有：2025 年']);
+  assert.deepEqual([whyNot(short(6,'2024 年白沙市停收申请')),whyNot(short(6,'2025 年白沙市停收申请'))],[null,'第 1 栏里 6 号的短说法：这几个数，它靠的判断里没有：2025 年']);
 });
 test('a share of what came on top, or of some part, is not told as a share of all',()=>{
-  const says=(answer:string,because:number[],claims=six)=>whyNot({answer,because},claims,false),top=(as:string)=>`答案里的 ${as}，判断说的是新增的、多出来的那一份，这层意思没写出来`;
+  const says=(answer:string,because:number[],claims=six)=>whyNot({answer,because},claims,false),top=(as:string)=>`头一句：判断里的 ${as} 说的是新增的、多出来的那一份，这层意思没写出来`;
   for(const answer of ['码头取消，60% 是贷款没批。','取消的码头大多因为贷款，占 60%。','60%：贷款没批，取消的不少。'])assert.equal(says(answer,[3]),top('60%'),answer);
   for(const answer of ['多取消的码头，60% 是贷款没批。','2025 年新取消的，60% 是贷款没批。','取消的比上一年多，增量里 60% 是贷款。'])assert.equal(says(answer,[3]),null,answer);
   const grown=claim(7,'青石国今年新增的用电里，三成来自码头，全国的用电涨了 5%'),before=claim(8,'码头要了 30% 的新增用电，总共 12 万度');
   assert.deepEqual([says('用电三成来自码头。',[1],[grown]),says('新用电里三成来自码头。',[1],[grown]),says('全国用电到了 5%。',[1],[grown]),says('码头要了 30% 的电。',[1],[before]),says('一共 12 万度。',[1],[before])],[top('三成'),null,null,top('30%'),null]);
   // Of a part it is enough that the whole stands beside it, by its name or by its own number.
-  const part='4 号的短说法里的 95%，判断说的是其中的那一份，这层意思没写出来';
+  const part='第 2 栏里 4 号的短说法：判断里的 95% 说的是其中的那一份，这层意思没写出来';
   for(const [text,why] of [['95% 已租出',part],['40 座在建，95% 已租出',null],['在建的 95% 已租出',null],['其中 95% 已租出',null]] as const)assert.equal(whyNot({columns:[good.columns[0]!,{...good.columns[1]!,claims:[{n:4,short:text}]}]}),why,text);
+  // What stands in the title is read together with the line under it, and not the other way round: that line may go.
+  const under=(title:string,note:string)=>whyNot(column({title,note,claims:[{n:3,short:'2025 年比上一年多'}]}));assert.deepEqual([under('多取消的','60% 因为贷款'),under('取消了','60% 因为贷款'),under('60% 因贷款','多取消的那些')].map(why=>why?.split('：判断里的 60% ')[0]??null),[null,'第 1 栏标题下那句','第 1 栏的标题']);
   assert.equal(whyNot({answer:'取消的 60% 是贷款没批。',because:[3,7]},[...six,claim(7,'取消的码头 60% 是贷款没批')]),null,'another claim says it of all');
 });
 test('what is contested carries no sentence alone',()=>{
   assert.match(whyNot({answer:'海风公司说能照期完工。',because:[5]})??'',/全是有争的/);assert.equal(whyNot({answer:'有些晚了；海风公司说能照期完工。',because:[1,5]}),null);
 });
-test('an answer counts as a whole or not at all',()=>{
-  assert.deepEqual(siftConclusion.conclude(good),{value:good,misfits:[]});assert.deepEqual([siftConclusion.conclude({...good,because:['1']}),siftConclusion.conclude({answer:'甲'}),siftConclusion.checkConclusion({ok:'是',wrong:null})],[null,null,null]);
-  assert.deepEqual(siftConclusion.checkConclusion({ok:false,wrong:'说重了'}),{value:{ok:false,wrong:'说重了'},misfits:[]});
+test('an answer of another shape is of no use',()=>{
+  assert.deepEqual(siftConclusion.conclude(good),{value:good,misfits:[]});assert.deepEqual([siftConclusion.conclude({...good,because:['1']}),siftConclusion.conclude({answer:'甲'}),siftConclusion.checkConclusion({parts:[{part:1,ok:'是',wrong:null}]}),siftConclusion.checkConclusion({ok:true,wrong:null})],[null,null,null,null]);
+  const parts=[{part:1,ok:false,wrong:'说重了'}];assert.deepEqual(siftConclusion.checkConclusion({parts}),{value:{parts},misfits:[]});
 });
 
 const topic={id:id(1),text:'缺焊工是不是在拖慢青石国的新码头？',about:[{name:'青石国的新码头',pageRef:null}],from:'person'} as unknown as Question,shownOf=(claims:readonly Claim[]):ShownClaim[]=>claims.map(({id,version,state})=>({id,version,state}));
 const ready=(claims:readonly Claim[]=six,over:Partial<ConclusionToWrite>={}):ConclusionToWrite=>({question:topic,withColumns:true,claims:claims.map(claim=>({claim,place:null})),before:null,shown:shownOf(claims),...over});
-/** Gives the listed answers one after the other; a verdict that is left out is a yes. */
-function concluder(written:ConclusionWritten[],verdicts:ConclusionCheck[]=[],sources:(objectId:string)=>Partial<Source>|null|Error=()=>({})){
-  const calls:string[]=[],asked:(ConclusionAsked&{sentBack?:unknown;written?:ConclusionWritten})[]=[],shut=new Set<string>();
+/** What is held against each piece, by its name. Undefined where whoever checked it said nothing about that one. */
+type Against=Record<string,string|null|undefined>;
+/** Gives the listed answers one after the other. Whatever is not named in a verdict is fine. */
+function concluder(written:ConclusionWritten[],verdicts:Against[]=[],sources:(objectId:string)=>Partial<Source>|null|Error=()=>({})){
+  const calls:string[]=[],asked:(ConclusionAsked&{sentBack?:unknown;written?:ConclusionDraft})[]=[],shut=new Set<string>();
   const conclude=createConcluder({mayShare:source=>!shut.has(source.title!),features:{readSource:async(_context,{objectId})=>{const found=sources(objectId);if(found instanceof Error)throw found;return found&&{title:`原件 ${Number(objectId.slice(-3))}`,features:{publisher:'合成周刊'},...found} as Source;}}});
-  return {calls,asked,shut,run:(toWrite:ConclusionToWrite)=>conclude({writer,reviewer,toWrite,models:{conclude:async input=>{calls.push('write');asked.push(input);return {value:written.length>1?written.shift()!:written[0]!,misfits:[],model:'large-back'};},checkConclusion:async input=>{calls.push('check');asked.push(input);return {value:verdicts.shift()??{ok:true,wrong:null},misfits:[],model:'small-back'};}}})};
+  return {calls,asked,shut,run:(toWrite:ConclusionToWrite)=>conclude({writer,reviewer,toWrite,models:{conclude:async input=>{calls.push('write');asked.push(input);return {value:written.length>1?written.shift()!:written[0]!,misfits:[],model:'large-back'};},checkConclusion:async input=>{calls.push('check');asked.push(input);const no=verdicts.shift()??{};return {value:{parts:piecesOf(input.written).flatMap(({called},index)=>called in no&&no[called]===undefined?[]:[{part:index+1,ok:!(called in no),wrong:no[called]??null}])},misfits:[],model:'small-back'};}}})};
 }
 test('one model writes the sentence, another checks it, and it goes in with who did what',async()=>{
   const place=PlacementSchema.parse({claim:refOf(late),questionId:topic.id,lands:true,where:'临海省',what:'预计晚 3 到 5 个月',cause:'缺焊工',sure:true,by:reviewer,reviewedBy:reviewer,wrong:null,at:'2026-05-21T00:00:00.000Z'}),before={text:'有些晚了。',because:[refOf(cranes)],nearest:[],columns:[{title:'拖晚了',note:null,claims:[{claim:refOf(cranes),short:'晚装'}]}],fell:true};
@@ -76,13 +82,48 @@ test('one model writes the sentence, another checks it, and it goes in with who 
   assert.deepEqual([asked[0]!.question,asked[0]!.withColumns,asked[0]!.sentBack,asked[0]!.before],[{text:topic.text,about:['青石国的新码头'],wondered:false},true,null,{text:'有些晚了。',columns:[{title:'拖晚了',note:null}],fell:true}]);
   assert.deepEqual(asked[0]!.claims.map(({n,claim,place,from})=>[n,claim.id,place?.where??null,from]),six.map((claim,index)=>[index+1,claim.id,index?null:'临海省',['合成周刊']]));assert.deepEqual([asked[1]!.written,'sentBack' in asked[1]!],[good,false],'whoever checks is not told that there was one before it');
 });
-test('what a program or the reviewer turns down goes back once with the reason, and the second time nothing is written',async()=>{
-  const bad={...good,answer:'晚 9 个月。'},no=(wrong:string|null)=>({ok:false,wrong});
-  const mended=concluder([bad,good]);assert.equal((await mended.run(ready())).row!.text,good.answer);assert.deepEqual([mended.calls,mended.asked[1]!.sentBack],[['write','write','check'],{said:bad,why:'答案里这几个数，它靠的判断里没有：9 个月'}],'nobody checks what a program could fault');
-  const heard=concluder([good],[no('  说重了\n一处')]);assert.ok((await heard.run(ready())).row);assert.deepEqual([heard.calls,heard.asked[2]!.sentBack],[['write','check','write','check'],{said:good,why:'说重了 一处'}]);
-  for(const [written,verdicts,calls,why] of [[[good],[no('甲'),no(null)],['write','check','write','check'],'审的人说不行，没说哪里不行'],[[bad],[],['write','write'],'答案里这几个数，它靠的判断里没有：9 个月'],[[good,bad],[no('甲')],['write','check','write'],'答案里这几个数，它靠的判断里没有：9 个月'],[[bad,good],[no('乙')],['write','write','check'],'乙']] as [ConclusionWritten[],ConclusionCheck[],string[],string][]){
-    const {calls:made,run}=concluder(written,verdicts),{row,notes}=await run(ready());assert.deepEqual([row,made,notes.map(({kind,text})=>[kind,text])],[null,calls,[['not_concluded',`退回改过一次还是不行，不换：${why}`]]]);assert.ok(made.length<=CALLS_PER_CONCLUSION);
-    assert.deepEqual([(notes[0]!.detail as any).question,(notes[0]!.detail as any).shown,(notes[0]!.detail as any).said.length],[topic.id,shownOf(six),2]);}
+/** The same with other words in some places: 1.note, or 1.2 for what is said of claim 2 there. */
+const reworded=(words:Record<string,string>,of:ConclusionWritten=good):ConclusionWritten=>({...of,answer:words.answer??of.answer,columns:of.columns.map((column,at)=>({title:words[`${at+1}.title`]??column.title,note:words[`${at+1}.note`]??column.note,claims:column.claims.map(({n,short})=>({n,short:words[`${at+1}.${n}`]??short}))}))});
+test('whatever a program or the reviewer has against a piece goes back once and together, and nothing else may change',async()=>{
+  const bad=reworded({'1.note':'焊工返乡，拖了 9 个月'}),better=reworded({answer:'全都晚了。','1.note':'请不到焊工','1.1':'临海省晚了','2.title':'还在建','2.5':'海风公司说能照期'}),{calls,asked,run}=concluder([bad,better],[{'第 2 栏里 5 号的短说法':'  说重了\n一处','第 1 栏的标题':null}]),{row,notes}=await run(ready());
+  assert.deepEqual([calls,notes,row!.text,row!.columns.map(({title,note,claims})=>[title,note,...claims.map(({short})=>short)])],[['write','check','write','check'],[],good.answer,[['拖晚了','请不到焊工','临海省预计晚 3 到 5 个月','东湾市两座，吊机晚装两个月'],['照样在建','手上还有不少','40 座在建，95% 已租出','海风公司说能照期']]],'what was fine is put back as it was');
+  assert.deepEqual(asked[2]!.sentBack,{said:bad,faults:[{called:'第 1 栏标题下那句',why:'这几个数，它靠的判断里没有：9 个月'},{called:'第 1 栏的标题',why:'审的人说不行，没说哪里不行'},{called:'第 2 栏里 5 号的短说法',why:'说重了 一处'}]},'whoever checks sees it even where a program has faulted some of it');
+  const answer=concluder([good,{...reworded({'1.title':'别的'}),answer:'有些晚了。',because:[1]}],[{头一句:'说重了'}]),mended=(await answer.run(ready())).row!;assert.deepEqual([mended.text,mended.because,mended.columns[0]!.title],['有些晚了。',[refOf(late)],'拖晚了']);assert.equal(answer.calls.length,CALLS_PER_CONCLUSION);
+  // Nobody has to say more than once that a piece is wrong, and one without a word about it is not taken for good.
+  const silent=concluder([good],[{'第 1 栏标题下那句':undefined},{'第 1 栏标题下那句':undefined}]),left=await silent.run(ready());assert.deepEqual([left.row!.columns[0]!.note,left.notes.map(({text})=>text)],[null,['第 1 栏标题下那句不要了：审的人没说这一样行不行']]);
+});
+test('what is still wrong the second time is left out by itself, and a note says what and why',async()=>{
+  const three=[...good.columns,{title:'别的',note:'别的事',claims:[{n:6,short:'白沙市停收申请'}]}],all={...good,columns:three},shape=(row:Concluded['row'])=>row&&row.columns.map(({title,note,claims})=>[title,note,...claims.map(({claim,short})=>`${Number(claim.id.slice(-3))-200} ${short}`)]);
+  const [first,second,third]=three.map(({title,note,claims})=>[title,note,...claims.map(({n,short})=>`${n} ${short}`)]);
+  for(const [no,columns,texts] of [[{'第 1 栏里 2 号的短说法':'说重了'},[['拖晚了','缺焊工，活干得慢','1 临海省预计晚 3 到 5 个月','2 null'],second,third],['第 1 栏里 2 号的短说法不要了：说重了']],[{'第 2 栏标题下那句':'没说过'},[first,['照样在建',null,...second!.slice(2)],third],['第 2 栏标题下那句不要了：没说过']],
+    [{'第 2 栏的标题':'5 号不是'},[first,third],['第 2 栏的标题不要了：5 号不是']],[{'第 1 栏的标题':'甲','第 3 栏的标题':'乙'},[],['第 1 栏的标题不要了：甲','第 3 栏的标题不要了：乙','剩下不到两栏，就不分栏了']]] as [Against,unknown[],string[]][]){
+    const {row,notes}=await concluder([all],[no,no]).run(ready());assert.deepEqual([row!.text,shape(row),notes.map(({kind,text})=>[kind,text])],[good.answer,columns,texts.map(text=>['conclusion_cut',text])]);ConclusionRowSchema.parse({...row,round:1});}
+  assert.deepEqual((await concluder([all],[{'第 1 栏里 2 号的短说法':'甲'},{'第 1 栏里 2 号的短说法':'甲'}]).run(ready())).notes[0]!.detail,{question:topic.id,said:'东湾市两座，吊机晚装两个月'},'with the words themselves');
+  // What a program faults goes by the same rule, before anybody looks again.
+  const long=reworded({'1.2':'长'.repeat(17),'2.note':'一共 9 座'},all),cut=concluder([long]),{row,notes}=await cut.run(ready());assert.deepEqual([cut.calls,shape(row)![0]!.at(-1),shape(row)![1]![1],notes.map(({text})=>text)],[['write','check','write','check'],'2 null',null,['第 1 栏里 2 号的短说法不要了：超过 16 个字','第 2 栏标题下那句不要了：这几个数，它靠的判断里没有：9 座']]);
+  assert.deepEqual([cut.asked[3]!.written!.columns[0]!.claims[1],piecesOf(cut.asked[3]!.written!).length,piecesOf(all).length],[{n:2,short:null},10,12],'and nobody is asked about what is gone');
+  // A claim that has no place in a column goes, also where its words are fine.
+  const twice={...good,columns:[good.columns[0]!,{...good.columns[1]!,claims:[...good.columns[1]!.claims,{n:1,short:'临海省晚'},{n:9,short:'别的'}]}]};assert.deepEqual(shape((await concluder([twice]).run(ready())).row),[first,second]);
+  // One column says nothing beside itself.
+  const alone=await concluder([{...good,columns:good.columns.slice(1)}]).run(ready());assert.deepEqual([alone.row!.columns,alone.notes.map(({text})=>text)],[[],['分栏不要了：要分二到四栏，写了 1 栏']]);
+});
+test('without its sentence nothing is written, and the one that was there stays',async()=>{
+  const bad={...good,answer:'晚 9 个月。'},lost='这几个数，它靠的判断里没有：9 个月',no=(wrong:string|null):Against=>({头一句:wrong});
+  for(const [written,verdicts,calls,why] of [[[good],[no('甲'),no(null)],['write','check','write','check'],'审的人说不行，没说哪里不行'],[[bad],[],['write','check','write'],lost],[[good,bad],[no('甲')],['write','check','write'],lost],[[bad,good],[{},no('乙')],['write','check','write','check'],'乙']] as [ConclusionWritten[],Against[],string[],string][]){
+    const {calls:made,run}=concluder(written,verdicts),{row,notes}=await run(ready());assert.deepEqual([row,made,notes.map(({kind,text})=>[kind,text])],[null,calls,[['not_concluded',`退回改过一次，头一句还是不行，不换：${why}`]]]);assert.ok(made.length<=CALLS_PER_CONCLUSION);
+    const {question,shown,said}=notes[0]!.detail as {question:string;shown:unknown;said:Record<'first'|'second',{faults:unknown[]}>};assert.deepEqual([question,shown,said.first.faults.length,said.second.faults.length],[topic.id,shownOf(six),1,1]);}
+});
+test('a column is found again by its title or its claims, and which claims stand in it changes only where that was the fault',()=>{
+  const draft=(...columns:[string,...number[]][]):ConclusionDraft=>({answer:'甲。',because:[1],nearest:[],columns:columns.map(([title,...claims])=>({title,note:`${title}的`,claims:claims.map(n=>({n,short:`${title}${n}`}))}))}),names=({columns}:ConclusionDraft)=>columns.map(({title,note,claims})=>[title,note,...claims.map(({short})=>short)].join(' '));
+  const first=draft(['甲',1,2],['乙',3,4]),fault=(key:string,out?:true)=>({key,called:key,why:'不行',...out&&{out}}),mend=(second:ConclusionDraft,...faults:ReturnType<typeof fault>[])=>names(onlyMended(first,faults,second));
+  assert.deepEqual(mend(draft(['丙',3,5],['丁',1]),fault('0.0')),['甲 甲的 丁1 甲2','乙 乙的 乙3 乙4'],'neither a name nor a place moves that nobody faulted');
+  assert.deepEqual(mend(draft(['乙',3,4,2],['丙',1]),fault('0.title')),['丙 甲的 甲1','乙 乙的 乙3 乙4'],'a new title, and what does not fit it is gone');
+  assert.deepEqual(mend(draft(['丙',1,5],['乙',3]),fault('0.title'),fault('0.0'),fault('0.note')),['丙 丙的 丙1 丙5','乙 乙的 乙3 乙4']);
+  assert.deepEqual(mend(draft(['乙',3,4]),fault('0.title')),['乙 乙的 乙3 乙4'],'the writer gave it up');assert.deepEqual(mend(draft(['甲',1],['乙',3,4]),fault('0.1',true)),['甲 甲的 甲1','乙 乙的 乙3 乙4']);
+  assert.deepEqual(mend(draft(['甲',1,2],['乙',3],['丙',5]),fault('1.note')),['甲 甲的 甲1 甲2','乙 乙的 乙3 乙4'],'nobody asked for another column');
+  const one=draft(['甲',1,2]);assert.deepEqual(names(onlyMended(one,[fault('columns')],draft(['甲',1],['丙',5]))),['甲 甲的 甲1 甲2','丙 丙的 丙5'],'here somebody did');
+  // Without a sentence there is one piece only, and whoever then finds one starts anew.
+  const none:ConclusionDraft={answer:null,because:[],nearest:[1],columns:[]};assert.deepEqual([onlyMended(none,[fault('answer')],first),onlyMended(first,[fault('answer')],none),onlyMended(first,[fault('0.0')],none).answer],[first,none,'甲。']);assert.deepEqual([withoutFaults(none,[]),withoutFaults(none,[fault('answer')])],[none,null]);
 });
 test('where nothing carries a sentence the nearest claims are named, and that is checked as well',async()=>{
   const {calls,run}=concluder([{...good,answer:null,nearest:[4,5,1]}]),{row}=await run(ready());assert.deepEqual([calls,row!.text,row!.because,row!.columns,row!.nearest],[['write','check'],null,[],[],[built,onTime,late].map(refOf)]);ConclusionRowSchema.parse({...row,round:1});

@@ -417,8 +417,8 @@ const conclusionBody = {
   nearest: List(ClaimRefSchema, CONCLUSION_MAX.nearest),
   round: z.int().min(1).max(1_000_000), by: ActorSchema, reviewedBy: ActorSchema.nullable(),
 };
-const ConclusionItemSchema = z.strictObject({ claim: ClaimRefSchema, /** The claim in a few words. Its own words stay in the claim. */ short: Text(CONCLUSION_MAX.short) });
-const columnOf = <T extends z.ZodTypeAny>(item: T) => z.strictObject({ title: Text(CONCLUSION_MAX.title), /** The line under the title. */ note: Text(CONCLUSION_MAX.note).nullable(), claims: z.array(item).min(1).max(CONCLUSION_MAX.inColumn) });
+const ConclusionItemSchema = z.strictObject({ claim: ClaimRefSchema, /** The claim in a few words. Null where none held up: then a page shows the claim's own. */ short: Text(CONCLUSION_MAX.short).nullable() });
+const columnOf = <T extends z.ZodTypeAny>(item: T) => z.strictObject({ title: Text(CONCLUSION_MAX.title), /** The line under the title. Null where none held up. */ note: Text(CONCLUSION_MAX.note).nullable(), claims: z.array(item).min(1).max(CONCLUSION_MAX.inColumn) });
 const checkConclusion = (row: { text: string | null; because: readonly ClaimRef[]; nearest: readonly ClaimRef[]; columns: readonly { claims: readonly { claim: ClaimRef }[] }[] }, ctx: z.RefinementCtx) => {
   if ((row.text === null) !== (row.because.length === 0)) issue(ctx, ['because'], 'A sentence names the claims it leans on, and only a sentence does');
   if (row.text === null && row.columns.length) issue(ctx, ['columns'], 'Columns stand under a sentence');

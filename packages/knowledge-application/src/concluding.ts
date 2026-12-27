@@ -29,10 +29,11 @@ export interface ConclusionAsked {
   before:{text:string|null;columns:readonly {title:string;note:string|null}[];fell:boolean}|null}
 export const ConclusionWrittenSchema=z.object({answer:z.string().nullable(),because:z.array(z.int()),columns:z.array(z.object({title:z.string(),note:z.string(),claims:z.array(z.object({n:z.int(),short:z.string()}))})),nearest:z.array(z.int())});
 export type ConclusionWritten=z.infer<typeof ConclusionWrittenSchema>;
-export const ConclusionCheckSchema=z.object({ok:z.boolean(),wrong:z.string().nullable()});
+/** One line for each piece, by the number that it was shown with. */
+export const ConclusionCheckSchema=z.object({parts:z.array(z.object({part:z.int(),ok:z.boolean(),wrong:z.string().nullable()}))});
 export type ConclusionCheck=z.infer<typeof ConclusionCheckSchema>;
 const whole=<T>(schema:z.ZodType<T>)=>(raw:unknown):{value:T;misfits:Misfit[]}|null=>{const {success,data}=schema.safeParse(raw);return success?{value:data,misfits:[]}:null;};
-/** One sentence hangs together, so an answer is taken as a whole or not at all. */
+/** An answer of another shape is of no use, in whatever part of it that is. */
 export const siftConclusion={conclude:whole(ConclusionWrittenSchema),checkConclusion:whole(ConclusionCheckSchema)};
 
 // ---------------------------------------------------------------- what stands under a question
@@ -80,42 +81,74 @@ export function conclusionToWrite({question,topicId,claims,cameInFor,under,place
     claims:kept.map(claim=>{const place=claim.kind==='drives'?placed(claim):null;return {claim,place:place&&placementHolds(place)?place:null};})};
 }
 
+// ---------------------------------------------------------------- piece by piece
+
+/** What was written, or what is left of it. The line under a title and the short words for a claim may be missing. */
+export interface ConclusionDraft {answer:string|null;because:readonly number[];nearest:readonly number[];columns:readonly {title:string;note:string|null;claims:readonly {n:number;short:string|null}[]}[]}
+/** One thing in it that is right or wrong by itself. `called`: what models and notes call it. `on`: the claims that it is held against, and no others. */
+export interface Piece {key:string;called:string;text:string;on:readonly number[]}
+/** `out`: the claim itself has no place there, and not only its short words are wrong. */
+export interface Fault {key:string;called:string;why:string;out?:true}
+export interface SentBack {said:ConclusionDraft;faults:readonly Pick<Fault,'called'|'why'>[]}
+const SENTENCE={key:'answer',called:'头一句'},COLUMNS={key:'columns',called:'分栏'};
+const titleOf=(at:number)=>({key:`${at}.title`,called:`第 ${at+1} 栏的标题`}),noteOf=(at:number)=>({key:`${at}.note`,called:`第 ${at+1} 栏标题下那句`}),shortOf=(at:number,index:number,n:number)=>({key:`${at}.${index}`,called:`第 ${at+1} 栏里 ${n} 号的短说法`});
+/** In the order in which they are read. Whoever checks them names them by their place in this list, from one. */
+export function piecesOf({answer,because,nearest,columns}:ConclusionDraft):Piece[]{
+  if(answer===null)return [{...SENTENCE,text:`没写，说判断撑不住；最靠近的是 ${nearest.join('、')}`,on:[]}];
+  return [{...SENTENCE,text:answer,on:because},...columns.flatMap(({title,note,claims},at)=>{const on=claims.map(({n})=>n);
+    return [{...titleOf(at),text:title,on},...note===null?[]:[{...noteOf(at),text:note,on}],...claims.flatMap(({n,short},index)=>short===null?[]:[{...shortOf(at,index,n),text:short,on:[n]}])];})];
+}
+/** What is left once each piece at fault is out: without its title a column goes, and without two of them all do. Null where it is the sentence, since nothing stands without that. */
+export function withoutFaults(draft:ConclusionDraft,faults:readonly Fault[]):ConclusionDraft|null{
+  const bad=({key}:{key:string})=>faults.some(fault=>fault.key===key),out=({key}:{key:string})=>faults.some(fault=>fault.key===key&&fault.out);if(bad(SENTENCE))return null;
+  const columns=draft.columns.flatMap(({title,note,claims},at)=>bad(titleOf(at))?[]:[{title,note:bad(noteOf(at))?null:note,claims:claims.flatMap(({n,short},index)=>{const its=shortOf(at,index,n);return out(its)?[]:[{n,short:bad(its)?null:short}];})}]);
+  return {...draft,columns:columns.length<2?[]:columns};
+}
+/**
+ * The second version, with every piece as it was that nobody had anything against: whoever writes is told to leave those alone, and this makes sure of it. A column is found again by its title, or else by the claims in it.
+ * Which claims stand in a column only changes where its title was at fault, or a claim that has no place there. New columns count only where there were too few.
+ */
+export function onlyMended(first:ConclusionDraft,faults:readonly Fault[],second:ConclusionDraft):ConclusionDraft{
+  const bad=({key}:{key:string})=>faults.some(fault=>fault.key===key),{answer,because,nearest}=bad(SENTENCE)?second:first;
+  if(first.answer===null||answer===null)return bad(SENTENCE)?second:first;
+  const staying=new Set(first.columns.filter((_column,at)=>!bad(titleOf(at))).map(({title})=>title)),taken=new Set<ConclusionDraft['columns'][number]>();
+  const columns=first.columns.flatMap(({title,note,claims},at)=>{
+    const shared=(column:ConclusionDraft['columns'][number])=>column.claims.filter(({n})=>claims.some(item=>item.n===n)).length,free=second.columns.filter(column=>!taken.has(column));
+    const now=!bad(titleOf(at))&&free.find(column=>column.title===title)||free.filter(column=>!staying.has(column.title)&&shared(column)).sort((a,b)=>shared(b)-shared(a))[0];if(now)taken.add(now);
+    if(bad(titleOf(at))&&!now)return [];
+    const kept=claims.filter(({n},index)=>!bad(shortOf(at,index,n))),anew=(n:number)=>second.columns.flatMap(column=>column.claims).find(item=>item.n===n)?.short??null;
+    const moves=bad(titleOf(at))||faults.some(({key,out})=>out&&key.startsWith(`${at}.`)),which=moves&&now?now.claims:claims;
+    return [{title:bad(titleOf(at))?now!.title:title,note:bad(noteOf(at))?now?.note??null:note,claims:which.map(({n})=>kept.find(item=>item.n===n)??{n,short:anew(n)})}];});
+  return {answer,because,nearest,columns:bad(COLUMNS)?[...columns,...second.columns.filter(column=>!taken.has(column))]:columns};
+}
+
 // ---------------------------------------------------------------- writing it
 
-/** What a program can say against what was written before anybody looks at it, or the same in the form in which it is checked and stored. */
-export function fitConclusion(written:ConclusionWritten,{claims,withColumns}:Pick<ConclusionAsked,'claims'|'withColumns'>):{written:ConclusionWritten}|{why:string}{
-  const given=new Map(claims.map(item=>[item.n,item])),faults:string[]=[],answer=tidy(written.answer),distinct=(list:readonly number[])=>[...new Set(list)];
-  const because=answer===null?[]:distinct(written.because),nearest=answer===null?distinct(written.nearest).slice(0,CONCLUSION_MAX.nearest):[];
-  const columns=answer===null||!withColumns?[]:written.columns.map(({title,note,claims:items})=>({title:tidy(title)??'',note:tidy(note)??'',claims:items.map(({n,short})=>({n,short:tidy(short)??''}))}));
-  const inColumns=columns.flatMap(column=>column.claims.map(({n})=>n)),unknown=distinct([...because,...nearest,...inColumns]).filter(n=>!given.has(n));
-  if(unknown.length)return {why:`给你的判断里没有这几号：${unknown.join('、')}`};
-  const tooLong=(name:string,text:string,most:number)=>{if(charsIn(text)>most)faults.push(`${name}超过 ${most} 个字：“${text}”`);};
-  /** Numbers are held against the very claims that a piece leans on, and not against all there are. */
-  const numbers=(name:string,text:string,on:readonly number[])=>{
+/** The same in the form in which it is checked and stored, and what a program can say against each piece before anybody looks at it. */
+export function fitConclusion(said:ConclusionDraft,{claims,withColumns}:Pick<ConclusionAsked,'claims'|'withColumns'>):{written:ConclusionDraft;faults:Fault[]}{
+  const given=new Map(claims.map(item=>[item.n,item])),faults:Fault[]=[],answer=tidy(said.answer),distinct=(list:readonly number[])=>[...new Set(list)],unknown=(list:readonly number[])=>list.filter(n=>!given.has(n));
+  const fault=(piece:{key:string;called:string},whys:readonly string[],out=false)=>{for(const why of whys)faults.push({key:piece.key,called:piece.called,why,...out&&{out}});};
+  /** Numbers are held against the very claims that a piece leans on, and not against all there are. One that leans on none is at fault for that already. `beside`: all that is read together with it. */
+  const against=(text:string,most:number,on:readonly number[],beside=text):string[]=>{
     // Whoever writes is shown on which day the source came out, so the year of an old one may be named.
-    const said=on.flatMap(n=>{const {claim:{text:words,scope,drives,times:{published}}}=given.get(n)!,[year,month,day]=published?.split('-').map(Number)??[];return [words,scope,drives?.from.name,drives?.to.name,published&&`${year} 年 ${month} 月 ${day} 日`].flatMap(part=>part?[{text:part,publishedAt:published}]:[]);});
-    const missing=(grounds:typeof said)=>notFound({words:[text],amounts:[],spans:[],due:null},grounds),lost=missing(said);
-    if(lost.length)faults.push(`${name}里这几个数，它靠的判断里没有：${lost.join('、')}`);
-    for(const {of,cut,told} of SHARES){if(told(text))continue;const bare=missing(said.map(ground=>({...ground,text:ground.text.replace(cut,'')}))).filter(as=>!lost.includes(as));
-      if(bare.length)faults.push(`${name}里的 ${bare.join('、')}，判断说的是${of}，这层意思没写出来`);}};
-  if(answer===null){if(!nearest.length)faults.push('没写答案，也没说哪几句最靠近');}
-  else{
-    if(!because.length)faults.push('没写答案靠哪几句');
-    if(because.length>CONCLUSION_MAX.because)faults.push(`答案靠的超过 ${CONCLUSION_MAX.because} 句`);
-    if(because.length&&because.every(n=>given.get(n)!.claim.state==='contested'))faults.push('答案靠的全是有争的，有争的不能单独撑答案');
-    tooLong('答案',answer,CONCLUSION_CHARS.answer);if(answer.split(/[。；！？;!?]+/u).filter(part=>part.trim()).length>2)faults.push('答案超过两小句');
-    numbers('答案',answer,because);
-    if(withColumns&&(columns.length<2||columns.length>CONCLUSION_MAX.columns))faults.push(`要分二到四栏，写了 ${columns.length} 栏`);
-    if(new Set(columns.map(({title})=>title)).size<columns.length)faults.push('有两栏的标题一样');
-    const twice=distinct(inColumns.filter((n,index)=>inColumns.indexOf(n)<index));if(twice.length)faults.push(`一句只放一栏，这几号放了两回：${twice.join('、')}`);
-    for(const {title,note,claims:items} of columns){
-      if(!title||!note||!items.length||items.some(({short})=>!short))faults.push(`“${title}”这一栏没填全`);
-      if(items.length>CONCLUSION_MAX.inColumn)faults.push(`“${title}”这一栏超过 ${CONCLUSION_MAX.inColumn} 句`);
-      tooLong('标题',title,CONCLUSION_CHARS.title);tooLong('标题下那句',note,CONCLUSION_CHARS.note);numbers(`“${title}”的标题和下面那句`,`${title}。${note}`,items.map(({n})=>n));
-      for(const {n,short} of items){tooLong(`${n} 号的短说法`,short,CONCLUSION_CHARS.short);numbers(`${n} 号的短说法`,short,[n]);}}
-  }
-  if([answer??'',...columns.flatMap(({title,note,claims:items})=>[title,note,...items.map(({short})=>short)])].some(text=>ADDRESS.test(text)))faults.push('里头有网址');
-  return faults.length?{why:faults.join('；')}:{written:{answer,because,columns,nearest}};
+    const grounds=on.flatMap(n=>{const {claim:{text:words,scope,drives,times:{published}}}=given.get(n)!,[year,month,day]=published?.split('-').map(Number)??[];return [words,scope,drives?.from.name,drives?.to.name,published&&`${year} 年 ${month} 月 ${day} 日`].flatMap(part=>part?[{text:part,publishedAt:published}]:[]);});
+    const missing=(from:typeof grounds)=>!on.length?[]:notFound({words:[text],amounts:[],spans:[],due:null},from),lost=missing(grounds);
+    return [...charsIn(text)>most?[`超过 ${most} 个字`]:[],...ADDRESS.test(text)?['里头有网址']:[],...lost.length?[`这几个数，它靠的判断里没有：${lost.join('、')}`]:[],
+      ...SHARES.flatMap(({of,cut,told})=>{const bare=told(beside)?[]:missing(grounds.map(ground=>({...ground,text:ground.text.replace(cut,'')}))).filter(as=>!lost.includes(as));return bare.length?[`判断里的 ${bare.join('、')} 说的是${of}，这层意思没写出来`]:[];})];};
+  const none=(list:readonly number[])=>unknown(list).length?[`给你的判断里没有这几号：${unknown(list).join('、')}`]:[];
+  if(answer===null){const nearest=distinct(said.nearest).slice(0,CONCLUSION_MAX.nearest);fault(SENTENCE,nearest.length?none(nearest):['没写答案，也没说哪几句最靠近']);return {written:{answer,because:[],nearest,columns:[]},faults};}
+  const because=distinct(said.because),known=because.filter(n=>given.has(n));
+  fault(SENTENCE,[...because.length?none(because):['没写靠哪几句'],...because.length>CONCLUSION_MAX.because?[`靠的超过 ${CONCLUSION_MAX.because} 句`]:[],...known.length&&known.every(n=>given.get(n)!.claim.state==='contested')?['靠的全是有争的，有争的不能单独撑答案']:[],
+    ...answer.split(/[。；！？;!?]+/u).filter(part=>part.trim()).length>2?['超过两小句']:[],...against(answer,CONCLUSION_CHARS.answer,known)]);
+  const columns=!withColumns?[]:said.columns.map(({title,note,claims:items})=>({title:tidy(title)??'',note:tidy(note),claims:items.map(({n,short})=>({n,short:tidy(short)}))})),seen=new Set<number>();
+  if(withColumns&&columns.length<2)fault(COLUMNS,[`要分二到四栏，写了 ${columns.length} 栏`]);
+  for(const [at,{title,note,claims:items}] of columns.entries()){const on:number[]=[];
+    for(const [index,{n,short}] of items.entries()){const its=shortOf(at,index,n),noPlace=!given.has(n)?'给你的判断里没有这一号':seen.has(n)?'前头已经放过这一号，一句只放一回':on.length===CONCLUSION_MAX.inColumn?`一栏最多 ${CONCLUSION_MAX.inColumn} 句`:null;
+      if(noPlace){fault(its,[noPlace],true);continue;}
+      seen.add(n);on.push(n);fault(its,short===null?['没写']:against(short,CONCLUSION_CHARS.short,[n]));}
+    fault(titleOf(at),[...at>=CONCLUSION_MAX.columns?[`最多 ${CONCLUSION_MAX.columns} 栏，这一栏多了`]:[],...!title?['没写']:columns.findIndex(column=>column.title===title)<at?['前头有一栏也叫这个']:[],...on.length?[]:['这一栏没有判断'],...against(title,CONCLUSION_CHARS.title,on)]);
+    fault(noteOf(at),note===null?['没写']:against(note,CONCLUSION_CHARS.note,on,`${title}。${note}`));}
+  return {written:{answer,because,nearest:[],columns},faults};
 }
 /**
  * A number that is only a share of a share: seven tenths of what came on top are not seven tenths of all. `cut` finds the words in which a claim says so, with every number in them, also in “of the new ones, seven tenths”; whatever stands nowhere else is such
@@ -126,31 +159,39 @@ const SHARES=[
   {of:'其中的那一份',cut:/其中[^，。；！？,;]*/gu,told:(text:string)=>/其中|里|中|占|的/u.test(text)||numbersIn(text).length>1},
 ] as const;
 
-/** What came of it. Without a row the sentence that was there stays. */
+/** What came of it. Without a row the sentence that was there stays. With one, the notes say what was left out of it. */
 export interface Concluded {row:Omit<ConclusionRow,'round'>|null;notes:DigestNote[]}
 /** A note on a sentence that was not written. `shown` where it was given up with these very claims, so nobody asks again until they change; without it the next round does. */
 export const notConcluded=(questionId:string,why:string,shown:readonly ShownClaim[]|null,said:unknown=null):DigestNote=>({kind:'not_concluded',text:why,detail:{question:questionId,shown,said}});
 /**
- * Says in one sentence what a question comes down to, or that nothing carries a sentence yet: one model writes it, a program holds it against the claims it names, and another model checks it. What either turns down goes back once, with the
- * reason. The second time nothing is written.
+ * Says in one sentence what a question comes down to, or that nothing carries a sentence yet: one model writes it, a program holds each piece of it against the claims that the piece leans on, and so does another model. What either turns down goes back
+ * once, with the reasons, and only that may change. What is turned down after that is left out, and a note says so. Without its sentence nothing of it is written.
  */
 export function createConcluder({features,mayShare}:{features:Pick<SourceFeaturePort,'readSource'>;mayShare:(source:Source)=>boolean}){
   return async function conclude({writer,reviewer,models,toWrite:{question,withColumns,claims:waiting,before,shown}}:{writer:CapabilityContext;reviewer:Actor;models:Pick<ClaimModels,'conclude'|'checkConclusion'>;toWrite:ConclusionToWrite}):Promise<Concluded>{
-    const shareable=shareableSources({features,mayShare},writer),claims:ClaimToWeigh[]=[],tries:{said:ConclusionWritten;why:string}[]=[];
+    const shareable=shareableSources({features,mayShare},writer),claims:ClaimToWeigh[]=[],notes:DigestNote[]=[];
     for(const {claim,place} of waiting){const from=await shareable(claim);if(from)claims.push({n:claims.length+1,claim,place,from:from.map(({features:{publisher}})=>publisher)});}
     if(!claims.length)return {row:null,notes:[notConcluded(question.id,'没有一句能给模型看',shown)]};
     // Two columns need two claims.
     const asked:ConclusionAsked={question:{text:question.text,about:question.about.map(({name})=>name),wondered:question.from==='unknown'},withColumns:withColumns&&claims.length>1,claims,before:before&&{text:before.text,columns:before.columns.map(({title,note})=>({title,note})),fell:before.fell}};
     const refOf=(n:number)=>{const {claim:{id,version}}=claims[n-1]!;return {id,version};};
-    while(tries.length<CALLS_PER_CONCLUSION/2){
-      const {value:said,model}=await models.conclude({...asked,sentBack:tries.at(-1)??null}),fits=fitConclusion(said,asked);
-      if('why' in fits){tries.push({said,why:fits.why});continue;}
-      const {written}=fits,checked=await models.checkConclusion({...asked,written});
-      if(!checked.value.ok){tries.push({said,why:wrongOf(checked.value.wrong)});continue;}
-      return {notes:[],row:{questionId:question.id,text:written.answer,because:written.because.map(refOf),nearest:written.nearest.map(refOf),columns:written.columns.map(({title,note,claims:items})=>({title,note,claims:items.map(({n,short})=>({claim:refOf(n),short}))})),
-        by:{principalId:writer.principal.id,kind:'agent',model},reviewedBy:{...reviewer,model:checked.model}}};
-    }
-    return {row:null,notes:[notConcluded(question.id,`退回改过一次还是不行，不换：${tries.at(-1)!.why}`,shown,tries)]};
+    /** A piece that nobody said a word about is not taken for a good one. */
+    const check=async(written:ConclusionDraft):Promise<{model:string;faults:Fault[]}>=>{const {value:{parts},model}=await models.checkConclusion({...asked,written});
+      return {model,faults:piecesOf(written).flatMap(({key,called},index)=>{const own=parts.filter(({part})=>part===index+1),no=own.filter(({ok})=>!ok);return own.length?no.map(({wrong})=>({key,called,why:wrongOf(wrong)})):[{key,called,why:'审的人没说这一样行不行'}];})};};
+    const rowOf=({answer,because,nearest,columns}:ConclusionDraft,wrote:string,checked:string):Concluded['row']=>({questionId:question.id,text:answer,because:because.map(refOf),nearest:nearest.map(refOf),columns:columns.map(({title,note,claims:items})=>({title,note,claims:items.map(({n,short})=>({claim:refOf(n),short}))})),
+      by:{principalId:writer.principal.id,kind:'agent',model:wrote},reviewedBy:{...reviewer,model:checked}});
+    // Whoever checks it looks at the first version even where a program has faulted some of it, since it goes back only once.
+    const wrote=await models.conclude({...asked,sentBack:null}),first=fitConclusion(wrote.value,asked),looked=await check(first.written),back=[...first.faults,...looked.faults];
+    if(!back.length)return {row:rowOf(first.written,wrote.model,looked.model),notes};
+    const mended=await models.conclude({...asked,sentBack:{said:first.written,faults:back.map(({called,why})=>({called,why}))}}),{written,faults}=fitConclusion(onlyMended(first.written,back,mended.value),asked);
+    /** Leaves out what is at fault, and says so. */
+    const cut=(draft:ConclusionDraft,found:readonly Fault[]):ConclusionDraft|null=>{const left=withoutFaults(draft,found),texts=new Map(piecesOf(draft).map(({key,text})=>[key,text]));
+      if(!left){notes.push(notConcluded(question.id,`退回改过一次，头一句还是不行，不换：${found.filter(({key})=>key===SENTENCE.key).map(({why})=>why).join('；')}`,shown,{first:{said:first.written,faults:back},second:{said:draft,faults:found}}));return null;}
+      const told=[...found.map(({key,called,why})=>({text:`${called}不要了：${why}`,said:texts.get(key)??null})),...draft.columns.length>1&&!left.columns.length?[{text:'剩下不到两栏，就不分栏了',said:draft.columns}]:[]];
+      notes.push(...told.map(({text,said}):DigestNote=>({kind:'conclusion_cut',text,detail:{question:question.id,said}})));return left;};
+    const left=cut(written,faults);if(!left)return {row:null,notes};
+    const last=await check(left),stays=cut(left,last.faults);
+    return {row:stays&&rowOf(stays,mended.model,last.model),notes};
   };
 }
 
