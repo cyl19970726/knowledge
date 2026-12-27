@@ -22,8 +22,8 @@ export async function readHome(library: Library, topic: string | null): Promise<
   const lacking = [lacks.map, lacks.questions], shut = (['barred', 'expired'] as const).find(why => lacking.includes(why));
   if (shut) throw new NotRead(shut, 'The library does not let this reader in');
   const question = now?.question ?? listed?.find(item => item.id === id);
-  // Either of them could have named it. It is worth trying again only if one of them may still come.
-  if (!question) throw new NotRead(listed ? 'missing' : (['failed', 'missing', 'refused', 'closed'] as const).find(why => lacking.includes(why))!, 'The question did not come');
+  // Either of them could have named it. It is worth trying again only if one of them may still come. Where there is no topic at all, this one is not what is missing.
+  if (!question) throw new NotRead(listed ? listed.some(item => item.parent === null) ? 'missing' : 'closed' : (['failed', 'missing', 'refused', 'closed'] as const).find(why => lacking.includes(why))!, 'The question did not come');
   return { synthetic: library.synthetic, topic: { id, text: question.text }, asOf: now?.asOf ?? new Date().toISOString(), now, claims: claims ?? [], questions: listed ?? [], rounds: told?.rounds ?? [], limits: told?.limits ?? null, lacks };
 }
 

@@ -23,6 +23,8 @@ export const STATE: Partial<Record<Claim['state'], string>> = { contested: '两�
 export const claimOf = (data: HomeData, ref: ClaimRef | null): Claim | undefined => ref === null ? undefined : data.claims.find(claim => claim.id === ref.id && claim.version === ref.version);
 export const questionOf = (data: HomeData, node: MapNode): Question | undefined => data.questions.find(question => question.id === node.questionId);
 export const lackWord = (why: Why, what: string): string => ({ closed: `还没有${what}`, missing: `${what}找不到了`, refused: `${what}不给看`, barred: `连接文件进不去，${what}没读到`, expired: `连接过期了，${what}没读到`, failed: `${what}没读到` })[why];
+/** The name of the browser tab. A topic stands in it only while it is on the page. */
+export const titleOf = (data: HomeData | null): string => data ? `${data.topic.text} · 知库` : '知库';
 export const JUST_CHANGED = '这条刚变了';
 /** What stands in for the words of a claim that is not here: it has only just changed, or none of them came. */
 export const unsaid = (data: HomeData): string => data.lacks.claims === undefined ? JUST_CHANGED : lackWord(data.lacks.claims, '判断');

@@ -1,7 +1,7 @@
 import type { Round } from '@commerce/knowledge-contracts/v2';
 import type { Why } from './library.ts';
 import { Switch } from './Nav.tsx';
-import { Remedy } from './Reader.tsx';
+import { Lack } from './Reader.tsx';
 import type { HomeData, Part } from './types.ts';
 import { dayOf, lackWord, listed, STEP } from './words.ts';
 
@@ -18,7 +18,7 @@ export function Top({ data, topic, wide, then, reading, side, asks, onSide, on, 
     <h1 className="dm-unseen">谁在推着「{topic}」</h1>
     {round && <p className="dm-round"><StepRing step={step} /><strong>第 {then ?? round.round} 圈</strong>{step && <span>走到{STEP[step]}</span>}</p>}
     {!round && (!data.lacks.rounds || data.lacks.rounds === 'closed') && <p className="dm-round"><strong>{lackWord('closed', '圈')}</strong></p>}
-    {(['failed', 'refused', 'barred', 'expired'] as const).map(why => lost(why).length > 0 && <p key={why} className="dm-round" role="status"><strong>{lackWord(why, listed(lost(why)))}</strong><Remedy {...{ why }} again={onAgain} /></p>)}
+    {(['failed', 'refused', 'barred', 'expired'] as const).map(why => lost(why).length > 0 && <p key={why} className="dm-round" role="status"><Lack {...{ why }} what={listed(lost(why))} again={onAgain} loud /></p>)}
     {side && asks > 0 && <Switch label="题" options={[{ id: 'map', name: '图' }, { id: 'questions', name: `小题 ${asks}` }]} on={side} onPick={onSide} />}
     {wide && then === null && <Calls data={data} />}
     {then === null && !reading && round && round.changes.length > 0 && <button type="button" className="dm-changes" data-focus="changes" aria-pressed={on} onClick={onChanges}><b className="dm-new" aria-hidden="true">变</b>这一圈变了 {round.changes.length} 处</button>}

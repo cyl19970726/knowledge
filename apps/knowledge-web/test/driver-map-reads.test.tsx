@@ -14,9 +14,10 @@ import { homeOf } from '../src/driver-map/home.ts';
 import { lineId } from '../src/driver-map/layout.ts';
 import { NotRead, whyOf, type Library } from '../src/driver-map/library.ts';
 import { HOME, readView, writeView, type View } from '../src/driver-map/picked.ts';
-import { Again, Rejoin } from '../src/driver-map/Reader.tsx';
+import { Again, Rejoin, Words, type Said } from '../src/driver-map/Reader.tsx';
 import { readHome, readsOf } from '../src/driver-map/reads.ts';
 import { serviceLibrary } from '../src/driver-map/service.ts';
+import { Sheet } from '../src/driver-map/Sheet.tsx';
 import { claimsOn } from '../src/driver-map/things.ts';
 import type { Reads } from '../src/driver-map/types.ts';
 import { topicOf } from '../src/driver-map/words.ts';
@@ -27,6 +28,8 @@ type Played = NonNullable<Parameters<typeof service>[1]>;
 const over = (instead: Played = {}, library: Library = demo) => { const { send, asked } = service(library, instead); return { library: serviceLibrary(ACCESS, { send }), asked }; };
 const never: Instead = () => new Promise<Response>(() => {});
 
+/** What the entry adds where another connection file is a way on. */
+const ask = '<button type="button">选连接文件</button>', rejoin = (it: Said) => <><Words {...it} /><button type="button">选连接文件</button></>;
 /** Draws, waits for what that asked for, and draws again until nothing more is asked: what a reader ends up seeing. `waiting` keeps what was drawn on the way. */
 async function settled(library: Library, view: Partial<View> = {}, wide = true) {
   const { readHome, ...rest } = readsOf(library), home = homeOf(readHome, view.topic ?? null), had = new Map<string, { result: unknown } | { error: unknown }>(), waiting: string[] = [];
@@ -38,7 +41,7 @@ async function settled(library: Library, view: Partial<View> = {}, wide = true) 
     if (got instanceof Promise) coming.push(got.then(result => had.set(key, { result }), error => had.set(key, { error })));
     return got;
   }])) as Omit<Reads, 'readHome'>;
-  const draw = () => renderToStaticMarkup(<Rejoin.Provider value={<button type="button">选连接文件</button>}><DriverMapHome {...{ home, wide }} {...reads} initial={{ ...HOME, ...view }} mapSize={SIZE} /></Rejoin.Provider>);
+  const draw = () => renderToStaticMarkup(<Rejoin.Provider value={rejoin}><DriverMapHome {...{ home, wide }} {...reads} initial={{ ...HOME, ...view }} mapSize={SIZE} /></Rejoin.Provider>);
   for (;;) {
     coming = home.get().state === 'reading' ? [new Promise<void>(done => { const stop = home.watch(() => { stop(); done(); }); })] : [];
     const markup = draw();
@@ -106,7 +109,7 @@ test('a library with nothing in it says that there is nothing yet, without a but
   const bare: DriverMap = { ...now, nodes: [topicOf(now)], edges: [], loops: [], hidden: 0, underReview: 0, goBackTo: [] }, [topic] = first.questions as [Question];
   const empty: Library = { ...demo, questions: async () => [], claims: async () => [], pages: async () => [], sources: async () => [], rounds: async () => ({ rounds: [], limits: { modelCallsPerDay: 200 } }), map: async () => bare };
   const nothing = await settled(over({}, empty).library);
-  assert.match(main(nothing.markup), /role="status">还没有题<\/p>/);
+  assert.ok(main(nothing.markup).includes(`role="status">还没有题${ask}</p>`));
   const asked = over({}, { ...empty, questions: async () => [{ ...topic, pageRef: null }] }).library;
   assert.match((await settled(asked)).markup, /还没有圈[\s\S]*还没看到谁在影响它。/);
   assert.match(main((await settled(asked, { list: 'pages' })).markup), /role="status">还没有页<\/p>/);
@@ -136,11 +139,14 @@ test('a port that is not open yet is told apart, and nothing of the sample stand
 
 test('a topic in the address of a library that opens nothing yet is not there yet, and is not a failure', async () => {
   const topic = now.question.id, shut = { questions: closed, map: closed, rounds: closed, claims: closed, pages: closed, 'read-page': closed, sources: closed, 'read-source': closed };
-  assert.match(main((await settled(over(shut).library, { topic })).markup), /role="status">还没有题<\/p>/);
-  assert.match(main((await settled(over(shut).library)).markup), /role="status">还没有题<\/p>/);
+  const none = `role="status">还没有题${ask}</p>`, questions = () => reply({ questions: [], nextCursor: null });
+  assert.ok(main((await settled(over(shut).library, { topic })).markup).includes(none));
+  assert.ok(main((await settled(over(shut).library)).markup).includes(none));
+  // It opens its questions, and has none.
+  assert.ok(main((await settled(over({ ...shut, questions }).library, { topic })).markup).includes(none));
   // One of the two that could name it may still come; or it was asked for by name and is not there.
   assert.match(main((await settled(over({ ...shut, map: () => refuse(500, 'INTERNAL_ERROR') }).library, { topic })).markup), /题没读到<button[^>]*>再读一次/);
-  assert.match(main((await settled(over({ ...shut, map: () => refuse(404, 'NOT_FOUND') }).library, { topic })).markup), /role="status">题找不到了<\/p>/);
+  assert.match(main((await settled(over({ ...shut, map: () => refuse(404, 'NOT_FOUND') }).library, { topic })).markup), /role="status">题找不到了<button/);
 });
 
 test('without a map, what this round changed still opens what is known of it, and what leads nowhere is no button', async () => {
@@ -218,7 +224,7 @@ test('while the claims are not open, a source says how many lean on it, as the l
 });
 
 test('a token that runs out halfway: the way to hand over a new file stands where the reading stopped, and the rest stays', async () => {
-  const out = () => refuse(401, 'UNAUTHORIZED'), page = now.nodes.find(node => node.pageRef)!.pageRef!.objectId, ask = '<button type="button">选连接文件</button>';
+  const out = () => refuse(401, 'UNAUTHORIZED'), page = now.nodes.find(node => node.pageRef)!.pageRef!.objectId;
   const opened = await settled(over({ 'read-page': out }).library, { open: [{ kind: 'page', id: page, said: null }] });
   assert.ok(opened.markup.includes(`连接过期了，这张页没读到${ask}`));
   assert.equal(opened.home.get().state, 'read');
@@ -231,10 +237,10 @@ test('a token that runs out halfway: the way to hand over a new file stands wher
   const { library } = over({ questions: () => over401 ? out() : null, map: () => over401 ? out() : null }), { home } = await settled(library), { readHome: _, ...reads } = readsOf(library);
   over401 = true; home.open(null);
   await new Promise(done => setTimeout(done, 20));
-  const again = renderToStaticMarkup(<Rejoin.Provider value="选连接文件"><DriverMapHome {...{ home }} {...reads} refused="不是这一句" wide /></Rejoin.Provider>);
-  assert.match(again, /连接过期了，题没读到选连接文件/);
+  const again = renderToStaticMarkup(<Rejoin.Provider value={rejoin}><DriverMapHome {...{ home }} {...reads} refused="不是这一句" wide /></Rejoin.Provider>);
+  assert.ok(again.includes(`连接过期了，题没读到${ask}`));
   for (const markup of [opened.markup, passages, list, again]) assert.doesNotMatch(markup, /再读一次|不给看|不是这一句/);
-  assert.match(renderToStaticMarkup(<Choose wanted={{}} saved={{}} here={ACCESS.service} said={null} onLibrary={() => {}} />), /^<button[^>]*>选连接文件<\/button>\s*<input type="file"[^>]*hidden=""/);
+  assert.match(renderToStaticMarkup(<Choose wanted={{}} saved={{}} here={ACCESS.service} said="连接过期了" onLibrary={() => {}} />), /^连接过期了<button[^>]*>选连接文件<\/button>\s*<input type="file"[^>]*hidden=""/);
 });
 
 test('turning to another topic halfway: what the first one still answers never covers the second', async () => {
@@ -312,7 +318,8 @@ test('reading again takes the pressed button away, and the focus stays in that p
   type Fake = { name: string; isConnected: boolean; tabIndex?: number; inside: Record<string, Fake>; matches: (css: string) => boolean; querySelector: (css: string) => Fake | null; focus: () => void };
   const page: any = { body: { name: 'body' }, activeElement: null }, put = (name: string, is = '', inside: Record<string, Fake> = {}): Fake => { const it: Fake = { name, isConnected: true, inside, matches: css => css.split(', ').includes(is), querySelector: css => it.inside[css] ?? null, focus: () => { page.activeElement = it; } }; return it; };
   const waiting: (() => void)[] = [], tick = () => waiting.splice(0).forEach(run => run()), gone = (item: Fake) => { item.isConnected = false; if (page.activeElement === item) page.activeElement = page.body; };
-  const press = () => { const button = put('again', 'button'), line = put('line'), part = put('part', '', {}), root = put('root'); page.activeElement = button; waiting.length = 0; stay(page, [button, line, part, root] as unknown as HTMLElement[], run => waiting.push(run)); return { button, line, part, root }; };
+  const press = () => { const button = put('again', 'button'), line = put('line'), part = put('part', '', {}), root = put('root'); page.activeElement = button; waiting.length = 0; stay(page, [button, line, part, root] as unknown as HTMLElement[], run => waiting.push(run), () => left); return { button, line, part, root }; };
+  let left = false;
   // It is read, and comes: the words that say so, then the title of what came.
   const one = press(), title = put('title');
   tick();
@@ -338,22 +345,32 @@ test('reading again takes the pressed button away, and the focus stays in that p
   gone(four.button); elsewhere.focus(); four.part.inside = { h2: title }; tick();
   assert.equal(page.activeElement, elsewhere);
   assert.equal(waiting.length, 0);
+  // Or pressed on nothing at all.
+  const five = press();
+  gone(five.button); left = true; five.part.inside = { h2: title }; tick();
+  assert.equal(page.activeElement, page.body);
+  assert.equal(waiting.length, 0);
   // Every such button looks after the focus, and there is no other kind.
   const had = globalThis.document, pressed: string[] = [];
-  globalThis.document = { get body() { pressed.push('kept'); return null; }, activeElement: null } as unknown as Document;
+  globalThis.document = { get body() { pressed.push('kept'); return null; }, activeElement: null, addEventListener() {} } as unknown as Document;
   try { Again({ onAgain: () => pressed.push('read') }).props.onClick({ currentTarget: { parentElement: null } }); } finally { globalThis.document = had; }
   assert.deepEqual(pressed, ['kept', 'read']);
   const folder = new URL('../src/driver-map/', import.meta.url);
   assert.deepEqual(readdirSync(folder).filter(name => name.endsWith('.tsx') && readFileSync(new URL(name, folder), 'utf8').includes('className="dm-again-read"')), ['Entry.tsx', 'Reader.tsx']);
 });
 
-test('the way out of a sheet stands at its foot, which stays where it is while the sheet grows', () => {
-  const css = readFileSync(new URL('../src/driver-map/driver-map.css', import.meta.url), 'utf8'), rule = css.match(/\.dm-sheet \.dm-close \{([^}]*)\}/)![1]!, inner = css.match(/\.dm-sheet \.dm-detail \{([^}]*)\}/)![1]!;
-  assert.match(css, /\.dm-sheet \{[^}]*margin: auto 0 0;/, 'the foot of the sheet is the foot of the screen');
-  assert.match(rule, /position: fixed; top: auto;/);
-  const size = (text: string, name: string) => Number(text.match(new RegExp(`(?<![-\\w])${name}: (\\d+)px`))![1]);
-  assert.ok(size(inner, 'padding-bottom') >= size(rule, 'bottom') + size(rule, 'height'), 'the last words are not under it');
-  assert.ok(size(rule, 'width') >= 44 && size(rule, 'height') >= 44);
+test('the way out of a sheet has a row of its own under what scrolls: it never lies on the words, and stays where it is while the sheet grows', () => {
+  const css = readFileSync(new URL('../src/driver-map/driver-map.css', import.meta.url), 'utf8');
+  const rule = (name: string) => { const found = [...css.matchAll(/^([^{}\n]+) \{([^}]*)\}/gm)].filter(([, names]) => names!.split(', ').includes(name)); assert.equal(found.length, 1, name); return found[0]![2]!; };
+  assert.match(renderToStaticMarkup(<Sheet onClose={() => {}}><p>原文</p></Sheet>), /^<dialog class="dm-sheet"[^>]*><div class="dm-sheet-foot"><button[^>]*aria-label="收起"[^>]*>(?:(?!<\/button>).)*<\/button><\/div><div class="dm-detail"><p>原文<\/p><\/div><\/dialog>$/);
+  assert.match(rule('.dm-sheet'), /max-height: 82dvh; margin: auto 0 0;/, 'the foot of the sheet is the foot of the screen');
+  assert.match(rule('.dm-sheet[open]'), /display: flex; flex-direction: column;/);
+  // The words give way and scroll; the row does not.
+  assert.match(rule('.dm-sheet .dm-detail'), /flex: 0 1 auto; min-height: 0;/);
+  assert.match(rule('.dm-detail'), /overflow-y: auto;/);
+  assert.match(rule('.dm-sheet-foot'), /order: 1; flex: none;/);
+  assert.match(rule('.dm-sheet .dm-close'), /position: static; width: 48px; height: 48px;/);
+  assert.doesNotMatch(css, /\.dm-sheet[^{]*\{[^}]*(position: (?:absolute|fixed|sticky)|margin[^:]*: [^;]*-\d)/);
 });
 
 test('a list is followed to its end, and an answer about something else is not taken', async () => {

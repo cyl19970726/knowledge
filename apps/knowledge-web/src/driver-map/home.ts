@@ -11,6 +11,8 @@ export type Home = {
   /** Reads the same topic again and leaves what is shown until all of it has come. */
   refresh: () => Promise<void>;
 };
+/** What of it can be drawn for a topic, if all of it has come. */
+export const cameFor = (shown: Shown, topic: string | null): HomeData | null => shown.state === 'read' && shown.topic === topic ? shown.result : null;
 export function homeOf(readHome: Reads['readHome'], first: string | null = null): Home {
   const watching = new Set<() => void>();
   let shown!: Shown, turn = 0;

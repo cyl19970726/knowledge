@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react';
 import { Maximize2, Minimize2, X } from 'lucide-react';
 import { useResizableWorkbench, type SplitConfig } from '../resizable-workbench.tsx';
 import { useDay } from './days.ts';
@@ -6,7 +6,7 @@ import { ChangesDetail, DetailPanel, type OpenPage, type OpenThing } from './Det
 import type { OpenSource } from './Evidence.tsx';
 import { useFocusBack } from './focus.ts';
 import { Guard } from './Guard.tsx';
-import type { Home } from './home.ts';
+import { cameFor, type Home } from './home.ts';
 import type { Size } from './layout.ts';
 import { MapCanvas } from './MapCanvas.tsx';
 import { Nav } from './Nav.tsx';
@@ -17,7 +17,7 @@ import { PhoneMap } from './PhoneMap.tsx';
 import { followed, HOME, opened, useView, type ListName, type Picked, type View } from './picked.ts';
 import { QuestionList } from './QuestionList.tsx';
 import { splitFrom } from './questions.ts';
-import { Lack, Rejoin, Waiting } from './Reader.tsx';
+import { Again, Lack, OrRejoin, Waiting } from './Reader.tsx';
 import { Sheet } from './Sheet.tsx';
 import { SourceList } from './SourceList.tsx';
 import { refKey } from './sources.ts';
@@ -26,7 +26,7 @@ import { ThingView } from './ThingView.tsx';
 import { TimeRail } from './TimeRail.tsx';
 import { Top } from './Top.tsx';
 import type { HomeData, MapData, Reads, Ref } from './types.ts';
-import { lackWord } from './words.ts';
+import { lackWord, titleOf } from './words.ts';
 
 const SPLIT: SplitConfig = { id: 'driver-map', defaultRatio: 0.74, label: '调整图与原文宽度', paneIds: ['driver-map', 'driver-detail'] };
 const WIDE = '(min-width: 1000px)';
@@ -39,16 +39,18 @@ export const DriverMapHome = (props: Props) => <Guard what="这一页" resets={n
 /** Keeps the address and what is shown together. Nothing but the ways in is drawn until all of the home page has come: whatever stood below would move. */
 function Page({ home, initial, wide: fixedWide, refused, ...rest }: Props) {
   const screenWide = useSyncExternalStore(watchWidth, () => matchMedia(WIDE).matches, () => true), wide = fixedWide ?? screenWide;
-  const seen = useView(wide, initial), { view, go } = seen, shown = useSyncExternalStore(home.watch, home.get, home.get), rejoin = useContext(Rejoin);
+  const seen = useView(wide, initial), { view, go } = seen, shown = useSyncExternalStore(home.watch, home.get, home.get), data = cameFor(shown, view.topic), title = titleOf(data);
   useFocusBack(view);
   useEffect(() => { if (home.get().topic !== view.topic) home.open(view.topic); }, [home, view.topic]);
-  // Goes to the beginning of the same topic, then somewhere from there.
-  const start = useCallback((to: Partial<View>) => go(({ topic }) => ({ ...HOME, topic, ...to })), [go]);
-  if (shown.state === 'read' && shown.topic === view.topic) return <Whole key={shown.result.topic.id} data={shown.result} {...{ ...rest, ...seen, home, start, wide }} />;
+  useEffect(() => { document.title = title; }, [title]);
+  // Goes to the beginning of the same topic, then somewhere from there. One that this library does not have is left behind for the first one it has.
+  const nowhere = shown.state === 'failed' && shown.why === 'missing';
+  const start = useCallback((to: Partial<View>) => go(({ topic }) => ({ ...HOME, topic: nowhere ? null : topic, ...to })), [go, nowhere]);
+  if (data) return <Whole key={data.topic.id} {...{ data, ...rest, ...seen, home, start, wide }} />;
   if (shown.state === 'failed' && shown.why === 'barred' && refused) return refused;
   return <main className="dm" data-wide={wide || undefined} aria-busy={shown.state !== 'failed'}>
     <Nav at={view.list ?? 'questions'} onGo={list => start({ list })} />
-    <div className="dm-main">{shown.state === 'failed' && shown.why === 'refused' ? <p className="dm-kind" role="status">{lackWord('refused', '题')}{rejoin}</p> : <Waiting reading={shown.state === 'failed' ? shown : { state: 'reading' }} what="题" />}</div>
+    <div className="dm-main">{shown.state === 'failed' && shown.why !== 'failed' ? <p className="dm-kind" role="status"><OrRejoin said={lackWord(shown.why, '题')} also={nowhere && <Again name="去第一道题" onAgain={() => start({})} />} /></p> : <Waiting reading={shown.state === 'failed' ? shown : { state: 'reading' }} what="题" />}</div>
   </main>;
 }
 
@@ -59,7 +61,6 @@ function Whole({ home, data, view, wide, go, start, onHold, onSay, readMap, read
   // Without a map there is still what this round changed.
   const front = view.open.at(-1), under = view.open.at(-2), round = data.rounds.at(-1), picked = map ? followed(map, view.picked) : round && view.picked?.kind === 'changes' ? view.picked : null;
   const split = useResizableWorkbench(SPLIT), [sliding, setSliding] = useState(false), { separatorProps } = split;
-  useEffect(() => { document.title = `${data.topic.text} · 知库`; }, [data.topic.text]);
 
   // Picking something on the map leaves whatever was open on top of it.
   const onPick = useCallback((next: Picked) => go({ picked: next, list: null, open: [] }), [go]);

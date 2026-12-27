@@ -69,13 +69,13 @@ const CAME = ['.dm-again-read', '.dm-page-head h2', '[data-spot][tabindex="0"], 
 /**
  * A button that reads something again is gone once it is pressed. The focus stays in that part of the page: on the words that say it is being
  * read, then on what came, or on the button again if it did not. `from` is the button and then everything it stood in, the innermost first.
- * The reader's own move always wins.
+ * The reader's own move always wins, and a press on an empty part of the page is one too, though it leaves the focus nowhere: `left` says so.
  */
-export function stay(page: Pick<Page, 'activeElement' | 'body'>, from: HTMLElement[], later: (run: () => void) => void): void {
+export function stay(page: Pick<Page, 'activeElement' | 'body'>, from: HTMLElement[], later: (run: () => void) => void, left: () => boolean): void {
   let put = from[0]!;
   const seek = (tries: number) => {
     const at = page.activeElement;
-    if (at && at !== page.body && at !== put) return;
+    if (left() || (at && at !== page.body && at !== put)) return;
     const again = () => { if (tries < 500) later(() => seek(tries + 1)); };
     if (from[0]!.isConnected) return again();
     for (const part of from) {
@@ -97,7 +97,10 @@ export function stay(page: Pick<Page, 'activeElement' | 'body'>, from: HTMLEleme
 export function keepFocus(button: HTMLElement): void {
   const from: HTMLElement[] = [];
   for (let part: HTMLElement | null = button; part && part !== document.body; part = part.parentElement) from.push(part);
-  stay(document, from, run => { setTimeout(run, 50); });
+  // The press on the button itself is over: a pointer goes down before it clicks.
+  let left = false;
+  document.addEventListener('pointerdown', () => { left = true; }, { capture: true, once: true });
+  stay(document, from, run => { setTimeout(run, 50); }, () => left);
 }
 
 /** Arriving at one sentence: from the top of the page, down only as far as it takes to see it. */

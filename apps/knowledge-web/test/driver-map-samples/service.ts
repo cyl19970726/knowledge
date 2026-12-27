@@ -8,7 +8,7 @@ export const ACCESS: Access = { service: 'http://127.0.0.1:4310', ...DEMO_SCOPE,
 type Port = 'questions' | 'map' | 'rounds' | 'claims' | 'pages' | 'read-page' | 'sources' | 'read-source';
 export type Asked = { port: Port; url: URL; init: RequestInit; body: any };
 /** What a port says instead: an answer of its own, `closed` as when it was never mounted, a wait, or nothing at all. */
-export type Instead = (asked: Asked) => Response | Promise<Response> | null;
+export type Instead = (asked: Asked) => Response | Promise<Response | null> | null;
 
 export const reply = (data: unknown, scope: object = DEMO_SCOPE): Response => Response.json({ contractVersion: CONTRACT_VERSION_V2, requestId: 'r1', effectiveScope: scope, observedAt: new Date(0).toISOString(), data, warnings: [] });
 export const refuse = (status: number, code: string): Response => Response.json({ requestId: 'r1', code, message: code, retryable: false, commitStatus: 'not_committed' }, { status });

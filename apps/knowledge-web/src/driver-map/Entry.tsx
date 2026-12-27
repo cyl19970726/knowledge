@@ -7,7 +7,7 @@ import { keepFocus } from './focus.ts';
 import { homeOf } from './home.ts';
 import type { Library } from './library.ts';
 import { readView } from './picked.ts';
-import { Rejoin } from './Reader.tsx';
+import { Rejoin, Words, type Said } from './Reader.tsx';
 import { readsOf } from './reads.ts';
 import { serviceLibrary } from './service.ts';
 
@@ -17,14 +17,14 @@ export function Entry({ search, here, saved }: { search: string; /** The origin 
   // Each library begins a page of its own. Where the reader was is in the address, so the next one opens there.
   const [wanted] = useState(() => wantedIn(search)), [begun, setBegun] = useState(() => wanted ? null : { turn: 0, reads: begin(demoLibrary()) });
   const onLibrary = (library: Library) => { const reads = begin(library); setBegun(before => ({ turn: (before?.turn ?? 0) + 1, reads })); };
-  const choose = (said: string | null) => wanted && <Choose {...{ wanted, saved, here, said, onLibrary }} />;
-  if (!begun) return <SignIn>{choose('还没连上知库')}</SignIn>;
-  return <Rejoin.Provider value={choose(null)}><DriverMapHome key={begun.turn} {...begun.reads} refused={<SignIn>{choose('这份连接文件进不去')}</SignIn>} /></Rejoin.Provider>;
+  const choose = wanted && ((it: Said) => <Choose {...it} {...{ wanted, saved, here, onLibrary }} />);
+  if (!begun) return <SignIn>{choose?.({ said: '还没连上知库' })}</SignIn>;
+  return <Rejoin.Provider value={choose}><DriverMapHome key={begun.turn} {...begun.reads} refused={<SignIn>{choose?.({ said: '这份连接文件进不去' })}</SignIn>} /></Rejoin.Provider>;
 }
 const SignIn = ({ children }: { children: ReactNode }) => <main className="dm"><div className="dm-main"><h1 className="dm-unseen">知库</h1><p className="dm-kind" role="status">{children}</p></div></main>;
 
 /** The one thing asked for is the file that the existing page takes too. Nothing is typed, and the token is neither shown nor stored. */
-export function Choose({ wanted, saved, here, said, onLibrary }: { wanted: Wanted; saved: Saved; here: string; /** What to say until a file turns out to be wrong. */ said: string | null; onLibrary: (library: Library) => void }) {
+export function Choose({ wanted, saved, here, onLibrary, said, ...words }: { wanted: Wanted; saved: Saved; here: string; onLibrary: (library: Library) => void } & Said) {
   const [wrong, setWrong] = useState<string | null>(null), field = useRef<HTMLInputElement>(null), button = useRef<HTMLButtonElement>(null);
   const take = async (file: File | undefined) => {
     if (!file) return;
@@ -34,7 +34,7 @@ export function Choose({ wanted, saved, here, said, onLibrary }: { wanted: Wante
     setWrong(null);
     onLibrary(serviceLibrary(access));
   };
-  return <>{wrong ?? said}<button ref={button} type="button" className="dm-again-read" onClick={() => field.current?.click()}>选连接文件</button>
+  return <><Words {...words} said={wrong ?? said} /><button ref={button} type="button" className="dm-again-read" onClick={() => field.current?.click()}>选连接文件</button>
     <input ref={field} type="file" accept="application/json,.json" hidden aria-label="连接文件" onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; void take(file); }} />
   </>;
 }

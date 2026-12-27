@@ -130,7 +130,8 @@ span.dm-glyph { width: 46px; }
 .dm-scope { padding: 1px 10px; border: 1.5px solid var(--dm-ink); border-radius: 7px; }
 .dm-quotes { display: grid; gap: 8px; }
 .dm-quote { padding: 10px 12px; border-radius: 10px; background: var(--dm-soft); }
-.dm-again-read { min-height: 32px; margin-left: auto; padding: 2px 12px; border: 2px solid var(--dm-on); border-radius: 8px; background: #fff; color: var(--dm-on); font-weight: 700; }
+.dm-again-read { flex: none; white-space: nowrap; min-height: 32px; margin-left: auto; padding: 2px 12px; border: 2px solid var(--dm-on); border-radius: 8px; background: #fff; color: var(--dm-on); font-weight: 700; }
+.dm-again-read + .dm-again-read { margin-left: 0; }
 .dm-quote[data-against] { background: #fbe9e6; }
 .dm-quote figcaption { display: flex; align-items: center; gap: 8px; }
 .dm-quote figcaption b { flex: none; padding: 1px 9px; border-radius: 6px; background: #4a5a70; color: #fff; }
@@ -329,11 +330,13 @@ blockquote.dm-quote { font-size: 17px; }
 .dm:not([data-wide]) .dm-lead .dm-text { font-size: 19px; line-height: 29px; }
 .dm:not([data-wide]) .dm-linked button { min-height: 44px; }
 .dm:not([data-wide]) .dm-due { background: #fff; }
-.dm-sheet { width: 100%; max-width: 100%; max-height: 82dvh; margin: auto 0 0; padding: 0; border: 0; border-radius: 16px 16px 0 0; background: #fff; color: inherit; }
+.dm-sheet { width: 100%; max-width: 100%; max-height: 82dvh; margin: auto 0 0; padding: 0; border: 0; border-radius: 16px 16px 0 0; overflow: hidden; background: #fff; color: inherit; }
+.dm-sheet[open] { display: flex; flex-direction: column; }
 .dm-sheet::backdrop { background: rgb(27 34 48 / .5); }
-.dm-sheet .dm-detail { max-height: 82dvh; border: 0; position: relative; padding-bottom: 76px; }
-/* A sheet grows upwards as what is in it comes. Its foot stays, and so does the way out. */
-.dm-sheet .dm-close { position: fixed; top: auto; right: 14px; bottom: 14px; width: 48px; height: 48px; border: 2px solid var(--dm-line); border-radius: 12px; background: #fff; }
+.dm-sheet .dm-detail { position: relative; flex: 0 1 auto; min-height: 0; border: 0; border-radius: 0; }
+/* The way out has a row of its own under what scrolls, so it never lies on the words. A sheet grows upwards as what is in it comes, and its foot stays. */
+.dm-sheet-foot { order: 1; flex: none; display: flex; justify-content: flex-end; padding: 8px 14px; border-top: 2px solid var(--dm-line); }
+.dm-sheet .dm-close { position: static; width: 48px; height: 48px; border: 2px solid var(--dm-line); border-radius: 12px; }
 .dm-sheet .dm-detail > h2, .dm-sheet .dm-kind { padding-right: 0; }
 
 .dm:not([data-wide]) .dm-questions { overflow: visible; margin: 0 -16px; border-width: 2px 0; border-radius: 0; }
