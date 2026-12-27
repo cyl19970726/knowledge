@@ -325,6 +325,16 @@ dbTest('the names of one identity that always come in the same order leave nothi
     assert.ok(out.filter(item=>item==='甲难').length<=1,out.join(' '));assert.ok(out.slice(24).filter(item=>item==='乙难').length>=2,out.join(' '));
   });
 });
+dbTest('a name that stays leaves the new ones that come between their turns, once it has its own',{timeout:90_000},async()=>{
+  await withLibrary(async({clock,context,questions})=>{const {internal}=questions,hand=(turn:number)=>turn%2?`新手${turn}`:'老手',out:string[]=[];
+    for(const [text,impact] of [['难',3],['中',2],['小',1]] as const)await internal.put(context,seedOf(text,{from:'person',impact}));
+    // 老手 says that it cannot do 难. By the turns of all of them together, only 老手 would ever come when it is the turn of 难.
+    for(let turn=0;turn<48;turn++){const {question,lease}=(await internal.take(context,want({taker:hand(turn)}))).assignment!;clock.at+=MINUTE/2;out.push(`${hand(turn)[0]}${question.text}`);
+      if(turn%2===0&&question.text==='难')await questions.nothingFound(context,{questionId:question.id,leaseId:lease.id,why:'cannot_do',searched:[],note:'合成：我出不了门'},randomUUID());
+      else{await internal.handBack(context,question.id,lease.id);await internal.lookAgain(context,question.id,lease.id,true);}}
+    assert.ok(out.filter(item=>item==='老难').length<=1,out.join(' '));assert.ok(out.slice(24).filter(item=>item==='新难').length>=4,out.join(' '));
+  });
+});
 dbTest('a question that a person asks again each time it comes back does not keep the others of its kind waiting',{timeout:90_000},async()=>{
   await withLibrary(async library=>{const {context,questions:{internal}}=library,ask=(text:string)=>internal.put(context,seedOf(text,{from:'person',impact:3}));let last='';
     for(const text of ['甲','乙','丙'])await ask(text);

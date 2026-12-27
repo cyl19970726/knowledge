@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
 import {QuestionSchema,type Lease,type Question} from '@commerce/knowledge-contracts/v2';
-import {LANE_ORDER,NO_WORD_TIMES,OWN_WAITING,PERSON_ORIGINS,afterDigest,afterRound,askAgain,asksInEarnest,backWithNothing,canTake,cannotBeDone,comeBack,howManyCannot,impactOf,jumps,moveQuestion,newQuestion,nextInTurn,questionKey,questionScope,raiseAgain,takerKey,turnsSoFar,waitedLongest,type CapabilityContext,type Counts,type NothingFound,type PassedBy,type QuestionPort,type QuestionSeed,type ReadContext,type Standing,type Stood,type Takes,type Waiting} from '@commerce/knowledge-application';
+import {LANE_ORDER,NO_WORD_TIMES,OWN_TURNS,OWN_WAITING,PERSON_ORIGINS,afterDigest,afterRound,askAgain,asksInEarnest,backWithNothing,canTake,cannotBeDone,comeBack,howManyCannot,impactOf,jumps,moveQuestion,newQuestion,nextInTurn,questionKey,questionScope,raiseAgain,takerKey,turnsSoFar,waitedLongest,type CapabilityContext,type Counts,type NothingFound,type PassedBy,type QuestionPort,type QuestionSeed,type ReadContext,type Standing,type Stood,type Takes,type Waiting} from '@commerce/knowledge-application';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {digest} from '@commerce/knowledge-core/utils';
 import {assertKnowledgeWriterAuthority,type KnowledgeWriterGrant} from '@commerce/knowledge-core/writer-authority';
@@ -209,9 +209,9 @@ export function createPgQuestions(pool:Pool,options:{writerGrant:KnowledgeWriter
         const theirs=`${here} AND question->>'state'='waiting' AND question->>'lane'=ANY($3) AND passed_by->>$4::text IS DISTINCT FROM 'cannot_do' AND ${HEARD('question','$5')}`,mine=[...args,lanes,holder,context.principal.id];
         const open=canTake(request.can)?(await client.query<Pick<Question,'lane'|'impact'>>(`SELECT DISTINCT question->>'lane' AS lane,(question->>'impact')::int AS impact FROM ccl_knowledge_questions WHERE ${theirs}`,mine)).rows:[];
         // Each identity has turns of its own: with one row of turns for all, whoever always comes at the same place in it would never get some kinds, and nobody else may be able to do those.
-        // Its names share them until one has had enough to have its own.
-        const next=nextInTurn(open,turnsSoFar((await client.query<Takes>(`SELECT question->>'lane' AS lane,question#>>'{lease,takenBy}'=$4 AS own,count(*)::int AS times,max(seq)::float8 AS last FROM ccl_knowledge_question_changes
-          WHERE ${here} AND taken_by=$3 GROUP BY 1,2`,[...args,context.principal.id,request.taker])).rows));
+        // Its names share them until one has had enough to have its own, and from then on that one adds nothing to what they share.
+        const next=nextInTurn(open,turnsSoFar((await client.query<Takes>(`SELECT lane,own,count(*)::int AS times,max(seq)::float8 AS last FROM (SELECT question->>'lane' AS lane,question#>>'{lease,takenBy}'=$4 AS own,seq,
+            row_number() OVER(PARTITION BY question#>>'{lease,takenBy}' ORDER BY seq) AS nth FROM ccl_knowledge_question_changes WHERE ${here} AND taken_by=$3) t WHERE own OR nth<=$5 GROUP BY 1,2`,[...args,context.principal.id,request.taker,OWN_TURNS])).rows));
         const first=next&&waitedLongest((await client.query<Waiting>(`SELECT id,w.* FROM ccl_knowledge_questions q CROSS JOIN LATERAL(SELECT ${waited('$8')} FROM ccl_knowledge_question_changes c
             WHERE c.project_id=q.project_id AND c.space_id=q.space_id AND c.question_id=q.id) w WHERE ${theirs} AND question->>'lane'=$6 AND (question->>'impact')::int=$7`,[...mine,next.lane,next.impact,PERSON_ORIGINS])).rows,
           (await client.query<Omit<Waiting,'id'>>(`WITH gone AS(SELECT question_id,seq,taken_by=$6 AND question#>>'{lease,takenBy}'=$7 AS own FROM ccl_knowledge_question_changes
@@ -247,7 +247,8 @@ export function createPgQuestions(pool:Pool,options:{writerGrant:KnowledgeWriter
       const who=takerKey(principalId,taker),counts=countsOf(row),passedBy={...counts.passedBy,[who]:why};
       // With a source handed in, that source says whether there was anything new, and saying "nothing more" is not a second round.
       if(row.handed_in.length&&!cannotBeDone(passedBy))return handedOver(client,context,row,at,{counts:{...counts,passedBy},nothingFound:words});
-      const {question:next,...after}=backWithNothing(question,counts,why,who);
+      // Where nobody works sources through, nobody can say whether there was anything new in the one that came in. That is no round without anything new.
+      const {question:next,...after}=row.came_in&&why==='not_found'?{...counts,passedBy,question:moveQuestion(question,'waiting')}:backWithNothing(question,counts,why,who);
       return save(client,context,next,at,{counts:after,nothingFound:words,noWord:null});
     }),
     // Whoever says the same again takes no second place in it.

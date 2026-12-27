@@ -233,7 +233,13 @@ dbTest('a source is a word about its question also where nobody works sources th
     if(bring)await sources.put(context,{title:'合成的标题',source:sourceOf(),features:{},questionId:question.id,leaseId:lease.id},randomUUID(),()=>undefined);clock.at+=MINUTE;};
   const stands=async()=>{await questions.list(context,{limit:10});return (await pool.query('SELECT question->>$1 AS state,no_word,came_in,dry_rounds FROM ccl_knowledge_questions',['state'])).rows[0];},fresh={state:'waiting',no_word:null,came_in:false,dry_rounds:0};
   for(let time=0;time<3;time++)await out(true);assert.deepEqual(await stands(),fresh);
-  await out(false);await out(false);assert.equal((await stands()).no_word.times,2);await out(true);assert.deepEqual(await stands(),fresh,'counted anew');assert.deepEqual(await rows(pool,'digest_jobs'),[],'there was nobody to work them through');
+  await out(false);await out(false);assert.equal((await stands()).no_word.times,2);await out(true);assert.deepEqual(await stands(),fresh,'counted anew');
+  // Whoever brought one and then says that there was nothing more has not had a round without anything new; whoever brought none has.
+  const nothing=async(bring:boolean)=>{const {lease}=(await questions.take(context,{taker:'synthetic-finder',can:['find_sources'],leaseSeconds:60},null))!;
+    if(bring)await sources.put(context,{title:'合成的标题',source:sourceOf(),features:{},questionId:question.id,leaseId:lease.id},randomUUID(),()=>undefined);
+    await questions.nothingFound(context,{questionId:question.id,leaseId:lease.id,why:'not_found',searched:['合成的词'],note:'合成：没有别的了'},randomUUID(),true);};
+  for(let time=0;time<3;time++)await nothing(true);assert.deepEqual(await stands(),fresh);await nothing(false);assert.deepEqual(await stands(),{...fresh,dry_rounds:1});
+  assert.deepEqual(await rows(pool,'digest_jobs'),[],'there was nobody to work them through');
 }));
 
 dbTest('whoever found nothing says so where a source would come in, and no source is written for it',{timeout:90_000},async()=>withLibrary(async({pool,send})=>{

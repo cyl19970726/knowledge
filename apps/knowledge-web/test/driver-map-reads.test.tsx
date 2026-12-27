@@ -15,7 +15,7 @@ import { lineId } from '../src/driver-map/layout.ts';
 import { NotRead, whyOf, type Library } from '../src/driver-map/library.ts';
 import { HOME, readView, writeView, type View } from '../src/driver-map/picked.ts';
 import { Again, Rejoin, Words, type Said } from '../src/driver-map/Reader.tsx';
-import { readHome, readsOf } from '../src/driver-map/reads.ts';
+import { firstTopic, readHome, readsOf } from '../src/driver-map/reads.ts';
 import { serviceLibrary } from '../src/driver-map/service.ts';
 import { Sheet } from '../src/driver-map/Sheet.tsx';
 import { claimsOn } from '../src/driver-map/things.ts';
@@ -115,6 +115,14 @@ test('a library with nothing in it says that there is nothing yet, without a but
   assert.match(main((await settled(asked, { list: 'pages' })).markup), /role="status">还没有页<\/p>/);
   assert.match(main((await settled(asked, { list: 'sources' })).markup), /role="status">还没有原件<\/p>/);
   for (const list of [null, 'pages', 'sources'] as const) assert.doesNotMatch((await settled(asked, { list })).markup, /再读一次|没读到|正在读/);
+});
+
+test('without a topic named, the page is about what a person asked, also where the library had asked something by itself before', async () => {
+  const [topic] = first.questions, own = { ...topic, id: '00000009-0000-4000-8000-000000000001', from: 'unknown' as const, lane: 'self' as const }, wrong = { ...topic, id: 'wrong', lane: 'fix' as const, wrongClaim: { id: 'c', version: 'c1' } }, reopened = { ...topic, id: 'reopened', lane: 'fix' as const }, later = { ...topic, id: 'later' }, again = { ...topic, id: 'again', cameFrom: { claim: { id: 'c', version: 'c1' }, sourceRef: topic.pageRef! } }, under = { ...topic, id: 'under', parent: topic.id };
+  for (const [listed, id] of [[[own, wrong, under, topic, later], topic.id], [[own, reopened, later], 'reopened'], [[again, topic], topic.id], [[own, again], 'again'], [[own, wrong], own.id], [[under], undefined], [[], undefined]] as const) assert.equal(firstTopic([...listed])?.id, id);
+  const { library } = over({}, { ...demo, questions: async () => [own, ...first.questions] });
+  assert.deepEqual((await readHome(library, null)).topic, first.topic);
+  assert.equal((await readHome(library, own.id)).topic.id, own.id, 'one that is named is read all the same');
 });
 
 test('a port that is not open yet is told apart, and nothing of the sample stands in for it', async () => {

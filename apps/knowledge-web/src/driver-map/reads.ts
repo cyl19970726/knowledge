@@ -1,11 +1,21 @@
 // Puts together what the pages show from the library's answers. Nothing here knows which library it is.
-import type { Cite, Claim, Page, PageLine, SourceLine } from '@commerce/knowledge-contracts/v2';
+import type { Cite, Claim, Page, PageLine, Question, SourceLine } from '@commerce/knowledge-contracts/v2';
 import { lineId } from './layout.ts';
 import { NotRead, whyOf, type Library } from './library.ts';
 import { refKey } from './sources.ts';
 import type { HomeData, Lean, PageRow, Part, Reads, SourceRow } from './types.ts';
 
 const time = (date: string) => Date.parse(date);
+
+/**
+ * The topic when none is named: the first question that a person asked and that hangs under no other. The library asks some by itself that hang under none either, and one of those may be older;
+ * it stands in only where no person asked. It goes by who asked, not by the lane: once something about it is found wrong, a topic is in another lane. That a claim is wrong is no topic.
+ * One that the library came up with and a person asked again keeps its old place in the list, so it does not go before what a person asked first.
+ */
+export const firstTopic = (questions: Question[]): Question | undefined => {
+  const top = questions.filter(question => question.parent === null), asked = top.filter(({ from, wrongClaim }) => (from === 'person' || from === 'chat') && wrongClaim === null);
+  return asked.find(question => question.cameFrom === null) ?? asked[0] ?? top[0];
+};
 
 /**
  * The questions, the map, the rounds and the claims of one topic, asked for apart, so that one that does not come leaves the others standing.
@@ -15,7 +25,7 @@ export async function readHome(library: Library, topic: string | null): Promise<
   const lacks: HomeData['lacks'] = {};
   const part = async <Result>(name: Part, read: Promise<Result>): Promise<Result | null> => { try { return await read; } catch (error) { lacks[name] = whyOf(error); return null; } };
   const asked = part('questions', library.questions());
-  const id = topic ?? (await asked)?.find(question => question.parent === null)?.id;
+  const id = topic ?? firstTopic(await asked ?? [])?.id;
   // Without a question there is nothing to ask about.
   if (id === undefined) throw new NotRead(lacks.questions ?? 'closed', 'No question to begin with');
   const [listed, now, told, claims] = await Promise.all([asked, part('map', library.map({ questionId: id })), part('rounds', library.rounds({ questionId: id })), part('claims', library.claims({}))]);
