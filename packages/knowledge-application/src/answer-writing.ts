@@ -126,7 +126,7 @@ export function wordsIn(text:string):Set<string>{
 }
 /** How much of what the claim says is in the text, by its words. */
 function overlap(claim:Claim,text:string):number{const own=[...wordsIn(claim.text)],there=wordsIn(text);return own.length?own.filter(word=>there.has(word)).length/own.length:0;}
-const LIKE=0.6,ALIKE=0.85;
+const LIKE=0.6,ALIKE=0.85,COPIED=0.9;
 /** Speaks of what is still to come: 会 and 将 and 要 outside of the words for a union, a meeting, a chance, a need. */
 const AHEAD=/(?<![工商协学社大机开事员布])会(?![议员计场说称]|上[说称表透指宣公])|将(?![近军])|(?<![主需重必只])要(?![求是素么])|预计|预期|预测|预料|有望|可能|(?<![a-z])(?:will|would|could|may|might|expect\w*|forecast\w*|likely)(?![a-z])/iu;
 /** In 供应商会 and 施工会 it looks like a chamber and a union. What stands before 会 in the forecast itself settles it. */
@@ -139,6 +139,8 @@ const looksAhead=(text:string,claim:Claim)=>AHEAD.test(text)||[...bare(claim.tex
  */
 function tells(text:string,claim:Claim):boolean{
   if(claim.forecast&&sharesAmount(claim.forecast.countsAsTrue,text)===true)return true;
+  // A forecast may do without any such word: by the end of the year, half as many days. Then only what is all but a copy of it, with no other number or year, tells it.
+  if(claim.forecast&&!looksAhead(claim.text,claim))return overlap(claim,text)>=COPIED&&!strayFigures(text,[[claim.text]]).length;
   if(claim.forecast&&!looksAhead(text,claim))return false;
   const hasNone=sharesAmount(claim.text,claim.text)===null,adds=hasNone&&sharesAmount(text,text)!==null;
   return overlap(claim,text)>=(adds&&!claim.forecast?ALIKE:LIKE)&&(hasNone||(sharesAmount(text,claim.text)??true));
