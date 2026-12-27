@@ -1,39 +1,45 @@
 import type {Pool,PoolClient} from 'pg';
 import {ConclusionRowSchema,type ClaimRef,type ConclusionRow,type Question} from '@commerce/knowledge-contracts/v2';
-import {PERSON_ORIGINS,conclusionToWrite,heardBy,namedIn,standsBy,type ConclusionPort,type ConclusionToWrite,type DigestNote,type ReadContext,type ShownClaim,type Stood} from '@commerce/knowledge-application';
+import {PERSON_ORIGINS,conclusionToWrite,heardBy,namedIn,sameShown,standsBy,type ConclusionPort,type ConclusionToWrite,type DigestNote,type ReadContext,type ShownClaim,type Stood} from '@commerce/knowledge-application';
 import {asReader,here,ledgerRows,momentOf,readersOfClaims,scoped,tookDown,versionsAt} from './claims.ts';
 import {HEARD,foundForOf} from './heard.ts';
 import {placementHistory} from './placements.ts';
 
 type Queryable=Pick<PoolClient,'query'>;
 type Row={questionId:string;at:string;row:ConclusionRow;shown:ShownClaim[]};
+/** What a note keeps on a sentence that was not written. `tried`: from what claims, where somebody was asked and that settled nothing; null where the service was stopped. */
+export interface NotConcluded {question:string;shown:readonly ShownClaim[]|null;tried?:readonly ShownClaim[]|null}
 const rowsOf=async(client:Queryable,args:readonly string[],{questionIds=null,asOf=null}:{questionIds?:readonly string[]|null;asOf?:string|null}={}):Promise<Row[]>=>(await client.query<{question_id:string;at:Date;conclusion:ConclusionRow;shown:ShownClaim[]}>(`SELECT question_id,at,conclusion,shown FROM ccl_knowledge_conclusions
   WHERE ${here} AND ($3::text[] IS NULL OR question_id=ANY($3::text[])) AND ($4::timestamptz IS NULL OR at<=$4::timestamptz) ORDER BY seq`,[...args,questionIds,asOf])).rows.map(({question_id:questionId,at,conclusion:row,shown})=>({questionId,at:at.toISOString(),row,shown}));
 function byQuestion<T>(items:readonly T[],of:(item:T)=>string):Map<string,T[]>{const lists=new Map<string,T[]>();for(const item of items)lists.set(of(item),[...lists.get(of(item))??[],item]);return lists;}
 const keyOf=({id,version}:ClaimRef)=>`${id}/${version}`;
 /**
  * For a caller that holds the project's writer transaction: the next question that this round has something to say about, out of the topmost ones that people asked, or else out of those under them. Null where there is none.
- * Those that this round worked on come first, the latest leading. After them come the others, of which a small one has something to say as soon as a claim came in for it. One that came to nothing goes behind the others, or it would keep them waiting for ever.
+ * Those that this round worked on come first, the latest leading. After them come the others, of which a small one has something to say as soon as a claim came in for it. One that came to nothing goes behind the others, or it would keep them waiting for ever, and one that did so twice in a row from the
+ * very claims it has now goes behind them all. Without a `round`: what one would be opened for. That is none of those last, nor one that nobody ever wrote about and that has no claims of its own.
  */
-export async function conclusionDue(client:PoolClient,context:ReadContext,{round,topics}:{round:number;topics:boolean}):Promise<ConclusionToWrite|null>{
+export async function conclusionDue(client:PoolClient,context:ReadContext,{round,topics}:{round:number|null;topics:boolean}):Promise<ConclusionToWrite|null>{
   const args=scoped(context),questions=new Map((await client.query<{id:string;question:Question}>(`SELECT id,question FROM ccl_knowledge_questions WHERE ${here} ORDER BY seq`,args)).rows.map(({id,question})=>[id,question]));
   const claims=(await ledgerRows(client,context)).map(({claim})=>claim),cameInFor=new Map((await foundForOf(client,args,claims,{asOf:null,reader:context.principal.id})).map(({claim,questionId})=>[keyOf(claim),questionId]));
   const up=(id:string)=>{const path:Question[]=[];for(let at=questions.get(id);at&&!path.includes(at);at=at.parent===null?undefined:questions.get(at.parent))path.push(at);return path;};
   const topicOf=(id:string)=>up(id).filter(({from})=>PERSON_ORIGINS.includes(from)).at(-1)?.id??null;
   const worked=(await client.query<{question_id:string|null}>(`SELECT j.question_id FROM ccl_knowledge_digest_jobs j WHERE ${here} AND EXISTS(SELECT 1 FROM ccl_knowledge_round_calls c WHERE c.project_id=$1 AND c.space_id=$2 AND c.round=$3 AND c.job_id=j.id) ORDER BY j.stopped_at DESC NULLS LAST,j.seq DESC`,[...args,round])).rows.flatMap(row=>row.question_id??[]);
   const written=byQuestion(await rowsOf(client,args),row=>row.questionId);
-  const notes=byQuestion((await client.query<{round:number;detail:{question:string;shown:ShownClaim[]|null}}>(`SELECT round,note->'detail' AS detail FROM ccl_knowledge_digest_notes WHERE ${here} AND note->>'kind'='not_concluded' AND note#>>'{detail,question}' IS NOT NULL ORDER BY seq`,args)).rows,note=>note.detail.question);
-  /** What the last one was shown who wrote about it to the end, and how often in a row it came to nothing since. */
-  const last=(id:string)=>{const row=written.get(id)?.at(-1),note=notes.get(id)?.filter(({detail})=>detail.shown).at(-1),after=Math.max(row?.row.round??0,note?.round??0);
-    return {shown:note&&note.round===after?note.detail.shown:row?.shown??null,failed:(notes.get(id)??[]).filter(item=>item.round>after).length};};
-  const isTopic=(id:string)=>topicOf(id)===id,ids=[...new Set(topics?[...worked.flatMap(id=>topicOf(id)??[]),...[...questions.values()].filter(({id,state})=>state!=='parked'&&isTopic(id)).map(({id})=>id)]:[...worked,...questions.keys()].filter(id=>questions.has(id)&&!isTopic(id)))];
+  const notes=byQuestion((await client.query<{round:number;detail:NotConcluded}>(`SELECT round,note->'detail' AS detail FROM ccl_knowledge_digest_notes WHERE ${here} AND note->>'kind'='not_concluded' AND note#>>'{detail,question}' IS NOT NULL ORDER BY seq`,args)).rows,note=>note.detail.question);
+  /** What the last one was shown who wrote about it to the end, how often in a row it came to nothing since, and from what claims, the latest first. That the service was stopped is not held against it. */
+  const last=(id:string)=>{const row=written.get(id)?.at(-1),note=notes.get(id)?.filter(({detail})=>detail.shown).at(-1),after=Math.max(row?.row.round??0,note?.round??0),since=(notes.get(id)??[]).filter(({round,detail})=>round>after&&detail.tried!==null);
+    return {shown:note&&note.round===after?note.detail.shown:row?.shown??null,failed:since.length,tried:since.flatMap(({detail})=>detail.tried?[detail.tried]:[]).slice(-2)};};
+  /** Each question that a claim came in for, and all above it. */
+  const withClaims=new Set([...new Set(cameInFor.values())].flatMap(id=>id===null?[]:up(id).map(({id})=>id)));
+  const isTopic=(id:string)=>topicOf(id)===id,ids=[...new Set(topics?[...worked.flatMap(id=>topicOf(id)??[]),...[...questions.values()].filter(({id,state})=>state!=='parked'&&isTopic(id)&&(round!==null||written.has(id)||notes.has(id)||withClaims.has(id))).map(({id})=>id)]:[...worked,...questions.keys()].filter(id=>questions.has(id)&&!isTopic(id)))];
   const candidates=ids.map((id,index)=>({id,index,...last(id)})).sort((a,b)=>a.failed-b.failed||a.index-b.index);if(!candidates.length)return null;
   const readers=await readersOfClaims(client,args),fell=await tookDown(client,args);
-  for(const {id,shown:lastShown} of candidates){const topicId=topicOf(id);
+  const same=sameShown(claims);let twice:ConclusionToWrite|null=null;
+  for(const {id,shown:lastShown,tried} of candidates){const topicId=topicOf(id);
     const due=conclusionToWrite({question:questions.get(id)!,topicId,claims,cameInFor,under:new Set([...questions.keys()].filter(other=>up(other).some(item=>item.id===id))),placements:topicId===null?[]:(await placementHistory(client,args,{questionId:topicId})).map(({value})=>value),
       rows:written.get(id)??[],lastShown,readersOf:ref=>readers.get(keyOf(ref))??[],tookDown:fell});
-    if(due)return due;}
-  return null;
+    if(due&&!(tried.length===2&&tried.every(shown=>same(shown,due.shown))))return due;twice??=due;}
+  return round===null?null:twice;
 }
 /** For the same kind of caller. Gives back why it was not written down, or null when it was: one that says what the last one on the ledger says that the same people may read, from claims that say the same, is no news, and what a claim says that fell in the meantime is none either. */
 export async function concludeInto(client:PoolClient,context:ReadContext,task:ConclusionToWrite,row:ConclusionRow,clock:Date):Promise<{why:string;settled:boolean}|null>{

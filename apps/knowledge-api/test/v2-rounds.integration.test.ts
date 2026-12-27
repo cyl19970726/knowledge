@@ -419,10 +419,67 @@ dbTest('a small question with claims of its own gets its sentence, also where no
     assert.deepEqual(await turn(await round(open,two,['乙二'])),[topic,two]);assert.deepEqual(await turn(await round(open,null,['闲话'])),[topic,one]);assert.deepEqual(await turn(await round(open,null,['又一句闲话'])),[topic],`and ${bare} has nothing to go by`);
   });
 });
+dbTest('a sentence on what somebody asked gets a round of its own once no source waits, but not a third time in a row from the same claims, and never for a small question',{timeout:90_000},async()=>{
+  await withLibrary(null,async library=>{const {store,scope,writer,open,take,round,write,fail,rows}=byHand(library),{ask,clock,pool}=library,topic=await ask(),small=await ask('小题？',{parent:topic,from:'unknown'}),idle=await ask('没人找过的一道？');
+    /** What a round is about that opens although no source is waiting. */
+    const own=async()=>{await store.next(writer);clock.at+=1000;assert.equal(await store.open(scope),false);if(!await store.openToConclude(writer))return null;const due=await store.toConclude(writer);assert.ok(due,'none opens for nothing');return due;},texts=(due:ConclusionTask|null)=>due&&[due.question.id,...due.claims.map(({claim})=>claim.text)];
+    assert.equal(await own(),null,'there is nothing to say');await take(open,topic,['甲一']);
+    const one=(await own())!;assert.deepEqual([texts(one),one.round],[[topic,'甲一'],2],'its claims came in, and the round ended before anybody wrote');await fail(one);const two=(await own())!;assert.deepEqual([texts(two),two.round],[[topic,'甲一'],3]);await fail(two);assert.equal(await own(),null,'twice from the same claims');
+    // The next source takes it along, whatever that brings. Other claims give it a new start.
+    const three=(await round(open,null,[]))!;assert.equal(three.question.id,topic);await fail(three);assert.equal(await own(),null);await fail((await round(open,topic,['甲二']))!);const four=(await own())!;assert.deepEqual(texts(four),[topic,'甲一','甲二']);
+    // Something comes in while somebody writes, and the sentence is from before that.
+    await take(open,topic,['甲三']);await write(four,'一句。');assert.equal(await store.toConclude(writer),null,'it had its turn');const five=(await own())!;assert.deepEqual(texts(five),[topic,'甲一','甲二','甲三']);await write(five,'两句。');assert.equal(await own(),null);
+    const asWriter=async(statement:string,values:unknown[])=>{const client=await pool.connect();try{await client.query('BEGIN');await assertKnowledgeWriterAuthority(client,scope.projectId,library.writerGrant);await client.query(statement,values);await client.query('COMMIT');}finally{client.release();}};
+    // A small one is written about in such a round, but opens none.
+    const six=(await round(open,small,['乙一']))!;await fail(six);const seven=(await own())!;await write(seven,'三句。');const its=(await store.toConclude(writer))!;assert.deepEqual(texts(its),[small,'乙一']);await fail(its);assert.equal(await own(),null);assert.deepEqual(await rows(),['一句。','两句。','三句。']);
+    // What came in for no question may belong to any topic, but that alone is no reason to open a round for one that nobody ever looked into.
+    await take(open,null,['闲话']);const eight=(await own())!;assert.equal(eight.question.id,topic);await write(eight,'四句。');assert.equal(await own(),null);assert.equal(idle.length,36);
+    await take(open,topic,['甲四']);await asWriter(`UPDATE ccl_knowledge_questions SET question=jsonb_set(question,'{state}','"parked"') WHERE id=$1`,[topic]);assert.equal(await own(),null,'it was put aside');
+    assert.equal((await pool.query(`SELECT count(*)::int AS open FROM ccl_knowledge_rounds WHERE ended_at IS NULL`)).rows[0].open,0);
+  });
+});
+dbTest('a round for a sentence alone keeps to the limits, leaves the turn to a source that waits, and is not worked out again while nothing is added',{timeout:90_000},async()=>{
+  await withLibrary(null,async library=>{const {store,scope,person,writer,open,take,fail}=byHand(library),{ask,port,pool,clock}=library,topic=await ask(),used=async()=>(await pool.query('SELECT sum(calls)::int AS calls FROM ccl_knowledge_round_calls')).rows[0].calls as number;
+    await take(open,topic,['甲一']);await store.next(writer);const ended=async()=>(await pool.query('SELECT count(*)::int AS rounds,count(*) FILTER(WHERE ended_at IS NULL)::int AS open FROM ccl_knowledge_rounds')).rows[0];assert.deepEqual(await ended(),{rounds:1,open:0});
+    for(const [limits,why] of [[{modelCallsPerDay:await used()+3},'three calls'],[{roundsPerDay:1},'the day had its rounds']] as const)assert.equal(await port({roundsPerDay:100,...limits}).openToConclude(writer),false,why);assert.deepEqual(await ended(),{rounds:1,open:0});
+    // One look at the whole ledger is enough until something is added to it, and none is taken where a source waits.
+    const looks:string[]=[],watched=new Set<unknown>();pool.on('acquire',(client:any)=>{if(watched.has(client))return;watched.add(client);const {query}=client;client.query=(...given:any[])=>{if(typeof given[0]==='string'&&/^SELECT c\.seq,c\.id,/.test(given[0]))looks.push(given[0]);return query.apply(client,given);};});
+    const counted=async(of:typeof store,answer:boolean)=>{const from=looks.length;assert.equal(await of.openToConclude(writer),answer);return looks.length-from;};
+    const waits=await open();await store.enqueue(person,{sourceRef:waits,questionId:topic,leaseId:null});await store.giveBack(writer,(await store.next(writer))!,'later','MODEL_RATE_LIMITED: synthetic',{endRound:true});assert.equal(await counted(store,false),0,'a source waits');
+    assert.equal(await store.open(scope),true);await store.finish(writer,(await store.next(writer))!,DONE);const due=(await store.toConclude(writer))!;await store.conclude(writer,due,{row:null,notes:[{kind:'not_concluded',text:'合成的不换',detail:{question:topic,shown:due.shown,said:null}}]});await store.next(writer);
+    assert.deepEqual([await counted(store,false),await counted(store,false),await counted(store,false)],[1,0,0]);await ask('又一道？');assert.deepEqual([await counted(store,false),await counted(store,false)],[1,0],'something was added');
+    const tight=port({roundsPerDay:100,modelCallsPerDay:await used()+4});await take(open,topic,['甲二']);await store.next(writer);const exact=port({roundsPerDay:100,modelCallsPerDay:await used()+4});assert.equal(await tight.openToConclude(writer),false);clock.at+=1000;assert.ok(await counted(exact,true)>0);const last=(await exact.toConclude(writer))!;assert.equal(last.question.id,topic);await fail(last);
+  });
+});
+dbTest('a sentence that a stop broke off is taken up again in the same round however often that is, and one whose process died only once more',{timeout:90_000},async()=>{
+  await withLibrary(null,async library=>{const {store,scope,writer,open,take,write,notes}=byHand(library),{ask,pool,clock}=library,topic=await ask(),other=await ask('另一道？');await take(open,null,['甲一']);
+    const begun=async(due:ConclusionTask)=>{await store.begin(scope,due,{step:'conclude',model:'m'});return [due.question.id,due.round,due.attempt];},rounds=async()=>(await pool.query('SELECT round,ended_at IS NULL AS open FROM ccl_knowledge_rounds ORDER BY round')).rows.map(({round,open})=>[round,open]),seen:unknown[]=[];
+    const stop=async(due:ConclusionTask)=>store.conclude(writer,due,{row:null,notes:[{kind:'not_concluded',text:'停了',detail:{question:due.question.id,shown:null,said:null}}]},true);
+    const stopped=()=>store.alone(scope,async()=>{const due=(await store.toConclude(writer))!;seen.push(await begun(due));await stop(due);assert.equal(await store.next(writer),null);assert.deepEqual(await rounds(),[[1,true]],'the round stays');});for(let time=0;time<3;time++)await stopped();
+    assert.deepEqual(seen,[[topic,1,1],[topic,1,2],[topic,1,3]],'each time under a name of its own');
+    // Nobody hears of a process that dies. Whoever comes next finds what it left.
+    const die=async()=>{const gave:(unknown[]|null)[]=[];await store.alone(scope,async()=>{const due=await store.toConclude(writer);gave.push(due&&await begun(due));});return gave[0]!;};
+    assert.deepEqual(await die(),[topic,1,4]);seen.length=0;await stopped();assert.deepEqual([seen,await die(),await die()],[[[other,1,1]],[other,1,2],null],'the other one has not failed yet, a stop never counts, and that was the second time');
+    assert.deepEqual([await notes(),await store.next(writer),await rounds()],[['停了','停了','停了','没写成，再写一次：WORKER_ENDED: The process working on it ended','停了','没写成，下一圈再写：WORKER_ENDED: The process working on it ended'],null,[[1,false]]]);
+    // Each has failed once, and may once more. Then nobody opens a round for the same claims.
+    const again:unknown[]=[];for(let time=0;time<8;time++){clock.at+=1000;if(!await store.openToConclude(writer))break;const gave=await die();if(!gave)await store.next(writer);else again.push(gave.slice(0,2));}
+    assert.deepEqual([again,await store.openToConclude(writer),(await rounds()).every(([,open])=>!open)],[[[topic,2],[other,2]],false,true]);
+    // One that was written before the process ended was no failure.
+    const before=(await notes()).length;clock.at+=1000;await take(open,topic,['甲二']);await store.alone(scope,async()=>write((await store.toConclude(writer))!,'一句。'));await store.alone(scope,async()=>{assert.notEqual((await store.toConclude(writer))?.question.id,topic);});assert.equal((await notes()).length,before);
+  });
+});
+dbTest('what came in while a sentence was written gets into the next one without another source',{timeout:90_000},async()=>{
+  let meanwhile:(()=>Promise<unknown>)|null=null;const script=scripted(async step=>{if(step==='conclude'){const run=meanwhile;meanwhile=null;await run?.();}});
+  await withLibrary(script,async({hand,ask,api,send,rounds})=>{const topic=await ask(),read=async()=>(await send('person','conclusions',{questionIds:[topic]})).data.conclusions.map(({text,round}:Conclusion)=>[text,round]);
+    script.answers.conclude=({claims})=>({answer:'甲乙丙丁'[claims.length]!,because:[1],columns:[],nearest:[]});script.answers.against=/^分栏$/;meanwhile=()=>hand('事实：第二句。',{questionId:topic});await hand('事实：第一句。',{questionId:topic});await api.rounds!.idle();
+    assert.deepEqual([await read(),(await rounds(topic)).length],[[['乙',1]],1]);await api.rounds!.tick();await api.rounds!.idle();assert.deepEqual([await read(),(await rounds(topic)).map(({endedAt})=>endedAt!==null)],[[['丙',2]],[true,true]]);
+    const calls=script.seen.length;await api.rounds!.tick();await api.rounds!.idle();assert.deepEqual([script.seen.length,(await rounds(topic)).length],[calls,2]);
+  });
+});
 dbTest('a library from before there were such sentences gets a place for them when it starts, and its rounds go on',{timeout:90_000},async()=>{
   await withLibrary(null,async({pool,port,context,keep,ask,send})=>{
     const store=port(),person=context('person'),writer=context('writer'),topic=await ask();await store.enqueue(person,{sourceRef:await keep('合成的旧由头'),questionId:topic,leaseId:null});const task=(await store.next(writer))!;
-    await pool.query('DROP TABLE ccl_knowledge_conclusions');await pool.query('ALTER TABLE ccl_knowledge_rounds DROP COLUMN concluded');for(let time=0;time<2;time++){await migrateClaims(pool);await migrateRounds(pool);}
+    await pool.query('DROP TABLE ccl_knowledge_conclusions');await pool.query('ALTER TABLE ccl_knowledge_rounds DROP COLUMN concluded,DROP COLUMN writing,DROP COLUMN given_back');for(let time=0;time<2;time++){await migrateClaims(pool);await migrateRounds(pool);}
     const draft=factFrom(writer,task.sourceRef,'合成的一句');await store.finish(writer,task,{...DONE,submissions:[{id:'n1',made:{id:randomUUID(),version:randomUUID()},draft,searchedAgainst:null,reviewedDraft:claimFingerprint(draft,null),reviewedBy:{principalId:'library-reviewer',kind:'agent',model:SMALL}}]});
     assert.equal((await store.toConclude(writer))!.question.id,topic);assert.deepEqual((await send('person','conclusions',{questionIds:[topic]})).data.conclusions,[]);
   });

@@ -50,7 +50,7 @@ function firstSaid(claims:readonly Claim[],over:readonly NonNullable<Claim['repl
   return ref=>{let key=keyOf(ref);for(let at=versions.get(key);at?.replaces&&over.includes(at.replaces.why)&&versions.has(keyOf(at.replaces.claim));at=versions.get(key))key=keyOf(at.replaces.claim);return key;};
 }
 /** What was shown, in a form that stays the same while nothing but more support comes in. With more against a claim, or once somebody disputes it, there is something new to weigh. */
-function sameShown(claims:readonly Claim[]):(one:readonly ShownClaim[],other:readonly ShownClaim[])=>boolean{
+export function sameShown(claims:readonly Claim[]):(one:readonly ShownClaim[],other:readonly ShownClaim[])=>boolean{
   const first=firstSaid(claims,['more_support']),keys=(shown:readonly ShownClaim[])=>shown.map(item=>`${first(item)} ${item.state}`).sort().join('\n');
   return (one,other)=>keys(one)===keys(other);
 }
