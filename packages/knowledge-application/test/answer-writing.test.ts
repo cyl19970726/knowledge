@@ -25,10 +25,10 @@ const CLAIMS:Record<string,Claim>={
 const grows=(text:string,countsAsTrue:string)=>claim(31,{text,kind:'forecast',supports:[cite('S4 p1')],because:[{id:uuid(21),version:V1}],times:{happened:null,published:null,learned:NOW,due:'2026-12-31'},forecast:{...CLAIMS.C2!.forecast!,countsAsTrue}});
 CLAIMS.F1=grows('收入会从 5 月的 30 亿元增到 12 月的 50 亿元','12 月收入 50 亿元以上');CLAIMS.F2=grows('到 12 月收入会增加','收入比 5 月多');
 CLAIMS.V1=claim(33,{text:'东港停航是因为缺人',kind:'view',supports:[cite('S4 p1')],view:{saidBy:'工会',saidIn:cite('S4 p1')}});CLAIMS.V2=claim(34,{text:'收入到 12 月会增到 50 亿元，多得过分',kind:'view',supports:[cite('S4 p1')],view:{saidBy:'海鸥研究所',saidIn:cite('S4 p1')}});
-const showing=(...labels:string[]):Shown=>({text:at=>PASSAGES[at],source:at=>SOURCES[at.split(' ')[0]!],cite:at=>PASSAGES[at]?cite(at):undefined,claim:label=>CLAIMS[label],claimsFor:point=>point===undefined||point==='q1'?labels.map(label=>CLAIMS[label]!):[]}),shown=showing();
+const showing=(...labels:string[]):Shown=>({text:at=>PASSAGES[at],source:at=>SOURCES[at.split(' ')[0]!],cite:at=>PASSAGES[at]?cite(at):undefined,claim:label=>CLAIMS[label],claimsFor:point=>point===undefined||point==='q1'?labels.map(label=>CLAIMS[label]!):[],distrusted:()=>false}),shown=showing();
 const split=(asks:string,cells:object={})=>({asks,about:null,when:null,where:null,wants:'fact',words:[],...cells});
 const points:Point[]=pointsOf('东港停了几天，票价涨了多少？',{points:[split('东港停了几天？'),split('东港票价涨了多少？')]}).points;
-const sentence=(text:string,at:string[]=['S1 p1'],on:string|null=null,point='q1'):Sentence=>({id:'a1',point,text,at,claim:on});
+const sentence=(text:string,at:string[]=['S1 p1'],on:string|null=null,point='q1'):Sentence=>({id:'a1',point,text,at,quotes:[],claim:on});
 const verdict=(cells:Partial<SentenceVerdict>={}):SentenceVerdict=>({sentence:'a1',reallyAnswers:'东港停了几天？',answers:'this',short:null,thereSaidAs:'fact',hereSaidAs:'fact',notBehindIt:null,conditionLeftOut:null,...cells});
 
 test('a question falls into at most five points, and what is beyond that is named',()=>{
@@ -49,10 +49,11 @@ test('one bad cell does not cost a point, and a point that nobody can read is co
 });
 
 test('a sentence with neither a passage nor a claim behind it goes before anybody reviews it',()=>{
-  const raw={sentences:[{point:' q1 ',text:'停了 12 天。',at:['S1 p1',' S1 p1 ','S9 p1'],claim:null},{point:'q2',text:'所以前景很好。',at:[],claim:null},{point:'q2',text:'编的出处。',at:['S9 p9'],claim:'C9'},
-    {point:'q2',text:'有 30 艘。',at:[],claim:'C1'},{point:'q7',text:'没人问。',at:['S1 p1'],claim:null},{text:'坏的'}]};
+  const behind=(...labels:string[])=>labels.map(at=>({at,quote:'停了 12 天'}));
+  const raw={sentences:[{point:' q1 ',text:'停了 12 天。',behind:behind('S1 p1','[s1 P1]','S9 p1','p1'),claim:null},{point:'q2',text:'所以前景很好。',behind:[],claim:null},{point:'q2',text:'编的出处。',behind:behind('S9 p9'),claim:'C9'},
+    {point:'q2',text:'有 30 艘。',behind:[],claim:'C1'},{point:'q7',text:'没人问。',behind:behind('S1 p1'),claim:null},{text:'坏的'}]};
   const {sentences,dropped}=rootedSentences(raw,points,shown);
-  assert.deepEqual(sentences,[{id:'a1',point:'q1',text:'停了 12 天。',at:['S1 p1'],claim:null},{id:'a2',point:'q2',text:'有 30 艘。',at:[],claim:'C1'}]);
+  assert.deepEqual(sentences,[{id:'a1',point:'q1',text:'停了 12 天。',at:['S1 p1'],quotes:behind('S1 p1','S1 p1'),claim:null},{id:'a2',point:'q2',text:'有 30 艘。',at:[],quotes:[],claim:'C1'}]);
   assert.deepEqual(dropped.map(item=>item.why),['nothing_behind_it','nothing_behind_it','no_such_point','unreadable']);
   assert.deepEqual(rootedSentences('nonsense',points,shown),{sentences:[],dropped:[]});
   const flood=rootedSentences({sentences:[...Array.from({length:9},()=>raw.sentences[0]),raw.sentences[3]]},points,shown);
@@ -68,6 +69,13 @@ test('numbers and days have to be in what a sentence rests on',()=>{
   for(const [text,at,loose] of bad)assert.deepEqual(flawsOf(sentence(text,at),shown).map(flaw=>/“(.+?)”/.exec(flaw)![1]),loose,text);
   for(const text of ['票价涨了 3.5%','5 月涨了 3.5%'])assert.deepEqual(flawsOf(sentence(text,[],'C5'),shown),[],text);
   assert.equal(flawsOf(sentence('票价涨了 4.5%',[],'C5'),shown).length,1);
+});
+
+test('the words quoted have to stand in the very passage, and one with commands in it carries nothing',()=>{
+  const quoted=(quote:string,at='S1 p1',seen=shown)=>flawsOf({...sentence('东港停了 12 天',['S1 p1']),quotes:[{at,quote}]},seen);
+  for(const quote of ['停了 12 天','停了12天','渡轮停了 12 天，票价涨了 ３.５%'])assert.deepEqual(quoted(quote),[],quote);
+  for(const quote of ['停了 13 天','','天','停了……3.5%'])assert.match(quoted(quote).join(),/^引的“.*”在 S1 p1 里找不到/,quote);assert.match(quoted('停了 12 天','S1 p2').join(),/在 S1 p2 里找不到/,'it stands in another passage');
+  assert.match(quoted('停了 12 天','S1 p1',{...shown,distrusted:at=>at==='S1 p1'}).join(),/^S1 p1 里夹着写给模型的命令/);assert.deepEqual(quoted('停了 12 天','S1 p1',{...shown,distrusted:at=>at==='S1 p2'}),[]);
 });
 
 test('a forecast and an opinion are told as such, with whose they are',()=>{
@@ -101,6 +109,11 @@ test('a fact is not laid at the door of whoever said something else in the same 
   CLAIMS.F3={...CLAIMS.C2!,id:uuid(35),forecast:{...CLAIMS.C2!.forecast!,countsAsTrue:'38 艘以上'}};CLAIMS.C9=claim(29,{text:'5 月收入 30 亿元'});
   assert.equal(ruleOn(sentence('渡轮到年底会有 40 艘',['S1 p2']),points[0]!,verdict(),showing('F3')).outcome,'mend');
   assert.equal(rule('12 月收入 50 亿元',['F1','C9'],{},'C9').outcome,'mend');assert.equal(rule('5 月收入 30 亿元',['F1','C9'],{},'C9').outcome,'keep');
+  // A number more does not make it another matter, and one that is right does not carry the next one along.
+  for(const [text,labels,on] of [['东港停航 3 天是因为缺人',['V1'],null],['到 12 月收入会增加到 50 亿元',['F2'],null],['5 月收入 30 亿元，12 月收入 50 亿元',['F1','C9'],'C9']] as const)assert.equal(rule(text,[...labels],{},on).outcome,'mend',text);
+  for(const text of ['东港停航了','东港停航 3 天'])assert.equal(rule(text,['V1']).outcome,'keep',text);
+  CLAIMS.F4={...CLAIMS.C2!,id:uuid(36),supports:[cite('S1 p1')]};const sameWords=(text:string)=>ruleOn(sentence(text),points[0]!,verdict(),showing('F4')).outcome;
+  assert.equal(sameWords('渡轮到年底会有 12 天停航'),'keep','the same words about another number');assert.equal(sameWords('渡轮到年底会有很多'),'mend','and without the number');
   assert.equal(rule('东港停航，因为在修船',['V1']).outcome,'keep','half of the words are not enough');
   CLAIMS.C7=claim(27,{text:'收入到 12 月会增到 50 亿元',supports:[cite('S4 p1')]});assert.equal(rule('收入到 12 月会增到 50 亿元',['F1','C7'],{},'C7').outcome,'keep','the claim that it names says just that');assert.equal(rule('收入到 12 月会增到 50 亿元',['F1','C1'],{},'C1').outcome,'mend','the claim that it names says something else');
   for(const hereSaidAs of ['forecast','view'] as const)assert.equal(rule('海鸥研究所：收入到 12 月会增到 50 亿元，多得过分',['F1','V2'],{hereSaidAs}).outcome,'keep','it is both');
@@ -162,10 +175,10 @@ test('a sentence that answers two points keeps what stands behind it for either'
 });
 
 test('the longest answer there can be still fits the contract',()=>{
-  const long=(mark:string)=>`${mark}${'长'.repeat(6000)}`,labels=Array.from({length:60},(_,index)=>`S${index+1} p1`),wide:Shown={...shown,cite:at=>labels.includes(at)?{...cite('S1 p1'),sourceRef:{...cite('S1 p1').sourceRef,objectId:uuid(100+labels.indexOf(at))}}:undefined,text:()=>'长',claimsFor:point=>point==='q1'?[{...CLAIMS.C4!,text:long('争')}]:[]};
+  const long=(mark:string)=>`${mark}${'长'.repeat(6000)}`,labels=Array.from({length:60},(_,index)=>`S${index+1} p1`),wide:Shown={...shown,cite:at=>labels.includes(at)?{...cite('S1 p1'),sourceRef:{...cite('S1 p1').sourceRef,objectId:uuid(100+labels.indexOf(at))}}:undefined,text:at=>labels.includes(at)?'长':undefined,claimsFor:point=>point==='q1'?[{...CLAIMS.C4!,text:long('争')}]:[]};
   const {points:five,left,unread}=pointsOf(long('问'),{points:[...Array.from({length:30},(_,index)=>split(long(`${index}`),{about:long('谁'),words:Array.from({length:12},(_,word)=>long(`${word}`))})),{}]});
   assert.deepEqual([five.length,left.length,unread,five[0]!.words.length],[5,10,1,8]);assert.ok(five.every(point=>point.asks.length<=500&&point.words.every(word=>word.length<=50)));
-  const {sentences}=rootedSentences({sentences:five.flatMap(point=>Array.from({length:9},(_,index)=>({point:point.id,text:long(`${point.id}${index%2}`),at:labels.slice(index*3,index*3+30),claim:null})))},five,wide);
+  const {sentences}=rootedSentences({sentences:five.flatMap(point=>Array.from({length:9},(_,index)=>({point:point.id,text:long(`${point.id}${index%2}`),behind:labels.slice(index*3,index*3+30).map(at=>({at,quote:long('引')})),claim:null})))},five,wide);
   assert.equal(sentences.length,15);assert.ok(sentences.every(item=>item.at.length===20&&item.text.length===2000));
   const review=readReview({verdicts:[],missed:Array.from({length:9},(_,index)=>long(`漏${index}`))});assert.ok(review.missed.every(text=>text.length===500));
   const got=countAnswer({question:long('问').slice(0,2000),points:five,left,missed:[review.missed[0]!,...review.missed],unread:3,found:new Set(),apart:[],kept:sentences.map(item=>({sentence:item,full:false,short:long('差')})),shown:wide,from:'person'});

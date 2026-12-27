@@ -19,7 +19,7 @@ const PERCENT='%|percent(?!age)|per cent|pct',TENTHS='成(?![不为本功立交�
 const FIGURE=new RegExp(`(?:(?<![a-z0-9.])(?<arabic>${NUM}(?:\\s?${HAN_SCALE}+(?:(?:${NUM}|${DIGIT})${HAN_SCALE}+)*)?)|(?<han>(?:${DIGIT}|${HAN_SCALE})+(?:点${DIGIT}+[十百千万亿]*)?))`+
   `(?:\\s?(?<western>${WESTERN})|(?<letter>${LETTER}))?(?:\\s?(?<unit>年|月|日(?![元本均])|号|季度?|‰|${PERCENT}|${TENTHS}))?`,'gu');
 /** Behind a lone character that may be a word like any other. */
-const COUNTED=/^\s?(?:[年月日号天周成倍艘人次名条元块吨座位台辆份部间所支只张套层代期季档线批轮岁股]|星期|个(?:多?月|季|小时|星期|百分点|基点|点|人))/u;
+const COUNTED=/^\s?(?:[年月日号天周成倍艘人次名条元块吨座位台辆份部间所支只张套层代期季档线批轮岁股]|星期(?![待望间])|个(?:多?月|季|小时|星期(?![待望间])|百分点|基点|点|人(?![工才造类])))/u;
 const SUMS_UP=/^\s?(?:[个家种款项处类位所件样方边头]|大)/u;
 const GLUE='的了和与或及在是到至起前后初末底以比由被把对从为有';
 
@@ -35,10 +35,10 @@ const SHARED_DAY=new RegExp(String.raw`(?<![\d.])(\d{1,2})(?=\s?[-~～–—、�
 const SHARED=new RegExp(`(?<![\\d.,a-z])(?!(?:19|20)\\d{2}\\s?to(?![a-z]))(${NUM})(?=${SEPARATOR}\\$?${NUM}\\s?(${WESTERN}|${LETTER}|[十百千]?万亿|[十百千]?[万亿]|季度|${PERCENT}|${TENTHS}))`,'gu');
 
 /** Behind an English number word up to ten these say how long, how often or how many people, and that is no summing up. */
-const MEASURED=/^\s(?:days?|nights?|weeks?|months?|hours?|minutes?|times|people|percentage|basis)(?![a-z])/u;
+const MEASURED=/^[\s-](?:days?|nights?|weeks?|months?|hours?|minutes?|times|people|percentage|basis)(?![a-z])/u;
 const ONES=['one','two','three','four','five','six','seven','eight','nine','ten','eleven','twelve','thirteen','fourteen','fifteen','sixteen','seventeen','eighteen','nineteen'],TENS=['twenty','thirty','forty','fifty','sixty','seventy','eighty','ninety'];
 const WORDS=new RegExp(`(?<![a-z])(?:(${TENS.join('|')})(?:[\\s-](${ONES.slice(0,9).join('|')}))?|(${ONES.join('|')}))(?![a-z])`,'gu'),QUARTER=/(?<![a-z0-9])(?:(first|1st)|(second|2nd)|(third|3rd)|(?:fourth|4th))(?:\s(?:fiscal|financial|calendar))?[\s-]quarter(?![a-z])/gu;
-const ORDINALS=['first','second','third','fourth','fifth','sixth','seventh','eighth','ninth','tenth'],ORDINAL=new RegExp(`(?<![a-z])(${ORDINALS.join('|')})(?=[\\s-](?:generation|round|phase|stage|batch|edition|floor)(?![a-z]))`,'gu');
+const ORDINALS=['first','second','third','fourth','fifth','sixth','seventh','eighth','ninth','tenth'],ORDINAL=new RegExp(`(?<![a-z])(${ORDINALS.join('|')})(?=[\\s-](?:generation|round|phase|stage|batch|edition|floor|time|place)(?![a-z]))`,'gu');
 /** Stands before a number that was a word. */
 const SPELT='\u2060';
 function plainOf(text:string):string{
@@ -46,7 +46,7 @@ function plainOf(text:string):string{
   let plain=text.replace(/[\uff01-\uff0b\uff0d-\uff5e]/gu,char=>String.fromCharCode(char.charCodeAt(0)-0xfee0)).replace(/[\u00a0\u2060]/gu,' ').toLowerCase();
   plain=plain.replace(/(?<![a-z])(?:us\$|hk\$|nt\$|usd|rmb|cny|eur|gbp|hkd|jpy|krw|twd|sgd|aud|cad|chf|inr)\s?(?=\d)/gu,' $').replace(/(\$\s?\d[\d,.]*)\s(?=[kmbt](?![a-z0-9]))/gu,'$1')
     .replace(QUARTER,(_,first,second,third)=>` ${first?1:second?2:third?3:4}季度 `).replace(WORDS,(_,tens,one,alone)=>SPELT+(tens?(TENS.indexOf(tens)+2)*10+ONES.indexOf(one)+1:ONES.indexOf(alone)+1)).replace(ORDINAL,(_,word)=>SPELT+(ORDINALS.indexOf(word)+1))
-    .replace(/\u2060?(?<![\d.,])(\d{1,2})\shundred(?![a-z])/gu,(_,number)=>`${Number(number)*100}`).replace(/\u2060?(?<![\d.,])(\d{1,2})\sdecades(?![a-z])/gu,(_,number)=>`${Number(number)*10}年 `).replace(/(?<![a-z])decade(?![a-z])/gu,' 10年 ')
+    .replace(/\u2060?(?<![\d.,])(\d{1,2})\shundred(?![a-z])(?:\sand\s\u2060?(\d{1,2})(?!\d))?/gu,(_,number,rest)=>`${Number(number)*100+Number(rest??0)}`).replace(/\u2060?(?<![\d.,])(\d{1,2})[\s-]decades?(?![a-z])/gu,(_,number)=>`${Number(number)*10}年 `).replace(/(?<![a-z])decade(?![a-z])/gu,' 10年 ')
     .replace(/(?<=\d)[\s-]years?(?![a-z]|[\s-]old)/gu,'年 ').replace(/(?<!\d)((?:19|20)\d{2})\s?(?=财年|财政年度|[上下]半年)/gu,' $1年 ')
     .replace(/(?<![a-z0-9])q([1-4])(?![a-z0-9])/gu,' $1季度 ').replace(/(?<![a-z0-9.])([1-4])q(\d{2})(?![a-z0-9])/gu,' 20$2年$1季度 ')
     .replace(/(?<![a-z0-9])(?:[fc]y\s?(?:20)?|[12]h(?:20)?)(\d{2})e?(?![a-z0-9])/gu,' 20$1年 ');
@@ -124,8 +124,9 @@ export function strayFigures(text:string,behind:readonly (readonly string[])[]):
   });
   return [...new Set(figuresIn(text).filter(here=>!here.soft&&!grounds.some(ground=>ground.figures.some(there=>bears(ground,there,here)))).map(figure=>figure.shown.replace(SPELT,'')))];
 }
-/** Whether both speak of the same amount, or null if `text` has none. A day is none, and neither is a year: everything in a report shares them. */
-export function sharesAmount(text:string,other:string):boolean|null{
-  const amounts=(words:string)=>figuresIn(words).filter(figure=>!figure.soft&&(figure.unit===null&&!mayBeYear(figure)||figure.unit==='%')),own=amounts(text);
-  return own.length?amounts(other).some(there=>own.some(here=>there.unit===here.unit&&meet(there.values,here.values))):null;
+/** Whether both speak of the same amount, or with `all` whether the other has every one of them; null if `text` has none. A day is none, and neither is a year: everything in a report shares them. */
+export function sharesAmount(text:string,other:string,all=false):boolean|null{
+  const amounts=(words:string)=>figuresIn(words).filter(figure=>!figure.soft&&(figure.unit===null&&!mayBeYear(figure)||figure.unit==='%')),own=amounts(text),there=amounts(other);
+  const isThere=(here:Figure)=>there.some(figure=>figure.unit===here.unit&&meet(figure.values,here.values));
+  return own.length?all?own.every(isThere):own.some(isThere):null;
 }
