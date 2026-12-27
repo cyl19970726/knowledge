@@ -7,7 +7,7 @@ import {placementHistory} from './placements.ts';
 
 type Queryable=Pick<PoolClient,'query'>;
 type Row={questionId:string;at:string;row:ConclusionRow;shown:ShownClaim[]};
-/** What a note keeps on a sentence that was not written. `tried`: from what claims, where somebody was asked and that settled nothing; null where the service was stopped. */
+/** What a note keeps on a sentence that was not written. `tried`: from what claims, where somebody was asked and that settled nothing; null where the service was stopped or no model could be asked. */
 export interface NotConcluded {question:string;shown:readonly ShownClaim[]|null;tried?:readonly ShownClaim[]|null}
 const rowsOf=async(client:Queryable,args:readonly string[],{questionIds=null,asOf=null}:{questionIds?:readonly string[]|null;asOf?:string|null}={}):Promise<Row[]>=>(await client.query<{question_id:string;at:Date;conclusion:ConclusionRow;shown:ShownClaim[]}>(`SELECT question_id,at,conclusion,shown FROM ccl_knowledge_conclusions
   WHERE ${here} AND ($3::text[] IS NULL OR question_id=ANY($3::text[])) AND ($4::timestamptz IS NULL OR at<=$4::timestamptz) ORDER BY seq`,[...args,questionIds,asOf])).rows.map(({question_id:questionId,at,conclusion:row,shown})=>({questionId,at:at.toISOString(),row,shown}));
@@ -26,7 +26,7 @@ export async function conclusionDue(client:PoolClient,context:ReadContext,{round
   const worked=(await client.query<{question_id:string|null}>(`SELECT j.question_id FROM ccl_knowledge_digest_jobs j WHERE ${here} AND EXISTS(SELECT 1 FROM ccl_knowledge_round_calls c WHERE c.project_id=$1 AND c.space_id=$2 AND c.round=$3 AND c.job_id=j.id) ORDER BY j.stopped_at DESC NULLS LAST,j.seq DESC`,[...args,round])).rows.flatMap(row=>row.question_id??[]);
   const written=byQuestion(await rowsOf(client,args),row=>row.questionId);
   const notes=byQuestion((await client.query<{round:number;detail:NotConcluded}>(`SELECT round,note->'detail' AS detail FROM ccl_knowledge_digest_notes WHERE ${here} AND note->>'kind'='not_concluded' AND note#>>'{detail,question}' IS NOT NULL ORDER BY seq`,args)).rows,note=>note.detail.question);
-  /** What the last one was shown who wrote about it to the end, how often in a row it came to nothing since, and from what claims, the latest first. That the service was stopped is not held against it. */
+  /** What the last one was shown who wrote about it to the end, how often in a row it came to nothing since, and from what claims, the latest first. That the service was stopped or no model could be asked is not held against it. */
   const last=(id:string)=>{const row=written.get(id)?.at(-1),note=notes.get(id)?.filter(({detail})=>detail.shown).at(-1),after=Math.max(row?.row.round??0,note?.round??0),since=(notes.get(id)??[]).filter(({round,detail})=>round>after&&detail.tried!==null);
     return {shown:note&&note.round===after?note.detail.shown:row?.shown??null,failed:since.length,tried:since.flatMap(({detail})=>detail.tried?[detail.tried]:[]).slice(-2)};};
   /** Each question that a claim came in for, and all above it. */

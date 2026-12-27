@@ -75,7 +75,7 @@ export interface RoundPort {
   open(scope:Scope):Promise<boolean>;
   /**
    * The same where no source is waiting that the day still has room for, for a question of a person alone: one that the last try came to nothing for, whose claims are others since the last sentence, or that has claims of its own and never had one.
-   * Not after the second try in a row from the same claims, and never for a small question, or the small ones would use up the rounds of a day.
+   * Not after the second try in a row from the same claims, not for more than `ROUNDS_TO_CONCLUDE` in a day, and never for a small question, or the small ones would use up the rounds of a day.
    */
   openToConclude(context:ReadContext):Promise<boolean>;
   /**
@@ -183,9 +183,9 @@ export function createRoundRunner(options:{port:RoundPort;digest:ReturnType<type
       catch(error){
         // Whoever goes on here may be somebody else by now.
         if(lost.aborted)return;
-        const why=halt.aborted?STOPPED:reasonOf(error);if(!halt.aborted)report(`Saying what ${id} comes down to came to nothing: ${why}`);
-        await port.conclude(context,task,{row:null,notes:[notConcluded(id,`没写成，下一圈再写：${why}`,null)]},halt.aborted);
-        if(halt.aborted)return;if(howToGiveBack(error)==='later'){rest();return;}
+        const why=halt.aborted?STOPPED:reasonOf(error),unasked=howToGiveBack(error)==='later';if(!halt.aborted)report(`Saying what ${id} comes down to came to nothing: ${why}`);
+        await port.conclude(context,task,{row:null,notes:[notConcluded(id,`没写成，下一圈再写：${why}`,null)],unasked},halt.aborted);
+        if(halt.aborted)return;if(unasked){rest();return;}
       }
     }
   }

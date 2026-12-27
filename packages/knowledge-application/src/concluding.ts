@@ -11,6 +11,8 @@ import {authorizeCapability,type CapabilityContext} from './sources.ts';
 
 /** Written, checked, and both once more if it goes back. A round has two questions to write about at the most: one that a person asked, and one under it. */
 export const CALLS_PER_CONCLUSION=4,CALLS_TO_CONCLUDE=2*CALLS_PER_CONCLUSION;
+/** So many rounds of a day are for sentences alone at the most, those in which a model was asked and never about a source. While the models cannot be asked a sentence is due again after every pause, and that would use up the rounds of the day before the next source comes. */
+export const ROUNDS_TO_CONCLUDE=2;
 /** So many claims go into one sentence at the most. */
 export const CLAIMS_SHOWN=40;
 /** How long each piece may be, in characters. Punctuation does not count, and a Latin letter or a digit is half a character, as wide as it is. */
@@ -172,7 +174,7 @@ const SHARES=[
 ] as const;
 
 /** What came of it. Without a row the sentence that was there stays. With one, the notes say what was left out of it. */
-export interface Concluded {row:Omit<ConclusionRow,'round'>|null;notes:DigestNote[]}
+export interface Concluded {row:Omit<ConclusionRow,'round'>|null;notes:DigestNote[];/** The models could not be asked, so nothing is known against these claims, and this was no try. */ unasked?:boolean}
 /** A note on a sentence that was not written. `shown` where it was given up with these very claims, so nobody asks again until they change; without it the next round does. */
 export const notConcluded=(questionId:string,why:string,shown:readonly ShownClaim[]|null,said:unknown=null):DigestNote=>({kind:'not_concluded',text:why,detail:{question:questionId,shown,said}});
 /**

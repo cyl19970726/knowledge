@@ -468,6 +468,28 @@ dbTest('a sentence that a stop broke off is taken up again in the same round how
     const before=(await notes()).length;clock.at+=1000;await take(open,topic,['甲二']);await store.alone(scope,async()=>write((await store.toConclude(writer))!,'一句。'));await store.alone(scope,async()=>{assert.notEqual((await store.toConclude(writer))?.question.id,topic);});assert.equal((await notes()).length,before);
   });
 });
+/** One look by the clock, some time after the last, and one call for whatever it opens a round for. */
+const knocking=({store,scope,writer}:ReturnType<typeof byHand>,clock:Library['clock'])=>async():Promise<ConclusionTask|null>=>{
+  await store.next(writer);clock.at+=60_000;assert.equal(await store.open(scope),false);if(!await store.openToConclude(writer))return null;
+  const due=(await store.toConclude(writer))!;await (await store.begin(scope,due,{step:'conclude',model:'m'})).end({cost:COST,modelReturned:null});return due;
+};
+dbTest('a sentence that no model could be asked for is written the next day at the latest, also when no other source comes',{timeout:90_000},async()=>{
+  await withLibrary(null,async library=>{const hands=byHand(library,{}),{store,writer,open,take,write,rows}=hands,{ask,clock}=library,topic=await ask(),knock=knocking(hands,clock);
+    const limited=(due:ConclusionTask|null)=>store.conclude(writer,due!,{row:null,notes:[{kind:'not_concluded',text:'没写成，下一圈再写：MODEL_RATE_LIMITED: synthetic',detail:{question:topic,shown:null,said:null}}],unasked:true});
+    await take(open,topic,['甲一']);await limited(await store.toConclude(writer));for(let time=0;time<2;time++)await limited(await knock());assert.equal(await knock(),null,'that is enough for one day');
+    clock.at+=DAY;const due=(await knock())!;assert.deepEqual([due.question.id,due.claims.map(({claim})=>claim.text)],[topic,['甲一']]);await write(due,'一句。');assert.deepEqual([await rows(),await knock()],[['一句。'],null]);
+  });
+});
+dbTest('a day opens two rounds for sentences alone and no third, and a source that comes then still gets its round',{timeout:90_000},async()=>{
+  await withLibrary(null,async library=>{const hands=byHand(library,{}),{store,person,scope,writer,open,take,round,fail,write,rows}=hands,{ask,clock}=library,topic=await ask(),knock=knocking(hands,clock);
+    // A round with a source in it is none of the two, whatever was written at its end.
+    const first=(await round(open,topic,['甲一']))!;await (await store.begin(scope,first,{step:'conclude',model:'m'})).end({cost:COST,modelReturned:'m'});await write(first,'一句。');await take(open,topic,['甲二']);
+    await fail((await knock())!);await fail((await knock())!);await store.next(writer);const other=await ask('另一道？');await take(open,other,['乙一']);assert.equal(await knock(),null,'though there is one that nobody tried yet');
+    // Also when it had to wait: whoever hands one in always gets a round, but nobody hands this one in again.
+    await store.enqueue(person,{sourceRef:await open(),questionId:topic,leaseId:null});await store.giveBack(writer,(await store.next(writer))!,'later','MODEL_RATE_LIMITED: synthetic',{endRound:true});assert.equal(await store.open(scope),true);await store.finish(writer,(await store.next(writer))!,DONE);
+    const due=(await store.toConclude(writer))!;assert.equal(due.question.id,other,'and what is overdue goes along with it');await write(due,'两句。');assert.deepEqual(await rows(),['一句。','两句。']);
+  });
+});
 dbTest('what came in while a sentence was written gets into the next one without another source',{timeout:90_000},async()=>{
   let meanwhile:(()=>Promise<unknown>)|null=null;const script=scripted(async step=>{if(step==='conclude'){const run=meanwhile;meanwhile=null;await run?.();}});
   await withLibrary(script,async({hand,ask,api,send,rounds})=>{const topic=await ask(),read=async()=>(await send('person','conclusions',{questionIds:[topic]})).data.conclusions.map(({text,round}:Conclusion)=>[text,round]);

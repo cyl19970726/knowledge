@@ -2,7 +2,7 @@ import {randomUUID} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
 import type {Cost,Scope} from '@commerce/knowledge-contracts';
 import {DEFAULT_RULES,type Claim,type ClaimRef,type Question,type Round,type Rules,type StateChange,type Unfinished,type UnfinishedItem} from '@commerce/knowledge-contracts/v2';
-import {CALLS_PER_CONCLUSION,CALLS_PER_PART,CALLS_TO_CONCLUDE,LANE_ORDER,ProviderOutputError,areTwoFamilies,doubtSeed,isNoAnswer,isOfNoUse,lanesOpen,limitReached,notConcluded,rulesIn,sumCost,wondered,type CallsByLane,type DigestNote,type DigestTask,type Half,type Lane,type ReadContext,type RoundPort,type ShownClaim} from '@commerce/knowledge-application';
+import {CALLS_PER_CONCLUSION,CALLS_PER_PART,CALLS_TO_CONCLUDE,LANE_ORDER,ProviderOutputError,ROUNDS_TO_CONCLUDE,areTwoFamilies,doubtSeed,isNoAnswer,isOfNoUse,lanesOpen,limitReached,notConcluded,rulesIn,sumCost,wondered,type CallsByLane,type DigestNote,type DigestTask,type Half,type Lane,type ReadContext,type RoundPort,type ShownClaim} from '@commerce/knowledge-application';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {assertKnowledgeWriterAuthority,type KnowledgeWriterGrant} from '@commerce/knowledge-core/writer-authority';
 import {asReader,hiddenFromSome,publishInto,restateInto} from './claims.ts';
@@ -54,7 +54,7 @@ type RoundRow={round:number;started_at:Date;ended_at:Date|null;step:NonNullable<
 type ChangeRow={round:number;id:string;version:string;text:string;why:'was_wrong'|'has_changed'|'more_support'|'more_opposition'|null;from_state:string|null;to_state:string;because:StateChange['because'];question_id:string|null};
 const here='project_id=$1 AND space_id=$2',argsOf=(scope:Scope):[string,string]=>[scope.projectId,scope.spaceId];
 /** Why a round may end with work left, but for the models. */
-const STOPPED=new Set(['round','day','unfinished']),WORKER_ENDED='WORKER_ENDED: The process working on it ended';
+const STOPPED=new Set(['round','day','unfinished']),WORKER_ENDED='WORKER_ENDED: The process working on it ended',SENTENCE_JOB='conclusion:';
 /** While a call runs nobody knows what it uses, but it counts. */
 const RUNNING:Cost={modelCalls:{state:'known',value:1},tokens:{state:'unknown',reason:'The call has not ended'},money:{state:'unknown',reason:'The call has not ended'}};
 const SILENT:Cost={modelCalls:{state:'known',value:1},tokens:{state:'unknown',reason:'The call ended without saying'},money:{state:'unknown',reason:'The call ended without saying'}};
@@ -115,11 +115,12 @@ export function createPgRounds(pool:Pool,options:{writerGrant:KnowledgeWriterGra
     const job=await waiting(db,args,lanesOpen(await callsToday(db,args),limits),round)??null,left=await callsIn(db,args,round)+CALLS_PER_PART+kept<=limits.modelCallsPerRound;
     return {job,left};
   }
-  /** Rounds in which no model was asked do not use up the day. */
-  async function roundsLeft(db:Db,args:string[],now:Date):Promise<boolean>{
-    const {started}=(await db.query<{started:number}>(`SELECT count(*)::int AS started FROM ccl_knowledge_rounds r WHERE ${here} AND started_at>=$3 AND started_at<$3::timestamptz+interval '1 day'
-      AND EXISTS(SELECT 1 FROM ccl_knowledge_round_calls c WHERE c.project_id=r.project_id AND c.space_id=r.space_id AND c.round=r.round AND c.calls>0)`,[...args,`${now.toISOString().slice(0,10)}T00:00:00.000Z`])).rows[0]!;
-    return started<limits.roundsPerDay;
+  /** Rounds in which no model was asked do not use up the day. `forSentence`: whether one for a sentence alone may still be opened as well. */
+  async function roundsLeft(db:Db,args:string[],now:Date,{forSentence}={forSentence:false}):Promise<boolean>{
+    const calls=(which:string)=>`EXISTS(SELECT 1 FROM ccl_knowledge_round_calls c WHERE c.project_id=r.project_id AND c.space_id=r.space_id AND c.round=r.round AND ${which})`;
+    const {started,alone}=(await db.query<{started:number;alone:number}>(`SELECT count(*)::int AS started,(count(*) FILTER(WHERE NOT ${calls(`c.job_id NOT LIKE '${SENTENCE_JOB}%'`)}))::int AS alone FROM ccl_knowledge_rounds r
+      WHERE ${here} AND started_at>=$3 AND started_at<$3::timestamptz+interval '1 day' AND ${calls('c.calls>0')}`,[...args,`${now.toISOString().slice(0,10)}T00:00:00.000Z`])).rows[0]!;
+    return started<limits.roundsPerDay&&(!forSentence||alone<ROUNDS_TO_CONCLUDE);
   }
   const mayStart=async(db:Db,args:string[],now:Date)=>await roundsLeft(db,args,now)&&!!await waiting(db,args,lanesOpen(await callsToday(db,args),limits));
   /** Whether the day still has the calls for a whole sentence. */
@@ -151,7 +152,7 @@ export function createPgRounds(pool:Pool,options:{writerGrant:KnowledgeWriterGra
       state:row.state,why,reason:why==='models_unavailable'?stopped:codeOf(row.reason)};})};
   }
   const keepNote=(db:Db,args:string[],{round,job,part}:Pick<DigestTask,'round'|'job'|'part'>,note:object)=>db.query(`INSERT INTO ccl_knowledge_digest_notes(project_id,space_id,round,job_id,part,note) VALUES($1,$2,$3,$4,$5,$6)`,[...args,round,job,part,note]);
-  const sentenceOn=(round:number,question:string)=>({round,job:`conclusion:${question}`,part:0});
+  const sentenceOn=(round:number,question:string)=>({round,job:`${SENTENCE_JOB}${question}`,part:0});
   /** A note that a sentence came to nothing keeps from what claims, unless it says for good that nobody is to ask again about them. */
   const tried=(note:DigestNote,from:readonly ShownClaim[]|null):DigestNote=>{const detail=note.detail as NotConcluded;return note.kind!=='not_concluded'||detail.shown?note:{...note,detail:{...detail,tried:from} satisfies NotConcluded};};
   /** What the source was fetched for, or else what people are waiting to hear. */
@@ -187,7 +188,7 @@ export function createPgRounds(pool:Pool,options:{writerGrant:KnowledgeWriterGra
     openToConclude:context=>write(context.scope,async(client,args,now)=>{
       if(await openRound(client,args))return true;
       // A source that waits takes the sentences along with it.
-      if(!await roundsLeft(client,args,now)||await waiting(client,args,lanesOpen(await callsToday(client,args),limits)))return false;
+      if(!await roundsLeft(client,args,now,{forSentence:true})||await waiting(client,args,lanesOpen(await callsToday(client,args),limits)))return false;
       const lane=await overdue(client,context);if(!lane||!await dayHasASentence(client,args,lane))return false;
       await startRound(client,args,now);await lookAgain(client,context,(await openRound(client,args))!.round,now);return true;
     }),
@@ -300,7 +301,7 @@ export function createPgRounds(pool:Pool,options:{writerGrant:KnowledgeWriterGra
       }
       return null;
     }),
-    conclude:(context,task,{row,notes},stopped=false)=>write(context.scope,async(client,args,now)=>{
+    conclude:(context,task,{row,notes,unasked=false},stopped=false)=>write(context.scope,async(client,args,now)=>{
       if((await openRound(client,args))?.round!==task.round)throw new KnowledgeError('ROUND_ENDED','The round that this was written in is over',409);
       const {question:{id},shown}=task,told=[...notes];
       if(row){
@@ -310,7 +311,7 @@ export function createPgRounds(pool:Pool,options:{writerGrant:KnowledgeWriterGra
         else{const not=await concludeInto(client,context,task,{...row,round:task.round},now);
           if(not)told.push(notConcluded(id,not.why,not.settled?shown:null));else if(alike)told.push({kind:'same_family',text:'写答案的和审的是同一家，这个分库准许',detail:{question:id,...models}});}
       }
-      for(const note of told)await keepNote(client,args,task,tried(note,stopped?null:shown));
+      for(const note of told)await keepNote(client,args,task,tried(note,stopped||unasked?null:shown));
       await client.query(`UPDATE ccl_knowledge_rounds SET writing=CASE WHEN $4 THEN writing||'{"stopped":true}' END WHERE ${here} AND round=$3`,[...args,task.round,stopped]);
     }),
     rounds:(context,{questionId,limit})=>asReader(pool,context,async(client,args,_readable,hidden)=>{
