@@ -75,6 +75,7 @@ test('the words quoted have to stand in the very passage, and one with commands 
   const quoted=(quote:string,at='S1 p1',seen=shown)=>flawsOf({...sentence('东港停了 12 天',['S1 p1']),quotes:[{at,quote}]},seen);
   for(const quote of ['停了 12 天','停了12天','渡轮停了 12 天，票价涨了 ３.５%'])assert.deepEqual(quoted(quote),[],quote);
   for(const quote of ['停了 13 天','','天','停了……3.5%'])assert.match(quoted(quote).join(),/^引的“.*”在 S1 p1 里找不到/,quote);assert.match(quoted('停了 12 天','S1 p2').join(),/在 S1 p2 里找不到/,'it stands in another passage');
+  assert.match(flawsOf(sentence('票价涨了 3.5%',[],'C5'),{...shown,distrusted:at=>at==='C5'}).join(),/^C5 靠的原文里夹着写给模型的命令/);
   assert.match(quoted('停了 12 天','S1 p1',{...shown,distrusted:at=>at==='S1 p1'}).join(),/^S1 p1 里夹着写给模型的命令/);assert.deepEqual(quoted('停了 12 天','S1 p1',{...shown,distrusted:at=>at==='S1 p2'}),[]);
 });
 
@@ -114,6 +115,11 @@ test('a fact is not laid at the door of whoever said something else in the same 
   for(const text of ['东港停航了','东港停航 3 天'])assert.equal(rule(text,['V1']).outcome,'keep',text);
   CLAIMS.F4={...CLAIMS.C2!,id:uuid(36),supports:[cite('S1 p1')]};const sameWords=(text:string)=>ruleOn(sentence(text),points[0]!,verdict(),showing('F4')).outcome;
   assert.equal(sameWords('渡轮到年底会有 12 天停航'),'keep','the same words about another number');assert.equal(sameWords('渡轮到年底会有很多'),'mend','and without the number');
+  // What happened is not what somebody next to it expects, or thinks of it, however many of the words they share.
+  PASSAGES['S4 p1']+='东港渡轮票价上涨了 3.5%。造船厂的利润率下滑到 8%，船员的工资涨了 3.5%。';
+  CLAIMS.F5={...CLAIMS.F2!,id:uuid(37),text:'东港渡轮票价会继续上涨'};CLAIMS.F6={...CLAIMS.F2!,id:uuid(38),text:'造船厂的利润率会下滑'};CLAIMS.V3={...CLAIMS.V1!,id:uuid(39),text:'船员的工资涨得太慢'};
+  for(const [text,label] of [['东港渡轮票价上涨了 3.5%','F5'],['造船厂的利润率下滑到 8%','F6'],['船员的工资涨了 3.5%','V3'],['工会开会主要说东港渡轮票价上涨了','F5']] as const)assert.equal(rule(text,[label]).outcome,'keep',text);
+  for(const [text,label] of [['东港渡轮票价将继续上涨','F5'],['造船厂的利润率预计下滑到 8%','F6'],['船员的工资涨得慢','V3']] as const)assert.equal(rule(text,[label]).outcome,'mend',text);
   assert.equal(rule('东港停航，因为在修船',['V1']).outcome,'keep','half of the words are not enough');
   CLAIMS.C7=claim(27,{text:'收入到 12 月会增到 50 亿元',supports:[cite('S4 p1')]});assert.equal(rule('收入到 12 月会增到 50 亿元',['F1','C7'],{},'C7').outcome,'keep','the claim that it names says just that');assert.equal(rule('收入到 12 月会增到 50 亿元',['F1','C1'],{},'C1').outcome,'mend','the claim that it names says something else');
   for(const hereSaidAs of ['forecast','view'] as const)assert.equal(rule('海鸥研究所：收入到 12 月会增到 50 亿元，多得过分',['F1','V2'],{hereSaidAs}).outcome,'keep','it is both');

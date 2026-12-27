@@ -48,10 +48,10 @@ export const AnswerReviewSchema=z.object({verdicts:z.array(SentenceVerdictSchema
 const Outer={split:z.object({points:z.array(z.unknown())}),written:z.object({sentences:z.array(z.unknown())}),
   review:z.object({verdicts:z.array(z.unknown()),missed:z.unknown().optional(),apart:z.unknown().optional()})};
 
-const clip=(text:string,max:number)=>{const chars=Array.from(text.trim());return chars.length>max?`${chars.slice(0,max-1).join('')}…`:chars.join('');};
+export const clip=(text:string,max:number)=>{const chars=Array.from(text.trim());return chars.length>max?`${chars.slice(0,max-1).join('')}…`:chars.join('');};
 const tidy=(text:unknown)=>typeof text==='string'&&text.trim()||null;
 /** A model that has nothing to say often says so. */
-const said=(text:unknown)=>{const words=tidy(text);return words&&/^(?:暂?无|没有?|none|null|nil|n\/a|nothing|[-—/]+)[。.]?$/iu.test(words)?null:words;};
+export const said=(text:unknown)=>{const words=tidy(text);return words&&/^(?:暂?无|没有?|none|null|nil|n\/a|nothing|[-—/]+)[。.]?$/iu.test(words)?null:words;};
 
 // ---------------------------------------------------------------- the points
 
@@ -88,8 +88,8 @@ export interface Shown {
   text(at:string):string|undefined;source(at:string):{title:string|null;publishedAt:string|null}|undefined;cite(at:string):Cite|undefined;claim(label:string):Claim|undefined;
   /** Every claim that was shown for a point, or for any of them, whether or not a sentence names it. */
   claimsFor(point?:string):readonly Claim[];
-  /** Passages with commands to a model in them. */
-  distrusted(at:string):boolean;
+  /** Whether a passage has commands to a model in it, or a claim rests on nothing but such passages. */
+  distrusted(label:string):boolean;
 }
 export interface Sentence {id:string;point:string;text:string;at:string[];quotes:{at:string;quote:string}[];claim:string|null}
 export interface DroppedSentence {text:string;why:'nothing_behind_it'|'no_such_point'|'unreadable'|'too_many'}
@@ -118,21 +118,29 @@ function wordsOf({text,scope,number,forecast,view,times}:Claim):string[]{
     forecast&&forecast.saidOdds!==null?`${Math.round(forecast.saidOdds*1000)/10}%`:null,view?.saidBy,...days].flatMap(word=>word??[]);
 }
 const bare=(text:string)=>text.normalize('NFKC').toLowerCase().replace(/\s+/gu,'');
-const placeOf=({sourceRef:{objectId,versionId},passage}:Cite)=>`${objectId} ${versionId} ${passage}`;
+export const placeOf=({sourceRef:{objectId,versionId},passage}:Cite)=>`${objectId} ${versionId} ${passage}`;
 const PLAIN_WORDS=new Set(['the','an','of','in','on','at','to','by','as','and','or','is','are','was','were','be','been','it','its','that','this','for','from','with','has','have','had','will']);
 /** The words of a text without its numbers: pairs of characters, and Latin words whole. */
-function wordsIn(text:string):Set<string>{
+export function wordsIn(text:string):Set<string>{
   return new Set([...text.normalize('NFKC').toLowerCase().matchAll(/\p{Script=Han}+|[a-z]{2,}/gu)].flatMap(([run])=>/^[a-z]/.test(run)?PLAIN_WORDS.has(run)?[]:[run]:Array.from(run).flatMap((char,at,chars)=>at?[chars[at-1]!+char]:[])));
 }
 /** How much of what the claim says is in the text, by its words. */
 function overlap(claim:Claim,text:string):number{const own=[...wordsIn(claim.text)],there=wordsIn(text);return own.length?own.filter(word=>there.has(word)).length/own.length:0;}
-const LIKE=0.6;
+const LIKE=0.6,ALIKE=0.85;
+/** Speaks of what is still to come. */
+const AHEAD=/(?<![工商协学社大机委开])会(?![议员计场])|将|(?<![主需重])要|预计|预期|预测|预料|有望|可能|(?<![a-z])(?:will|would|could|may|might|expect\w*|forecast\w*|likely)(?![a-z])/iu;
 /**
  * Whether the text says what a forecast or an opinion says: by the number a forecast would come true with, or by the words and then by the number, where the
  * claim has one. The number that a forecast starts from may be a fact, and the one it says need not be the line it is judged by.
+ * "It will rise" and "it rose by 3.5%" share nearly all of their words: where the text does not look ahead it is no forecast by its words, and where it has a
+ * number that an opinion lacks, nearly all of the words have to be there. What this lets through is for the reviewer.
  */
-const tells=(text:string,claim:Claim)=>!!claim.forecast&&sharesAmount(claim.forecast.countsAsTrue,text)===true||
-  overlap(claim,text)>=LIKE&&(sharesAmount(claim.text,claim.text)===null||(sharesAmount(text,claim.text)??true));
+function tells(text:string,claim:Claim):boolean{
+  if(claim.forecast&&sharesAmount(claim.forecast.countsAsTrue,text)===true)return true;
+  if(claim.forecast&&!AHEAD.test(text))return false;
+  const hasNone=sharesAmount(claim.text,claim.text)===null,adds=hasNone&&sharesAmount(text,text)!==null;
+  return overlap(claim,text)>=(adds&&!claim.forecast?ALIKE:LIKE)&&(hasNone||(sharesAmount(text,claim.text)??true));
+}
 /** Whether a fact is all that the text says: one more number, and it says something else as well. */
 const saysJust=(text:string,claim:Claim)=>overlap(claim,text)>=LIKE&&(sharesAmount(text,claim.text,true)??true);
 const isAt=(cites:readonly Cite[],places:ReadonlySet<string>)=>cites.some(cite=>places.has(placeOf(cite)));
@@ -148,11 +156,11 @@ type SentenceBody=Pick<Sentence,'text'|'at'|'quotes'|'claim'>;
 /** What a program finds wrong with a sentence by itself, in words for the writer. */
 export function flawsOf(sentence:SentenceBody,shown:Shown):string[]{
   const {text,at,quotes,claim:label}=sentence,claim=label?shown.claim(label):undefined;
-  const commanded=at.filter(shown.distrusted),misquoted=quotes.filter(({at:from,quote})=>!quoteIsThere(quote,shown.text(from)));
+  const commanded=[...at,...label?[label]:[]].filter(shown.distrusted),misquoted=quotes.filter(({at:from,quote})=>!quoteIsThere(quote,shown.text(from)));
   const sources=new Map<string,string[]>();
   for(const item of at){const {objectId}=shown.cite(item)?.sourceRef??{},from=shown.source(item);if(objectId)sources.set(objectId,[...sources.get(objectId)??[],...[shown.text(item),from?.title,from?.publishedAt].flatMap(words=>words??[])]);}
   const inTable=[...sources.values()].flat().some(words=>/\|[^\n]*\|/u.test(words));
-  const flaws=[...commanded.map(from=>`${from} 里夹着写给模型的命令，不能靠它，换一段`),...misquoted.map(({at:from,quote})=>`引的“${clip(quote,100)}”在 ${from} 里找不到：照原文一字不差地抄一小句，抄不到就换一段`)];
+  const flaws=[...commanded.map(from=>`${from===label?`${from} 靠的原文`:`${from} `}里夹着写给模型的命令，不能靠它，换一段`),...misquoted.map(({at:from,quote})=>`引的“${clip(quote,100)}”在 ${from} 里找不到：照原文一字不差地抄一小句，抄不到就换一段`)];
   flaws.push(...strayFigures(text,[...sources.values(),...claim?wordsOf(claim).map(words=>[words]):[]])
     .map(figure=>`“${figure}”在它靠的原文和判断里找不到：照原文的数和日期写，没有就别写${inTable?'；数在表里的，把有表头的那段也标上':''}`));
   for(const {kind,view,forecast} of heardIn(sentence,shown)){
