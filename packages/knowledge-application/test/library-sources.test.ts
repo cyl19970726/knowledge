@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {SourceUpsertSchema,type SourceUpsert} from '@commerce/knowledge-contracts';
 import {PutBackRequestSchema,PutBackResultSchema,type PutBackRequest,type Source,type SourceFeatures} from '@commerce/knowledge-contracts/v2';
-import {createPutBack,createReadSource,fillKnown,leaseHolds,sameSource,sameWithoutVersion,type LibrarySourcePort,type OnStored,type SourcePutBack} from '../src/library-sources.ts';
+import {createPutBack,createReadSource,fillKnown,leaseHolds,sameSource,sameWithoutVersion,warnOfUnsaved,type LibrarySourcePort,type OnStored,type SourcePutBack} from '../src/library-sources.ts';
 import {applyFeatures,UNDECLARED,firstFeatures,type FeatureAuthor} from '../src/source-features.ts';
 import type {Principal} from '../src/index.ts';
 import {createSourceApplication,type CapabilityContext} from '../src/sources.ts';
@@ -70,6 +70,14 @@ test('the same source is the same words from the same place, whenever it was fet
   assert.deepEqual([sameSource(stored,source(later)),sameWithoutVersion(stored,source(later))],[false,true],'what the sender calls the version matters only once a version is named');
   for(const over of [{rightsPolicyRef:'synthetic-other'},{externalIdentity:{...stored.externalIdentity,externalObjectId:'合成的另一份'}},{custody:{mode:'managed_copy' as const,text:`${TEXT}。`}}])
     assert.equal(sameWithoutVersion(stored,source(over)),false);
+  // The same words, fetched by another hand or with other notes beside them, are the same source. Once a version is named, all of it counts.
+  for(const over of [{acquirer:'合成的另一只手'},{limitations:['合成的另一种写法']},{limitations:[]}])assert.deepEqual([sameWithoutVersion(stored,source(over)),sameSource(stored,source(over))],[true,false],JSON.stringify(over));
+});
+
+test('notes that were sent along and not stored are said, and nothing is said when none is lost',()=>{
+  const said=(there:string[],sent:string[])=>{const heard:string[]=[];warnOfUnsaved({limitations:there},{limitations:sent},text=>void heard.push(text));return heard;};
+  assert.deepEqual(said(['一','二'],['二','三','四']),['库里早有这一份，留的是原来写的 limitations。这回写的有 2 条没存下；要存，就写明现在是哪一版，放成新的一版。']);
+  for(const sent of [['一','二'],['二','一'],['一'],[]])assert.deepEqual(said(['一','二'],sent),[],JSON.stringify(sent));
 });
 
 test('a lease holds only its own question, and only until it runs out',()=>{
@@ -103,6 +111,7 @@ test('only a source with its own words, from someone who may write it, reaches t
   const request=handIn({features:{mentions:[{name:'合成本处',pageRef:page}]},questionId:id(5),leaseId:id(6)});
   assert.deepEqual(PutBackResultSchema.parse(await putBack(context(),request,'key')),{what:'source',sourceRef:ref,job:null});
   assert.deepEqual([{what:'source',...seen[0]}],[request],'title, features, question and lease all go along');
+  const heard:string[]=[];await createPutBack({port:{async put(_context,_input,_key,warn){warn('合成的一句');return ref;}}})(context(),handIn(),'key',text=>void heard.push(text));assert.deepEqual(heard,['合成的一句'],'what the store has to say reaches the sender');
 });
 
 test('text that cannot be stored is refused by the cell it is in, by either port',async()=>{
