@@ -28,6 +28,9 @@ test('a sentence is the same without its spaces and punctuation, but a number ke
   for(const [one,two] of [['涨了 1.5 倍','涨了 15 倍'],['涨了 -5%','涨了 5%'],['亏了 -$5','亏了 $5'],['亏了 － ￥5 万','亏了 ￥5 万'],['差 –€5','差 €5'],['占 5%','占 5'],['2024-2025 年','20242025 年'],['新吊机要等两年','新吊机还要等两年']] as const)assert.notEqual(sentenceOf(one),sentenceOf(two));
   assert.equal(sentenceOf('等到 2026.'),sentenceOf('等到（2026）'),'at its edge it is punctuation again');
 });
+test('a number of this batch is none of the claims on the desk',()=>{
+  const desk=bench(),claim={id:'a',version:'b'} as Claim;assert.equal(desk.know(claim),'C1');assert.deepEqual([desk.claim('C1'),desk.claim('n1'),desk.claim('C2')],[claim,undefined,undefined]);
+});
 test('what a reviewer says counts only with words that are there; what does not count is no pass',()=>{
   // The claims of these tests as they would be stored, by what stands behind them.
   const desk=bench(),proposed=(statedIn=['S1 p6']):Checked=>({supports:['S1 p6'],statedIn}),fact=():Checked=>({supports:['S1 p7'],statedIn:null});

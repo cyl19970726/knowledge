@@ -226,6 +226,8 @@ dbTest('what could be used goes in, and the part is worked through once more',{t
     assert.deepEqual([(await claims()).length,(await pool.query('SELECT state FROM ccl_knowledge_digest_jobs')).rows],[1,[{state:'queued'}]]);
     await api.rounds!.tick();await api.rounds!.idle();
     assert.deepEqual([(await pool.query('SELECT state FROM ccl_knowledge_digest_jobs')).rows,script.seen.filter(call=>call.step==='propose').map(call=>call.round.split('/').at(-1))],[[{state:'done'}],['1','2']]);
+    const [only,...more]=await claims();assert.deepEqual([only!.text,only!.supports.length,more],['青石港的三号吊机坏了',1,[]],'the writer said the same again, and the library has it once');
+    assert.deepEqual((await pool.query(`SELECT round,note->'detail'->'there' AS there FROM ccl_knowledge_digest_notes WHERE note->>'kind'='said_already'`)).rows,[{round:2,there:{id:only!.id,version:only!.version}}]);
   });
 });
 dbTest('a batch goes in together: what the gate turns away stays out with whatever leans on it, and a note says why',{timeout:90_000},async()=>{
@@ -341,6 +343,20 @@ dbTest('a part is written down once, by whoever is at it, with everything it bro
     for(const why of ['later','again','never'] as const)await store.giveBack(scope,second,why,'SYNTHETIC: synthetic');assert.deepEqual(await row(),['done',2,0,0],'what is done cannot be handed back');
   });
 });
+dbTest('only the attempt that has a part now writes it down or hands it back, and what is handed back late counts against nobody',{timeout:90_000},async()=>{
+  await withLibrary(null,async({port,keep,context,ask,rounds,pool})=>{
+    const store=port(),person=context('person'),writer=context('writer'),{scope}=person,questionId=await ask();await store.enqueue(person,{sourceRef:await keep('合成一'),questionId:null,leaseId:null});
+    const row=async()=>{const {state,done_parts:parts,unfinished,failures,tries}=(await pool.query('SELECT state,done_parts,unfinished,failures,tries FROM ccl_knowledge_digest_jobs')).rows[0];return [state,parts,unfinished,failures,tries];};
+    const first=(await store.next(writer))!;await store.giveBack(scope,first,'later','SYNTHETIC: synthetic');const second=(await store.next(writer))!;assert.deepEqual([first.part,first.attempt,second.part,second.attempt],[0,1,0,2]);
+    for(const unfinished of [false,true])await assert.rejects(store.finish(writer,first,{...DONE,unfinished}),(error:{code?:string})=>error.code==='DIGEST_PART_TAKEN');
+    for(const why of ['later','again','never'] as const)await store.giveBack(scope,first,why,'SYNTHETIC: synthetic',{endRound:true});
+    assert.deepEqual([await row(),(await rounds(questionId)).map(round=>round.endedAt)],[['running',0,0,0,2],[null]],'the part and the round are somebody else\'s by now');
+    // Handed back before anybody looks for what was left lying, it was no process that died. After that it is too late.
+    await store.giveBack(scope,second,'later','LOCK_LOST: synthetic');await store.alone(scope,async()=>undefined);assert.deepEqual(await row(),['queued',0,0,0,2]);
+    const third=(await store.next(writer))!;await store.alone(scope,async()=>undefined);assert.deepEqual(await row(),['queued',0,0,1,3]);await store.giveBack(scope,third,'later','LOCK_LOST: synthetic');assert.deepEqual(await row(),['queued',0,0,1,3]);
+    await store.finish(writer,(await store.next(writer))!,DONE);assert.deepEqual(await row(),['done',1,0,0,4]);
+  });
+});
 dbTest('half done goes before not begun, and a call that never reached a model costs nothing',{timeout:90_000},async()=>{
   await withLibrary(null,async({port,keep,context,ask,rounds})=>{
     const store=port({modelCallsPerRound:12}),person=context('person'),writer=context('writer'),{scope}=person,questionId=await ask();
@@ -361,15 +377,19 @@ dbTest('a passage longer than a search may be is worked through like any other',
   });
 });
 dbTest('when the connection that keeps others out breaks, the part is handed back and the service stays up',{timeout:90_000},async()=>{
-  let kill:(()=>Promise<void>)|null=null;
-  const script=scripted(async(step,_text,signal)=>{if(step!=='read'||!kill)return;const now=kill;kill=null;const ended=new Promise<void>(resolve=>signal.addEventListener('abort',()=>resolve(),{once:true}));await now();await ended;});
+  let kill:(()=>Promise<void>)|null=null,cut=true;
+  const script=scripted(async(step,_text,signal)=>{if(step!=='read'||!kill)return;const now=kill;kill=null;const ended=new Promise<void>(resolve=>signal.addEventListener('abort',()=>resolve(),{once:true}));await now();
+    // The first time the call is cut short. The second time the work hears of the trouble by itself, perhaps before anybody else does.
+    if(cut)await ended;else throw new Error('Connection terminated unexpectedly');});
   await withLibrary(script,async({hand,claims,api,ask,left,pool,context})=>{
     const questionId=await ask(),key=`${context('person').scope.projectId}/${context('person').scope.spaceId}`;
     const holder=async()=>(await pool.query<{pid:number}>(`SELECT pid FROM pg_locks WHERE locktype='advisory' AND granted AND classid::bigint=hashtext('ccl_knowledge_rounds')::bigint&4294967295 AND objid::bigint=hashtext($1)::bigint&4294967295`,[key])).rows.map(row=>row.pid);
-    kill=async()=>{const [pid,...others]=await holder();assert.ok(pid&&!others.length);await pool.query('SELECT pg_terminate_backend($1)',[pid]);};
+    const breaks=async()=>{const [pid,...others]=await holder();assert.ok(pid&&!others.length);await pool.query('SELECT pg_terminate_backend($1)',[pid]);};kill=breaks;
     const {job}=await hand('事实：青石港的三号吊机坏了。');await api.rounds!.idle();
     assert.deepEqual([script.seen.map(call=>call.step),await claims(),(await left(questionId)).items.map(item=>[item.job,item.state,item.reason])],[['read'],[],[[job!.id,'queued','LOCK_LOST']]]);
     assert.deepEqual([(await pool.query('SELECT failures FROM ccl_knowledge_digest_jobs')).rows,await holder()],[[{failures:0}],[]]);
+    cut=false;kill=breaks;await api.rounds!.tick();await api.rounds!.idle();
+    assert.deepEqual([(await pool.query('SELECT state,failures,tries,reason FROM ccl_knowledge_digest_jobs')).rows,await holder()],[[{state:'queued',failures:0,tries:2,reason:'LOCK_LOST: The connection that kept others out broke'}],[]]);
     await api.rounds!.tick();await api.rounds!.idle();assert.deepEqual([(await claims()).length,(await left(questionId)).count,await holder()],[1,0,[]]);
   });
 });

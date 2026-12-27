@@ -4,7 +4,7 @@ import type {Cost} from '@commerce/knowledge-contracts';
 import {DEFAULT_RULES,type Source} from '@commerce/knowledge-contracts/v2';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {ProviderOutputError} from '../src/provider-execution.ts';
-import {RETRY_MINUTES,createRoundReader,createRoundRunner,howToGiveBack,lanesOpen,limitReached,sumCost,type BeginCall,type DigestTask,type RoundPort} from '../src/rounds.ts';
+import {RETRY_MINUTES,SPACES_AT_ONCE,createRoundReader,createRoundRunner,howToGiveBack,lanesOpen,limitReached,sumCost,type BeginCall,type DigestTask,type RoundPort} from '../src/rounds.ts';
 import {CALLS_PER_PART,PART_CHARS} from '../src/source-digest.ts';
 import type {CapabilityContext} from '../src/sources.ts';
 
@@ -43,13 +43,13 @@ test('what a failure says about the source, if anything',()=>{
 const NOTHING={rounds:[],unfinished:{count:0,items:[]}};
 /** A port that hands out the given parts, and a digest that does what it is told. */
 function runner(jobs:{texts?:string[];question?:string}[],digest:(input:{begin:BeginCall;part:string;first:boolean;operation:string})=>Promise<void>=async()=>undefined,over:{closed?:boolean;purposes?:string[];perRound?:number;unfinished?:(part:string)=>boolean}={}){
-  let closing=async():Promise<void>=>undefined;const log:string[]=[],reports:string[]=[],time={at:0},state={begun:[] as string[],ended:[] as unknown[],lost:new AbortController()};
+  let closing=async():Promise<void>=>undefined;const log:string[]=[],reports:string[]=[],time={at:0},state={begun:[] as string[],ended:[] as unknown[],lost:new AbortController(),look:():void=>undefined};
   const texts=(index:number)=>jobs[index]?.texts??['合成的一段'],left=jobs.map((_,index)=>({index,part:0,attempt:0}));
   const source=(index:number)=>({passages:texts(index).map((text,at)=>({id:`p${at+1}`,text}))}) as unknown as Source;
   const port:RoundPort={
     async enqueue(_context,stored){left.push({index:Number(stored.sourceRef.objectId),part:0,attempt:0});return {id:stored.sourceRef.objectId,state:'queued'};},
     async open(){log.push('open');return true;},
-    async alone(_scope,run){log.push('alone');state.lost=new AbortController();await run(state.lost.signal);await closing();return true;},
+    async alone(_scope,run){log.push('alone');state.lost=new AbortController();await run(state.lost.signal,async()=>state.look());await closing();return true;},
     async next(){const next=left[0];if(!next){log.push('done');return null;}next.attempt++;
       return {round:1,job:`j${next.index}`,sourceRef:{...scope,domain:'source',objectId:String(next.index),versionId:'v',contentDigest:null},purpose,lane:'person',part:next.part,attempt:next.attempt,questions:[]} satisfies DigestTask;},
     async begin(_scope,_task,{step,model}){state.begun.push(`${step} ${model}`);return {end:async outcome=>{state.ended.push(outcome);}};},
@@ -99,6 +99,40 @@ test('when the models cannot be asked the round ends, and they are left alone fo
   time.at+=RETRY_MINUTES.at(-1)!*60_000;await round.tick();await round.idle();assert.equal(opened(),7,'never longer than the last');
   down=false;await hand(0);await round.idle();assert.equal(log.at(-1),'done','something handed in does not wait');
   await round.tick();await round.idle();assert.equal(opened(),8,'and once it went well there is no pause left');
+});
+test('what is handed in during a pause is tried at once, and when that fails too the pause stays what it was',async()=>{
+  let down=true;const {round,log,time,hand}=runner([{}],async()=>{if(down)throw failed('MODEL_RATE_LIMITED');}),opened=()=>log.filter(line=>line==='open').length,[first,second]=RETRY_MINUTES,minutes=(count:number)=>{time.at+=count*60_000;};
+  const looks=async()=>{const before=opened();await round.tick();await round.idle();return opened()>before;};
+  assert.equal(await looks(),true);for(let source=0;source<4;source++){minutes(1);await hand(source);await round.idle();}
+  assert.equal(log.filter(line=>line.startsWith('later')).length,5,'each of them was tried');
+  minutes(first-5);assert.equal(await looks(),false);minutes(1);assert.equal(await looks(),true,'a quarter of an hour after the first failure');
+  minutes(second-1);assert.equal(await looks(),false,'only that was the second in a row');minutes(1);down=false;assert.equal(await looks(),true);assert.equal(log.at(-1),'done');
+});
+test('a part that cannot be handed back because the ledger is out of reach is handed back later, and is not held against the source',async()=>{
+  const {round,log,port,state,reports}=runner([{},{}],async({operation})=>{if(operation==='j0/0/1')throw new Error('Connection terminated unexpectedly');}),{giveBack}=port;
+  // The work hears of it first. Whoever looks finds that nobody else is kept out any more.
+  let gone=true,looked=0;state.look=()=>{looked++;if(gone)state.lost.abort();};port.giveBack=async(...given)=>{if(gone)throw new Error('synthetic: out of reach');await giveBack(...given);};
+  await round.tick();await round.idle();assert.deepEqual([log,looked,reports.length],[['open','alone'],1,1]);assert.match(reports[0]!,/broke off.*out of reach/);
+  await round.tick();await round.idle();assert.deepEqual([log.slice(2),reports.length],[['open'],2],'nobody goes on before that is said, or it would be taken for a part that killed its process');
+  gone=false;await round.tick();await round.idle();assert.deepEqual(log.slice(3),['open','later j0/0#1','alone','finish j0/0 last','finish j1/0 last','done']);
+  await round.tick();await round.idle();assert.deepEqual(log.slice(9),['open','alone','done'],'it is said once');
+  // Where the connection still holds, it was the part.
+  const own=runner([{}],async({operation})=>{if(operation==='j0/0/1')throw new Error('synthetic');});await own.round.tick();await own.round.idle();assert.deepEqual(own.log.slice(2),['again j0/0#1','finish j0/0 last','done']);
+});
+test('three spaces at most are worked in at once, and after each part the next one has its turn',async()=>{
+  const names=['a','b','c','d','e'],spaces=names.map(spaceId=>({...scope,spaceId})),left=new Map(names.map(name=>[name,3])),done:string[]=[],turn=()=>new Promise(resolve=>setTimeout(resolve,2));let inside=0,most=0,begun=0;
+  const port={open:async()=>true,async alone(_scope:unknown,run:(lost:AbortSignal,look:()=>Promise<void>)=>Promise<void>){most=Math.max(most,++inside);begun++;try{await run(new AbortController().signal,async()=>undefined);}finally{inside--;}return true;},
+    next:async({scope:{spaceId}}:{scope:{spaceId:string}})=>left.get(spaceId)?{round:1,job:spaceId,sourceRef:{...scope,spaceId,domain:'source',objectId:'0',versionId:'v',contentDigest:null},purpose,lane:'self',part:0,attempt:1,questions:[]}:null,
+    async finish({scope:{spaceId}}:{scope:{spaceId:string}}){left.set(spaceId,left.get(spaceId)!-1);done.push(spaceId);},async giveBack(){}} as unknown as RoundPort;
+  const make=()=>createRoundRunner({port,mayShare:()=>true,scopes:spaces,now:()=>new Date(0),models:{writer:'small',reviewer:'large',forRound:()=>({}) as never},reviewer:{principalId:'reviewer',kind:'agent',model:'large'},
+    writer:{principal:{id:'writer',clientInstallationId:'writer',projectId:'synthetic',spaceIds:names,purposes:[purpose],actor:{kind:'agent',model:'small'}},authorization:{actions:[],adapterIds:[],rightsPolicyIds:[]}},
+    features:{readSource:async()=>({passages:[{id:'p1',text:'合成'}]}) as unknown as Source},digest:async()=>{await turn();return {submissions:[],notes:[],unknowns:[],unfinished:false};}});
+  const round=make();await round.tick();await round.idle();
+  assert.deepEqual([SPACES_AT_ONCE,most],[3,3]);assert.deepEqual([[...left.values()],inside],[[0,0,0,0,0],0]);assert.deepEqual([...done.slice(0,5)].sort(),names,'the last two do not wait until the first three have nothing left');
+  // A space that fails gives its place back, and whoever still waits when the service stops does not begin.
+  for(const name of names)left.set(name,1);const finish=port.finish;let broken=3;port.finish=async(...given)=>{if(broken-->0)throw new Error('synthetic');await finish(...given);};port.giveBack=async()=>{throw new Error('synthetic');};
+  const next=make();await next.tick();await next.idle();assert.deepEqual([[...left.values()].filter(count=>count===0).length,inside],[2,0]);
+  for(const name of names)left.set(name,1);port.finish=finish;begun=0;const last=make();await last.tick();await last.stop();assert.deepEqual([begun,inside],[SPACES_AT_ONCE,0]);
 });
 test('whatever arrives during the work is looked at before it ends, and never by two at once',async()=>{
   let inside=0,most=0;

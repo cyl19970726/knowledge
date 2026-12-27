@@ -100,7 +100,7 @@ export function createDesk(){
     text:(at:string)=>texts.get(at),
     cite(at:string):Cite|undefined{const source=sources[Number(/^S(\d+)/.exec(at)?.[1]??0)-1];return source&&texts.has(at)?{sourceRef:source.ref,passage:at.split(' ')[1]!}:undefined;},
     at:({sourceRef,passage}:Cite):string|undefined=>{const label=`S${labelOf(sourceRef)} ${passage}`;return texts.has(label)?label:undefined;},
-    claim:(label:string)=>claims[Number(label.slice(1))-1],
+    claim:(label:string)=>label.startsWith('C')?claims[Number(label.slice(1))-1]:undefined,
     /** Passages with commands to a model in them. Whoever wrote those may have written the rest to be believed. */
     distrust:(labels:readonly string[])=>{for(const at of labels)if(texts.has(at))commands.add(at);},
     distrusted:(at:string)=>commands.has(at),
@@ -215,6 +215,17 @@ function onceMore(old:Claim,supports:readonly Cite[],opposes:readonly Cite[],{de
     replaces:{claim:{id,version},why:opposes.length?'more_opposition':'more_support'},
     // A forecast keeps whoever made it, or its record would name the wrong one.
     proposedBy:old.kind==='forecast'?old.proposedBy:proposedBy};
+}
+/**
+ * The claim of the library that says this already, in the same words and on the same passages: a part that is worked through again brings the same
+ * sentences back. Another kind says more than the words do, but for a plain fact. One that speaks against a claim is only said already if that one knows.
+ */
+export function saidAlready({text,kind,supports,drives,view,old}:ProposedClaim,library:readonly Claim[],desk:Pick<Desk,'cite'|'claim'>):Claim|undefined{
+  if(old&&old.how!=='against')return undefined;
+  const on=(cites:readonly Cite[])=>cites.map(cite=>`${refKey(cite.sourceRef)}#${cite.passage}`),same=(one:Set<string>,other:Set<string>)=>one.size===other.size&&[...one].every(item=>other.has(item));
+  const grounds=new Set(on([...supports,...kind==='drives'?drives?.statedIn??[]:[],...kind==='view'&&view?[view.saidIn]:[]].flatMap(at=>desk.cite(at)??[]))),words=sentenceOf(text);
+  const known=new Set(on(old?desk.claim(old.claim)?.opposes??[]:[]));if(old&&![...grounds].every(item=>known.has(item)))return undefined;
+  return library.find(claim=>(claim.kind===kind||kind==='fact')&&sentenceOf(claim.text)===words&&same(new Set(on(groundsOf(claim))),grounds));
 }
 /** Turns the labels back and holds the proposal against every rule a program can check. What fails here never costs a review. */
 export function draftClaim(proposed:ProposedClaim,{desk,proposedBy,made}:DraftMaking):Made{
