@@ -2,16 +2,16 @@
 import type { Cite, Claim, Question } from '@commerce/knowledge-contracts/v2';
 import { useEffect, useRef, type ReactNode, type RefObject } from 'react';
 import { claimPanel, type Panel } from './because.ts';
-import { Icon, Lost, Origin, Sentence, Since, Tags, Text, Waiting, type Ways } from './bits.tsx';
-import { freshOf, looseOf } from './front.ts';
+import { Icon, Lost, Marks, Origin, Sentence, Since, Tags, Text, Waiting, type Ways } from './bits.tsx';
+import { freshOf, looseOf, restsOn } from './front.ts';
 import { fellWord, isShaken, leansOf, nowOf, type Lean } from './leans.ts';
-import { claimAt, refKey, type Astray, type Book, type TopicData } from './reads.ts';
+import { claimAt, claimRefOf, refKey, type Astray, type Book, type TopicData } from './reads.ts';
 import { Side } from './Side.tsx';
 import { useRead } from './useRead.ts';
 import { after, astrayWord, dayWord, gradeWord, many, more, REPLACED, SURE, writtenWord } from './words.ts';
 
-const HEAD = { claim: '凭什么这么说', answer: '凭什么这么说', fresh: '新收下的', lines: '图上没画的', loose: '没挂上图的', astray: '没归上题的' } as const;
-type Listed = { title: string; /** How sure it is, or how many there are. */ grade?: string | null; /** What has become of what it leans on. */ fell?: string | null; head?: string; leans: Lean[] };
+const HEAD = { claim: '凭什么这么说', answer: '凭什么这么说', fresh: '新收下的', lines: '图上没画的', loose: '没挂上图的', column: '这一栏的', astray: '没归上题的' } as const;
+type Listed = { title: string; /** How sure it is, or how many there are. */ grade?: string | null; /** It has to be looked at again. */ review?: boolean; /** What has become of what it leans on. */ fell?: string | null; head?: string; leans: Lean[] };
 type Given = { data: TopicData; book: Book; panel: Panel; ways: Ways; seen: string | null; astray: Astray | null; stage: RefObject<HTMLElement | null>; onClose: () => void; onAgain: () => void };
 export function Because({ data, book, panel, ways, seen, astray, stage, onClose, onAgain }: Given) {
   const box = useRef<HTMLElement>(null);
@@ -21,13 +21,14 @@ export function Because({ data, book, panel, ways, seen, astray, stage, onClose,
   const listed = listOf(panel, { data, seen, astray });
   return <Side {...{ box, stage }}><header><h2 id="because">{panel.kind === 'astray' && astray?.owned ? '题外的' : HEAD[panel.kind]}</h2><button type="button" className="tool" aria-label="收起" onClick={onClose}><Icon of="close" /></button></header>
     <div className="inside" key={JSON.stringify(panel)}>{data.lacks.claims ? <Lost why={data.lacks.claims} what="收下的判断" onAgain={onAgain} />
-      : listed ? <><h3><Text>{listed.title}</Text></h3>{listed.grade && <p className="grade">{listed.grade}</p>}{listed.fell && <p className="fell">{listed.fell}</p>}<hr className="thick" />{listed.head && <h4>{listed.head}</h4>}<Leans {...{ data, leans: listed.leans, ways }} /></>
+      : listed ? <><h3><Text>{listed.title}</Text></h3>{listed.grade && <p className="grade">{listed.grade}<Marks of={listed.review ? ['要重看'] : []} /></p>}{listed.fell && <p className="fell">{listed.fell}</p>}<hr className="thick" />{listed.head && <h4>{listed.head}</h4>}<Leans {...{ data, leans: listed.leans, ways }} /></>
       : panel.kind === 'claim' && <OfClaim key={panel.id} {...{ data, book, id: panel.id, ways, onAgain }} />}</div></Side>;
 }
 /** The panels that are a list of sentences. */
 function listOf(panel: Panel, { data, seen, astray }: Pick<Given, 'data' | 'seen' | 'astray'>): Listed | null {
-  const { answer, versions } = data, plain = (claims: Claim[]) => leansOf(versions, claims);
-  if (panel.kind === 'answer') { const leans = leansOf(versions, answer?.because ?? []), fell = fellWord(leans); return { title: answer?.text ?? data.topic.text, grade: answer && `${fell ? '原来' : ''}把握${SURE[answer.sure]}`, fell, head: '靠的是', leans }; }
+  const { conclusion, versions } = data, plain = (claims: Claim[]) => leansOf(versions, claims);
+  if (panel.kind === 'answer') { const { leans, fell, review } = restsOn(data); return { title: conclusion?.text ?? data.topic.text, grade: conclusion && `${review ? '原来' : ''}把握${SURE[conclusion.confidence]}`, review, fell, head: '靠的是', leans }; }
+  if (panel.kind === 'column') return { title: panel.of, grade: after('一共', panel.ids.length, '句'), leans: leansOf(versions, panel.ids.map(claimRefOf)) };
   if (panel.kind === 'fresh') return { title: '你上次看过以后', leans: plain(freshOf(data, seen).map(fresh => fresh.claim)) };
   if (panel.kind === 'lines') return { title: panel.of, grade: more(panel.ids.length, '条'), leans: plain(panel.ids.flatMap(id => claimAt(versions, id) ?? [])) };
   if (panel.kind === 'loose') { const claims = looseOf(data); return { title: `${many(claims.length, '句')}没挂上图`, leans: plain(claims) }; }

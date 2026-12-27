@@ -78,7 +78,7 @@ test('a line that nothing ties to the topic is still found, below the drawing or
   await show(<App library={sample()} seen={seen} />);
   await press(called('还有一句没挂上图', '.columns .undrawn button')); assert.match(text('.because'), /^没挂上图的一句没挂上图来坐船的人多了一成/);
   const map = await sampleLibrary().map({ questionId: (await sampleLibrary().questions())[0]!.id });
-  await show(<App library={sample({ map: async () => ({ ...map, edges: [] }), answer: async () => null })} seen={seen} />); assert.equal(text('.undrawn'), '一句没挂上图'); assert.equal(all('.drawing').length, 0);
+  await show(<App library={sample({ map: async () => ({ ...map, edges: [] }), conclusion: async () => null })} seen={seen} />); assert.equal(text('.undrawn'), '一句没挂上图'); assert.equal(all('.drawing').length, 0);
   await show(<App library={sample({ map: async () => ({ ...map, unplaced: [] }) })} seen={seen} />); assert.equal(all('.undrawn').length, 0);
 });
 test('whoever looks for the first time is not shown the same sentences twice', async () => {
@@ -88,19 +88,19 @@ test('whoever looks for the first time is not shown the same sentences twice', a
 test('a map nobody has placed is drawn by the names the sources use', async () => {
   const { topicsIn } = await import('../src/reads.ts'), { asBefore } = await import('./samples/service.ts'), whole = sampleLibrary(), questions = await whole.questions(), id = questions.find(question => question.text === '北滩的人，改走公路了吗？')!.id;
   assert.ok(topicsIn(questions).length === 2);
-  await show(<App library={sample({ map: async ({ questionId }) => DriverMapSchema.parse(asBefore(await whole.map({ questionId: questionId === topicsIn(questions)[0]!.id ? id : questionId }))), answer: async () => null })} seen={seen} />);
+  await show(<App library={sample({ map: async ({ questionId }) => DriverMapSchema.parse(asBefore(await whole.map({ questionId: questionId === topicsIn(questions)[0]!.id ? id : questionId }))), conclusion: async () => null })} seen={seen} />);
   assert.deepEqual(all('.cause').map(item => item.textContent), ['清晨的雾散得越来越晚']);
 });
 test('with no line on the map at all, the sentences stand by themselves', async () => {
   const bare = { ...await sampleLibrary().map({ questionId: (await sampleLibrary().questions())[0]!.id }), edges: [] };
-  await show(<App library={sample({ map: async () => bare, answer: async () => null })} seen={seen} />);
+  await show(<App library={sample({ map: async () => bare, conclusion: async () => null })} seen={seen} />);
   assert.equal(all('.drawing').length, 0); assert.ok(all('.columns .claims li').length > 0); assert.equal(all('.lost').length, 0);
 });
 test('what could not be read never looks like what is not there', async () => {
-  await show(<App library={sample({ map: lost, answer: async () => null })} seen={seen} />); assert.match(text('.columns .lost'), /^图没读到，归这道题的判断也就认不全再读一次$/); assert.ok(all('.columns .claims li').length > 0);
+  await show(<App library={sample({ map: lost, conclusion: async () => null })} seen={seen} />); assert.match(text('.columns .lost'), /^图没读到，归这道题的判断也就认不全再读一次$/); assert.ok(all('.columns .claims li').length > 0);
   await show(<App library={sample({ claims: lost })} seen={seen} />); assert.deepEqual(all('.lost').map(item => item.textContent), ['这道题的原件没读到再读一次', '收下的判断没读到再读一次']); assert.equal(all('.nothing').length, 0);
-  await show(<App library={sample({ claims: async () => held([]), map: async request => ({ ...await sampleLibrary().map(request), edges: [], nodes: [] }), answer: async () => null })} seen={seen} />); assert.equal(text('.nothing'), '还没有收下的判断'); assert.equal(all('.lost').length, 0);
-  await show(<App library={sample({ answer: lost })} seen={seen} />); assert.match(text('.under'), /答案没读到/); assert.doesNotMatch(text('.under'), /还没有答案/);
+  await show(<App library={sample({ claims: async () => held([]), map: async request => ({ ...await sampleLibrary().map(request), edges: [], nodes: [] }), conclusion: async () => null })} seen={seen} />); assert.equal(text('.nothing'), '还没有收下的判断'); assert.equal(all('.lost').length, 0);
+  await show(<App library={sample({ conclusion: lost })} seen={seen} />); assert.match(text('.under'), /答案没读到/); assert.doesNotMatch(text('.under'), /还没有答案/);
   await show(<App library={sample({ questions: async () => [] })} seen={seen} />); assert.equal(text('.stage'), '还没有选题');
   await show(<App library={sample({ questions: fails('barred') })} seen={seen} />); assert.match(text('.stage'), /这份连接进不去，选题没读到/); assert.doesNotMatch(text('.stage'), /还没有选题/);
 });

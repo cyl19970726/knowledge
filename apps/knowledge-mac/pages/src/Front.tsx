@@ -2,27 +2,28 @@
 import type { Question } from '@commerce/knowledge-contracts/v2';
 import { useMemo } from 'react';
 import type { Panel } from './because.ts';
-import { claimPanelOf, isOpen, Lost, Ring, Sentence, Sure, Text, type Ways } from './bits.tsx';
-import { Cells, Fork, pickedOf } from './drawings.tsx';
-import { byNewest, columnsOf, drawnOf, freshOf, looseOf, openUnder, readOf, RING, stepOf, type Column } from './front.ts';
-import { fellWord, leansOf } from './leans.ts';
+import { claimPanelOf, isOpen, Lost, Marks, Ring, Sentence, Sure, Text, type Ways } from './bits.tsx';
+import { Cells, Fork, pickedOf, useRoom } from './drawings.tsx';
+import { fitting } from './figure.ts';
+import { byNewest, columnsOf, drawnOf, freshOf, looseOf, openUnder, readOf, restsOn, RING, stepOf, type Column, type Say } from './front.ts';
 import { heaviestFirst } from './order.ts';
 import { byDay } from './original.ts';
-import { refKey, topicsIn, under, type Astray, type TopicData } from './reads.ts';
+import { claimKey, refKey, topicsIn, under, type Astray, type TopicData } from './reads.ts';
 import { after, astrayWord, many, more, sourceName, SURE, unfinishedWord } from './words.ts';
 
 type Given = { data: TopicData; ways: Ways; /** When the reader last looked at this topic. Null the first time. */ seen: string | null; /** The claims of no topic, once they are known. */ astray: Astray | null; onAgain: () => void };
 export function Front({ data, ways, seen, astray, onAgain }: Given) {
-  const { topic, answer, lacks } = data, wide = answer !== null && answer.columns.length > 0, unsaid = data.unsure !== null && !lacks.questions && !lacks.map && !lacks.answer, fell = answer && !lacks.claims ? fellWord(leansOf(data.versions, answer.because)) : null;
-  return <article className="page front" data-answered={answer !== null || undefined}>
+  const { topic, question, conclusion, lacks } = data, wide = conclusion !== null && conclusion.columns.length > 0, unsaid = data.unsure !== null && !lacks.questions && !lacks.map && !lacks.conclusion, { fell, review } = restsOn(data);
+  return <article className="page front" data-answered={conclusion !== null || undefined}>
     <header className="head">
       <div className="answer">
-        {answer && <p className="asked"><Text>{`你问的：${topic.text}`}</Text></p>}
-        <h1>{(answer?.text ?? topic.text).split(/(?<=[；。！？])/).map((clause, i) => <span key={i} className="clause"><Text>{clause}</Text></span>)}</h1>
+        {conclusion && <p className="asked"><Text>{`${question?.from === 'person' || question?.from === 'chat' ? '你问的' : '这道题'}：${topic.text}`}</Text></p>}
+        <h1>{(conclusion?.text ?? topic.text).split(/(?<=[；。！？])/).map((clause, i) => <span key={i} className="clause"><Text>{clause}</Text></span>)}</h1>
         <div className="under">
-          {answer ? <span className="grade">{fell ? '原来把握' : '把握'}<Sure level={answer.sure} />{SURE[answer.sure]}</span> : lacks.answer ? <Lost why={lacks.answer} what="答案" onAgain={onAgain} /> : <span className="grade">还没有答案</span>}
+          {/* A library that has no such port will have none the next time either. */}
+          {conclusion ? <span className="grade">{review ? '原来把握' : '把握'}<Sure level={conclusion.confidence} />{SURE[conclusion.confidence]}<Marks of={review ? ['要重看'] : []} /></span> : lacks.conclusion ? <Lost why={lacks.conclusion} what="答案" onAgain={lacks.conclusion === 'closed' ? undefined : onAgain} /> : <span className="grade">还没有答案</span>}
           {fell && <span>{fell}</span>}
-          {answer && answer.because.length > 0 && <button type="button" className="link" aria-pressed={ways.panel?.kind === 'answer'} onClick={() => ways.onOpen({ kind: 'answer' })}>{`靠这 ${answer.because.length} 句`}</button>}
+          {conclusion && <button type="button" className="link" aria-pressed={ways.panel?.kind === 'answer'} onClick={() => ways.onOpen({ kind: 'answer' })}>{`靠这 ${conclusion.because.length} 句`}</button>}
           <Read {...{ data, ways, onAgain }} />
           {/* Under an answer nothing else would say it. */}
           {wide && unsaid && <Lost why={data.unsure!} what="归这道题的判断" some onAgain={onAgain} />}
@@ -33,7 +34,7 @@ export function Front({ data, ways, seen, astray, onAgain }: Given) {
       <Fresh {...{ data, ways, seen }} />
     </header>
     <hr className="thick" />
-    {lacks.claims ? <Lost why={lacks.claims} what="收下的判断" onAgain={onAgain} /> : wide ? <Columns {...{ data, ways, onAgain }} /> : <Unanswered {...{ data, ways, onAgain }} />}
+    {lacks.claims ? <Lost why={lacks.claims} what="收下的判断" onAgain={onAgain} /> : wide ? <Columns {...{ data, ways, onAgain }} /> : <Found {...{ data, ways, onAgain }} />}
     <Open {...{ data, ways, onAgain }} />
   </article>;
 }
@@ -52,7 +53,7 @@ function Read({ data, ways: { onGo }, onAgain }: Omit<Given, 'seen' | 'astray'>)
   </>;
 }
 
-const FEW = 3;
+const FEW = 3, /** How high the questions at the foot of the page are, with the space around them. */ FOOT = 125;
 function Fresh({ data, ways, seen }: Pick<Given, 'data' | 'ways' | 'seen'>) {
   const fresh = freshOf(data, seen), some = fresh.slice(0, FEW);
   if (!some.length) return null;
@@ -76,20 +77,30 @@ function LeftOut({ data, ways: { panel, onOpen }, rest, of, whole = true }: Pick
 const shareOf = ({ share, lines }: Column) => share ? share.percent % 10 === 0 ? 1 : 1.85 : lines.length ? 2.2 : 1.4;
 function Columns({ data, ways, onAgain }: Omit<Given, 'seen' | 'astray'>) {
   const columns = useMemo(() => columnsOf(data), [data]), first = columns.findIndex(column => column.lines.length > 0);
-  return <><div className="columns" style={{ gridTemplateColumns: columns.map(column => `minmax(0, ${shareOf(column)}fr)`).join(' ') }}>{columns.map((column, i) => <section key={i} aria-label={column.title}>
-    <h2>{column.title}</h2><p className="note">{column.note}</p>
-    {column.share && <button type="button" className="share" aria-pressed={isOpen(ways.panel, column.share.claim)} onClick={() => ways.onOpen(claimPanelOf(column.share!.claim))}>
-      <Cells percent={column.share.percent} held={column.share.held} label={`${column.share.percent}% ${column.share.claim.number!.of}`} /><strong>{column.share.percent}<small>%</small></strong><b>{column.share.claim.number!.of}</b></button>}
+  return <><div className="columns" data-count={columns.length} style={{ gridTemplateColumns: columns.map(column => `minmax(0, ${shareOf(column)}fr)`).join(' ') }}>{columns.map((column, i) => <section key={i} aria-label={column.title}>
+    <h2><Text>{column.title}</Text></h2>{column.note && <p className="note"><Text>{column.note}</Text></p>}
+    {column.share && <button type="button" className="share" aria-pressed={isOpen(ways.panel, column.share.opens!)} onClick={() => ways.onOpen(claimPanelOf(column.share!.opens!))}>
+      <Cells percent={column.share.percent} held={column.share.held} label={`${column.share.percent}% ${column.share.text}`} /><strong>{column.share.percent}<small>%</small></strong><b><span><Text>{column.share.text}</Text></span><Marks of={column.share.marks} /></b></button>}
     {/* What the map leaves out is said once, under the first drawing of it. */}
     {column.lines.length > 0 && <Fork lines={column.lines} label={column.title} {...linesOn({ data, ways })}>{rest => <LeftOut {...{ data, ways, rest }} of={column.title} whole={i === first} />}</Fork>}
-    {column.says.map(claim => <button key={claim.id} type="button" className="say" aria-pressed={isOpen(ways.panel, claim)} onClick={() => ways.onOpen(claimPanelOf(claim))}><Text>{claim.text}</Text></button>)}
-    {column.gone > 0 && <p className="say">{column.lines.length || column.share || column.says.length ? `${after('有', column.gone, '句')}改了或者撤了，这里没列` : '这里的话都改了或者撤了'}</p>}
+    {column.says.length > 0 && <Says {...{ column, ways }} />}
     {data.lacks.map && i === 0 && <Lost why={data.lacks.map} what="图" onAgain={onAgain} />}
   </section>)}</div>{first < 0 && <LeftOut {...{ data, ways }} of="图" />}</>;
 }
 
-/** Nobody has written an answer. What was found stands by itself: the lines on the map, and every sentence taken in. */
-function Unanswered({ data, ways, onAgain }: Omit<Given, 'seen' | 'astray'>) {
+/** The sentences of a column, as many as the first screen has room for. What more there is opens beside the page, with everything else the column names. */
+function Says({ column: { title, says, refs }, ways: { panel, onOpen } }: Pick<Given, 'ways'> & { column: Column }) {
+  const [box, width, high] = useRoom(280, 0, FOOT), count = fitting(says.map(({ text, marks }) => [text, ...marks.map(mark => `　${mark}　`)].join('')), width, high, FEW), ids = refs.map(claimKey);
+  return <div className="shorts" ref={box}>{says.slice(0, count).map(say => <Short key={say.ref.id} {...{ say, panel, onOpen }} />)}
+    {says.length > count && <button type="button" className="link small" aria-pressed={panel?.kind === 'column' && panel.ids[0] === ids[0]} onClick={() => onOpen({ kind: 'column', of: title, ids })}>{more(says.length - count, '句')}</button>}</div>;
+}
+function Short({ say: { text, marks, opens }, panel, onOpen }: { say: Say } & Pick<Ways, 'panel' | 'onOpen'>) {
+  const words = <><span><Text>{text}</Text></span><Marks of={marks} /></>;
+  return opens ? <button type="button" className="say" aria-pressed={isOpen(panel, opens)} onClick={() => onOpen(claimPanelOf(opens))}>{words}</button> : <p className="say">{words}</p>;
+}
+
+/** There are no columns. What was found stands by itself: the lines on the map, and every sentence taken in. */
+function Found({ data, ways, onAgain }: Omit<Given, 'seen' | 'astray'>) {
   const lines = useMemo(() => heaviestFirst(data.arrows.flatMap(arrow => drawnOf(data, arrow))), [data]), claims = useMemo(() => byNewest(data.claims), [data]), { unsure, lacks } = data, title = lines.every(line => line.direction === 'holds_back') ? '谁拦着谁' : '谁在拦，谁在推';
   if (!claims.length && !lines.length && !lacks.map && !unsure) return <p className="nothing">还没有收下的判断</p>;
   return <div className="columns" data-plain={!lines.length || undefined}>

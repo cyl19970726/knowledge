@@ -30,7 +30,7 @@ export function sampleLibrary(): Library {
       if (!source) throw new NotRead('missing', 'No such source');
       return passages ? { ...source, passages: source.passages.filter(passage => passages.includes(passage.id)) } : source;
     },
-    answer: async ({ questionId }) => questionId === harbour.topic.id ? harbour.answer : null,
+    conclusion: async ({ questionId }) => questionId === harbour.topic.id ? harbour.conclusion : null,
   };
 }
 export { LAST_LOOKED };

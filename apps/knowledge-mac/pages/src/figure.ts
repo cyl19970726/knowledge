@@ -106,6 +106,14 @@ export function aroundOf(it: Pick<End, 'name' | 'called'>, into: Drawn[], out: B
   return { height, left: side, box: { x, width: boxWidth, top: 0, height, lines, own }, right: x + boxWidth + line + 24, into: set(l), out: set(r) };
 }
 
+const SAY = 17, SAY_LINE = 26, SAY_ABOVE = 16, SAY_MORE = 40;
+/** How many of these sentences to show below each other: all of them where they fit, otherwise as many as leave room to say how many more there are, and in any case `least`. One alone is not held back, for to say so takes the room it would have taken. */
+export function fitting(says: readonly string[], width: number, high: number, least: number): number {
+  let down = 0;
+  const ends = says.map(say => down += SAY_ABOVE + linesOf(say, width, SAY).length * SAY_LINE), count = down <= high ? says.length : Math.max(least, ends.filter(end => end <= high - SAY_MORE).length);
+  return says.length - count > 1 ? count : says.length;
+}
+
 /** A share as a few cells to count, in three rows. Tens where that is exact, twenties otherwise; the number itself stands beside it. */
 export function cellsOf(percent: number): { cells: number; full: number; across: number } {
   const cells = percent % 10 === 0 ? 10 : 20;

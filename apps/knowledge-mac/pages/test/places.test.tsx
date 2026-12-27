@@ -15,7 +15,7 @@ const crowd = at(1, '东湾的鸥嘴码头夏天停满渔船，渡船要等位�
 const lands = (claim: Claim, own: string | null, what: string, cause: string): Placement => ({ claim: { id: claim.id, version: claim.version }, questionId: harbour.id, lands: true, where: '东湾', spot: true, called: own, what, cause, sure: true, by: { principalId: 'w', kind: 'agent', model: 'a' }, reviewedBy: { principalId: 'r', kind: 'agent', model: 'b' }, wrong: null, at: claim.times.learned });
 const placements = [lands(crowd, '鸥嘴码头', '渡船要等位子', '渔船占了位子'), lands(sand, '苇滩码头', '退潮时进不来', '淤了沙'), lands(dark, null, '天黑就不开', '没有灯')];
 const mapWith = (claims: Claim[]) => buildDriverMap({ question, claims, placements, questions: [], asOf: question.createdAt, round: 3, goBackTo: [], staleBasis: DEFAULT_RULES.staleBasis });
-const library = (...extra: Claim[]) => sample({ claims: async () => held([...claims, ...more, ...extra], harbour.id), map: async request => request.questionId === harbour.id ? mapWith([...more, ...extra]) : whole.map(request), answer: async () => null });
+const library = (...extra: Claim[]) => sample({ claims: async () => held([...claims, ...more, ...extra], harbour.id), map: async request => request.questionId === harbour.id ? mapWith([...more, ...extra]) : whole.map(request), conclusion: async () => null });
 const under = () => all('.place').map(place => place.childNodes.map(item => item.childNodes.map(line => line.textContent).join('/')).join('|'));
 
 test('two landings that read the same are two, and the own name stands under the one that has it; where there is none, none is made up', async () => {
@@ -41,7 +41,7 @@ test('the page of one landing holds nothing of another, though their sources and
 test('a line that is not drawn is not taken for one that is, though its source calls the place the same', async () => {
   // Two of the three are being looked at again, so the map draws only the one, and nothing on it tells that there are others of that name.
   const again = [crowd, sand].map((claim): Claim => ({ ...claim, state: 'needs_review' })), listed = held([...claims, dark, ...again], harbour.id), map = mapWith([dark, ...again]); assert.deepEqual([map.edges.length, map.underReview], [1, 2]);
-  const having = (more: object = {}) => sample({ claims: async () => listed, map: async request => request.questionId === harbour.id ? map : whole.map(request), answer: async () => null, ...more });
+  const having = (more: object = {}) => sample({ claims: async () => listed, map: async request => request.questionId === harbour.id ? map : whole.map(request), conclusion: async () => null, ...more });
   await show(<App library={having()} seen={seen} />); await press(called('没有灯', '.cause')); await press(one('.beside')); assert.equal(text('.page h1'), '东湾一处'); assert.deepEqual(all('.claims .sentence').map(item => item.textContent), [dark.text]); assert.match(text('.thing'), /没有在问它的题/);
   // What came up from its own line is asked about it, and what the sources call it says nothing of that.
   const raised = (i: number, claim: Claim) => ({ ...questions.find(item => item.parent === harbour.id && item.state === 'waiting')!, id: `0000009${i}-0000-4000-8000-000000000001`, text: `${claim.drives!.from.name}，谁来管？`, about: [claim.drives!.to], cameFrom: { claim: { id: claim.id, version: claim.version }, sourceRef: claim.supports[0]!.sourceRef } });
@@ -56,7 +56,7 @@ test('neither are two whole places that the sources call the same, by name or by
   const page = claims.find(claim => claim.kind === 'view' && claim.angles.length)!.angles[0]!, by = (i: number, where: string, name: string, pageRef: typeof page | null, more: Partial<Claim> = {}) => { const claim = at(i, `${where}的头班船，等人等到九点。`, `${where}在等人`, more); return { ...claim, drives: { ...claim.drives!, to: { name, pageRef } } }; };
   for (const [names, pageRef] of [[['头班船', '头班船'], null], [['北边的头班船', '东边的头班船'], page]] as const) for (const state of ['standing', 'needs_review'] as const) {
     const north = by(7, '北滩', names[0], pageRef), east = by(8, '东湾', names[1], pageRef, { state }), placed = [north, east].map((claim, i): Placement => ({ ...lands(claim, null, '等到九点', '在等人'), where: ['北滩', '东湾'][i]!, spot: false }));
-    const map = buildDriverMap({ question, claims: [north, east], placements: placed, questions: [], asOf: question.createdAt, round: 3, goBackTo: [], staleBasis: DEFAULT_RULES.staleBasis }), data = await readTopic(sample({ claims: async () => held([...claims.filter(claim => claim.id === inIce.id), north, east], harbour.id), map: async () => map, answer: async () => null }), harbour.id);
+    const map = buildDriverMap({ question, claims: [north, east], placements: placed, questions: [], asOf: question.createdAt, round: 3, goBackTo: [], staleBasis: DEFAULT_RULES.staleBasis }), data = await readTopic(sample({ claims: async () => held([...claims.filter(claim => claim.id === inIce.id), north, east], harbour.id), map: async () => map, conclusion: async () => null }), harbour.id);
     const place = [...data.things.values()].find(thing => thing.name === '北滩')!; assert.deepEqual(thingPage(data, place.id)!.says.map(claim => claim.text), [north.text], `${names} ${state}`);
   }
 });

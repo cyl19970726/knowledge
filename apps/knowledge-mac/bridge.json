@@ -6,6 +6,7 @@
     "questions": { "path": "/questions", "purposeInAddress": false },
     "map": { "path": "/map", "purposeInAddress": true },
     "rounds": { "path": "/rounds", "purposeInAddress": true },
+    "conclusions": { "path": "/conclusions", "purposeInAddress": true },
     "claims": { "path": "/claims", "purposeInAddress": false },
     "sources": { "path": "/sources", "purposeInAddress": false },
     "readSource": { "path": "/read-source", "purposeInAddress": false }
@@ -13,6 +14,7 @@
   "asks": [
     { "library": { "service": "http://127.0.0.1:4310", "projectId": "harbour", "spaceId": "ferries", "purpose": "exploration_reading" }, "port": "questions", "address": "http://127.0.0.1:4310/api/v2/projects/harbour/spaces/ferries/knowledge/questions" },
     { "library": { "service": "http://127.0.0.1:4310", "projectId": "harbour", "spaceId": "ferries", "purpose": "exploration_reading" }, "port": "map", "address": "http://127.0.0.1:4310/api/v2/projects/harbour/spaces/ferries/knowledge/map?purpose=exploration_reading" },
+    { "library": { "service": "http://127.0.0.1:4310", "projectId": "harbour", "spaceId": "ferries", "purpose": "exploration_reading" }, "port": "conclusions", "address": "http://127.0.0.1:4310/api/v2/projects/harbour/spaces/ferries/knowledge/conclusions?purpose=exploration_reading" },
     { "library": { "service": "https://library.example", "projectId": "青石港/一", "spaceId": "a b", "purpose": "看 & 写" }, "port": "rounds", "address": "https://library.example/api/v2/projects/%E9%9D%92%E7%9F%B3%E6%B8%AF%2F%E4%B8%80/spaces/a%20b/knowledge/rounds?purpose=%E7%9C%8B%20%26%20%E5%86%99" }
   ],
   "toShell": {

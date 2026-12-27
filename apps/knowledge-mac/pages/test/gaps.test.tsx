@@ -58,8 +58,8 @@ test('a library that does not say for which question a claim was found is not ta
   assert.equal((await has({ claims: async () => ({ claims, foundFor: foundFor!.slice(1) }) }, harbour.id)).unsure, null, 'the map names that one'); assert.equal((await has({ claims: async () => ({ claims, foundFor: foundFor!.filter(line => line.claim.id !== claim('近三年清晨的雾').id) }) }, harbour.id)).unsure, 'untold');
   await show(<App library={sample({ ...alone, ...untold })} seen={seen} />); assert.equal(text('.page h1'), ROOFTOPS); assert.match(text('.columns'), /收下的 \d+ 句/); assert.doesNotMatch(text('.page'), /没读全/);
   // An empty library leaves nothing unsaid.
-  await show(<App library={sample({ claims: async () => ({ claims: [], foundFor: null }), map: bare.map!, answer: async () => null })} seen={seen} />); assert.equal(text('.nothing'), '还没有收下的判断');
-  await show(<App library={sample({ claims: async () => held([]), map: lost, answer: async () => null })} seen={seen} />); assert.match(text('.columns'), /^还没有收下的判断图没读到再读一次$/, 'the map cannot name one of none');
+  await show(<App library={sample({ claims: async () => ({ claims: [], foundFor: null }), map: bare.map!, conclusion: async () => null })} seen={seen} />); assert.equal(text('.nothing'), '还没有收下的判断');
+  await show(<App library={sample({ claims: async () => held([]), map: lost, conclusion: async () => null })} seen={seen} />); assert.match(text('.columns'), /^还没有收下的判断图没读到再读一次$/, 'the map cannot name one of none');
 });
 test('what an older service leaves out reaches the page as not said, though one part of its list had it', async () => {
   const { serviceLibrary } = await import('../src/service.ts'), { reply } = await import('./samples/service.ts'); let part = 0;
@@ -84,7 +84,7 @@ test('how far a round has come is not drawn when nobody said', async () => {
   await show(<App library={sample({ rounds: lost })} seen={seen} />); assert.equal(all('.open .ring').length, 1); assert.equal(all('.open .ring path').length, 0);
 });
 test('that there is none, that the library cannot give it, and that it did not come are three things', async () => {
-  const none = { claims: async () => held([]), sources: async () => [], map: async (request: { questionId: string }) => ({ ...await whole.map(request), nodes: [], edges: [], unplaced: [], hidden: 0, underReview: 0 }), answer: async () => null, questions: async () => questions.filter(question => question.id === harbour.id) };
+  const none = { claims: async () => held([]), sources: async () => [], map: async (request: { questionId: string }) => ({ ...await whole.map(request), nodes: [], edges: [], unplaced: [], hidden: 0, underReview: 0 }), conclusion: async () => null, questions: async () => questions.filter(question => question.id === harbour.id) };
   await show(<App library={sample(none)} seen={seen} />);
   assert.match(text('.under'), /还没有原件/); assert.equal(text('.columns, .nothing'), '还没有收下的判断'); assert.equal(text('.open'), '还没有小题'); assert.equal(all('.lost').length, 0);
   for (const [why, says] of [['closed', (what: string) => `这个库还给不出${what}再读一次`], ['failed', (what: string) => `${what}没读到再读一次`]] as const) {
@@ -135,7 +135,7 @@ test('a claim something leans on that was changed or taken back is marked, with 
   await press(one('.because .since .sentence')); assert.equal(text('.because h3'), '眼下看，屋顶是够的。'); assert.equal(all('.because .since').length, 0); assert.match(text('.because'), /以前写错了/);
   // The same words with more behind them carry what they carried.
   await open({ claims: having({ ...first, state: 'replaced', replacedBy: { id: now.id, version: now.version }, replacedWhy: 'more_support' }, { ...now, text: first.text, replaces: { claim: { id: first.id, version: first.version }, why: 'more_support' } }) });
-  assert.match(text('.because .grade'), /^把握/); assert.equal(all('.because .fell').length, 0); assert.match(text('.because .claims'), /后来改了现在说的是/);
+  assert.match(text('.because .grade'), /^把握/); assert.equal(all('.because .fell').length, 0); assert.doesNotMatch(text('.because .claims'), /后来改了|现在说的是/); assert.equal(all('.because .claims .sentence').filter(item => item.textContent === first.text).length, 1, 'and stand there once, in the newer version');
 });
 test('what a claim says now is the last wording of it, and where that one did not come it is said, not left at that it changed', async () => {
   const forecast = claims.find(one => one.because.length === 3)!, first = claims.find(one => claimKey(one) === claimKey(forecast.because[0]!))!, ref = (one: Claim) => ({ id: one.id, version: one.version });
@@ -163,10 +163,10 @@ test('what could not be read once is read when it is asked for again', async () 
 test('an answer that rests on something changed says so beside how sure it is', async () => {
   const beitan = claim('北滩渡口 2025');
   await show(<App library={sample({ claims: having({ ...beitan, state: 'withdrawn' }) })} seen={seen} />);
-  assert.match(text('.under'), /^原来把握低靠的话里，一句撤下了靠这 6 句/); assert.match(text('.columns'), /有一句改了或者撤了/);
-  await press(called('靠这 6 句')); assert.match(text('.because .grade'), /^原来把握低$/); assert.equal(text('.because .fell'), '靠的话里，一句撤下了'); assert.equal(all('.because .claims .says').length, 6);
+  assert.match(text('.under'), /^原来把握低要重看靠的话里，一句撤下了靠这 6 句/); assert.match(text('.columns'), /北滩头班晚 2 小时撤下了/); assert.equal(all('.stroke').length, 3, 'what no longer holds is said, not drawn');
+  await press(called('靠这 6 句')); assert.match(text('.because .grade'), /^原来把握低要重看$/); assert.equal(text('.because .fell'), '靠的话里，一句撤下了'); assert.equal(all('.because .claims .says').length, 6);
   // The claims may have come from before one of them was written.
-  await show(<App library={sample({ claims: async () => held(claims.filter(one => one.id !== beitan.id)) })} seen={seen} />); assert.match(text('.under'), /一句找不到了/); await press(called('靠这 6 句')); assert.match(text('.because'), /有一句找不到了/);
+  await show(<App library={sample({ claims: async () => held(claims.filter(one => one.id !== beitan.id)) })} seen={seen} />); assert.match(text('.under'), /^把握低靠的话里，一句找不到了/, 'which says nothing against it'); assert.match(text('.columns'), /北滩头班晚 2 小时找不到了/); await press(called('靠这 6 句')); assert.match(text('.because'), /有一句找不到了/);
 });
 test('what the map had no room for, and what it left off to be looked at again, stand with what the drawing left out', async () => {
   const map = (more: object) => async (request: { questionId: string }) => ({ ...await whole.map(request), hidden: 0, underReview: 0, ...more });
@@ -295,7 +295,7 @@ test('a connection that was not read is said to be so, and is not taken for none
   const wait = later<unknown>();
   answers.push(wait.read); await start(); assert.equal(text('.stage'), '正在读连接'); await wait.come(beginRefused);
   assert.equal(text('.stage'), '连接没读出来再试一次换一份连接'); assert.equal(played.asked.length, 0); await press(called('换一份连接')); assert.deepEqual(connected, ['connect']);
-  answers.push(async () => ({ library: SPACE })); await press(called('再试一次')); assert.equal(text('.page h1'), '是不是天气真的在拦着青石港的渡船？'); assert.ok(played.asked.length > 0);
+  answers.push(async () => ({ library: SPACE })); await press(called('再试一次')); assert.match(text('.page h1'), /^天气在拦/); assert.ok(played.asked.length > 0, 'and it is the one of the service');
   answers.push(async () => beginBroken); await start(); assert.match(text('.stage'), /^连接没读出来/);
   answers.push(lost); await start(); assert.match(text('.stage'), /^连接没读出来/);
   answers.push(async () => beginWithNone); await start(); assert.match(text('.page h1'), /^天气在拦/);

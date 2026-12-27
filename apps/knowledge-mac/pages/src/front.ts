@@ -1,12 +1,16 @@
 // What the page of a topic shows, worked out from what was read.
 import type { Claim, ClaimRef, Question } from '@commerce/knowledge-contracts/v2';
 import type { Drawn, End } from './figure.ts';
+import { fellWord, leanOf, leansOf, marksOf, type Lean } from './leans.ts';
 import type { Arrow, Thing } from './place.ts';
 import { claimKey, claimOf, inForce, under, type TopicData } from './reads.ts';
 import { wholeName } from './words.ts';
 
-export type Share = { claim: Claim; percent: number; /** Whether the column is about something held back. */ held: boolean };
-export type Column = { title: string; note: string; share: Share | null; lines: Drawn[]; /** What is left to say in words. */ says: Claim[]; /** Claims that have only just changed and are not here yet. */ gone: number };
+/** A claim as a column says it: in a few words where it has some, otherwise in its own, and with whatever mark it carries. `opens` is undefined when the library gave no wording of it at all. */
+export type Say = { ref: ClaimRef; text: string; marks: string[]; opens: Claim | undefined };
+export type Share = Say & { percent: number; /** Whether the column is about something held back. */ held: boolean };
+/** Every claim of the column is in just one of `lines`, `share` and `says`, and all of them, in the order they were written in, are in `refs`. */
+export type Column = { title: string; note: string | null; lines: Drawn[]; share: Share | null; says: Say[]; refs: ClaimRef[] };
 export type Fresh = { claim: Claim; name: string | null; text: string };
 
 export const endOf = ({ id, name, spot, isTopic }: Thing): End => ({ id, name, called: spot?.called ?? null, isTopic });
@@ -20,13 +24,28 @@ export function drawnOf(data: Pick<TopicData, 'things' | 'versions'>, arrow: Arr
 export const looseOf = (data: Pick<TopicData, 'unplaced' | 'versions'>): Claim[] => data.unplaced.flatMap(ref => claimOf(data.versions, ref) ?? []).filter(inForce);
 export const arrowFor = (data: Pick<TopicData, 'arrows'>, claim: ClaimRef): Arrow | undefined => data.arrows.find(arrow => arrow.claim.id === claim.id);
 
-const shareIn = (claims: Claim[]): Claim | undefined => claims.find(({ number }) => number !== undefined && number.unit.trim() === '%' && number.value >= 0 && number.value <= 100);
-/** A column has one picture: a share if there is one to count, otherwise its lines. */
+/** The sentences the conclusion leans on, what has become of them, and whether it has to be looked at again for that. The claims are read apart from it, so either may be the first to know. */
+export function restsOn({ conclusion, versions, lacks }: Pick<TopicData, 'conclusion' | 'versions' | 'lacks'>): { leans: Lean[]; fell: string | null; review: boolean } {
+  const leans = leansOf(versions, conclusion?.because ?? []);
+  // One that has not come yet may well stand.
+  return { leans, fell: lacks.claims ? null : fellWord(leans), review: (conclusion?.needsReview ?? false) || !lacks.claims && leans.some(({ fell }) => fell !== null && fell !== 'missing') };
+}
+
+const isShare = ({ number }: Claim): boolean => number !== undefined && number.unit.trim() === '%' && number.value >= 0 && number.value <= 100;
+/**
+ * A column has one picture at the most, of claims that still hold: its lines where there are two or more of them on the map, otherwise the first share there is to count, and otherwise the one line.
+ * Whatever is not in the picture is a sentence below it, so nothing is left out for want of a way to draw it.
+ */
 export function columnsOf(data: TopicData): Column[] {
-  return (data.answer?.columns ?? []).map(({ title, note, claims: refs }) => {
-    const found = refs.map(ref => claimOf(data.versions, ref)), claims = found.flatMap(claim => claim && inForce(claim) ? claim : []), share = shareIn(claims);
-    const lines = share ? [] : claims.flatMap(claim => { const arrow = arrowFor(data, claim); return arrow ? drawnOf(data, arrow) : []; }), shown = new Set(lines.map(line => line.key.split('/')[0]));
-    return { title, note, share: share ? { claim: share, percent: share.number!.value, held: claims.some(claim => claim.drives?.direction === 'holds_back') } : null, lines, says: claims.filter(claim => claim !== share && !shown.has(claim.id)), gone: refs.length - claims.length };
+  return (data.conclusion?.columns ?? []).map(({ title, note, claims }) => {
+    const items = claims.map(({ claim: ref, short, contested }) => {
+      const { claim, now, fell } = leanOf(data.versions, ref), holds = fell ? undefined : claim, own = claim ? marksOf(data.versions, claim) : now ? ['后来改了'] : short ? ['找不到了'] : [], marks = contested && !own.includes('有争') ? ['有争', ...own] : own;
+      // That somebody disagrees can be drawn. Any other mark needs words.
+      const arrow = holds && marks.every(mark => mark === '有争') ? arrowFor(data, holds) : undefined;
+      return { say: { ref, text: short ?? claim?.text ?? '原来那句找不到了', marks, opens: claim ?? now ?? undefined }, holds, lines: arrow ? drawnOf(data, arrow).map(line => ({ ...line, contested: marks.length > 0 })) : [] };
+    });
+    const drawn = items.filter(item => item.lines.length > 0), counted = drawn.length < 2 ? items.find(({ holds }) => holds && isShare(holds)) : undefined, picture = counted ? [counted] : drawn;
+    return { title, note, lines: counted ? [] : drawn.flatMap(item => item.lines), share: counted ? { ...counted.say, percent: counted.holds!.number!.value, held: items.some(({ holds }) => holds?.drives?.direction === 'holds_back') } : null, says: items.filter(item => !picture.includes(item)).map(item => item.say), refs: claims.map(item => item.claim) };
   });
 }
 
