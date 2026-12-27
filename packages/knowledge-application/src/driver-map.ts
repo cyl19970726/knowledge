@@ -36,10 +36,10 @@ function readAlong<T>(rows:readonly Stood<T>[],keyOf:(value:T)=>string){
   };
 }
 
-/** A round can open in the very moment in which the one before it ends. That moment shows how the one that ended left things. */
-function roundAt(rounds:MapHistory['rounds'],until:number):number{
-  const [before,last]=[rounds.at(-2),rounds.at(-1)];
-  return (before?.endedAt&&last&&Date.parse(last.startedAt)===until&&Date.parse(before.endedAt)===until?before:last)?.round??0;
+/** The round that a moment belongs to. One can open in the very moment in which the one before it ends: that moment shows how the one that ended left things. */
+function roundAt(rounds:MapHistory['rounds'],moment:number):number{
+  const opened=rounds.filter(({startedAt})=>Date.parse(startedAt)<=moment),[before,last]=[opened.at(-2),opened.at(-1)];
+  return (before?.endedAt&&last&&Date.parse(last.startedAt)===moment&&Date.parse(before.endedAt)===moment?before:last)?.round??0;
 }
 /**
  * The map as it stood, and every moment at which it had come to look different: one look for each round that ended, taken as it ended, and one for the
@@ -47,7 +47,7 @@ function roundAt(rounds:MapHistory['rounds'],until:number):number{
  */
 export function mapFrom(history:MapHistory,{questionId,asOf,now,staleBasis}:{questionId:string;asOf:string|null;now:string;staleBasis:Rules['staleBasis']}):DriverMap|null{
   const claims=readAlong(history.claims,({id,version})=>`${id}/${version}`),questions=readAlong(history.questions,({id})=>id);
-  const until=asOf===null?Infinity:Date.parse(asOf),rounds=history.rounds.filter(({startedAt})=>Date.parse(startedAt)<=until),round=roundAt(rounds,until);
+  const until=asOf===null?Infinity:Date.parse(asOf),{rounds}=history,round=roundAt(rounds,until);
   const looks:DriverMap[]=[];let before:{claims:Claim[];questions:Question[]}|null=null;
   const readTo=(moment:number)=>{const moved=[claims.to(moment),questions.to(moment)].filter(at=>at!==null);return moved.length?Math.max(...moved):null;};
   const look=(at:string,inRound:number,previous:typeof before)=>{
@@ -60,8 +60,8 @@ export function mapFrom(history:MapHistory,{questionId,asOf,now,staleBasis}:{que
     if(ended===round-1)before={claims:claims.all(),questions:questions.all()};
   }
   const moved=readTo(until),shown=look(asOf??now,round,before);if(!shown)return null;
-  // What came after the last round is dated by its own last change, so that asking twice gives the same moments.
-  if(moved!==null)looks.push({...shown,asOf:new Date(moved).toISOString()});
+  // What came after the last round is dated by its own last change, and belongs to the round of that moment, so that asking twice gives the same moments.
+  if(moved!==null)looks.push({...shown,asOf:new Date(moved).toISOString(),round:roundAt(rounds,moved)});
   return {...shown,goBackTo:momentsOfChange(looks)};
 }
 

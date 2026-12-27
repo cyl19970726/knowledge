@@ -5,6 +5,7 @@ import {createDemo} from '@commerce/knowledge-contracts/v2/demo';
 import type {KnowledgeError} from '@commerce/knowledge-core/types';
 import {createMapReader,mapFrom,type MapHistory,type Stood} from '../src/driver-map.ts';
 import type {CapabilityContext} from '../src/sources.ts';
+import {seededRandom} from '../../../scripts/runtime/test-random.ts';
 
 /** Every name and claim here is synthetic. */
 const demo=createDemo(),topicId=demo.question.id,HOUR=3_600_000,T0=Date.parse('2026-03-02T08:00:00.000Z');
@@ -48,7 +49,7 @@ test('what came after the last round is a moment too, dated by its own last chan
   // A round that is still going on has no look of its own yet.
   const going={rounds:[ended(1,1,2),ended(2,4,null)],claims:[...claims,stood(5,arrow(2,'合成乙'))]};
   assert.deepEqual([read(going)!.round,stops(read(going)),read(going)!.nodes.filter(node=>node.changed).length],[2,[[2,1],[5,2]],1]);
-  assert.deepEqual(stops(read({...going,claims})),[[2,1],[3,2]],'nothing in it so far, but what came between the two shows');
+  assert.deepEqual(stops(read({...going,claims})),[[2,1],[3,1]],'nothing in it so far, but what came between the two shows, and the second had not opened by then');
   assert.deepEqual(stops(read({rounds:[ended(1,1,2)],claims:claims.slice(0,1)})),[[2,1]],'nothing came after');
   const gap:Question={...topic,id:uuid(6,8),text:'合成的缺口',from:'unknown',state:'waiting',about:[{name:'合成的题',pageRef:null}]},both={...done,questions:[stood(0,topic),stood(3.5,gap)]};
   assert.deepEqual([stops(read(both)),things(read(both,3.5))],[[[2,1],[3.5,1]],['合成的缺口']],'the last of all changes, so that going back shows this very map');
@@ -61,6 +62,23 @@ test('one moment belongs to the round that ended in it, also when the next one o
   for(const [moment,round] of stops(read(history)))assert.equal(read(history,moment!)!.round,round,'going back lands in the round that was named');
   assert.deepEqual(read(history,4)!.nodes.filter(node=>node.changed).map(node=>node.name),['合成乙']);
   assert.equal(read({rounds:[ended(1,1,1),ended(2,1,1)]},null,1)!.round,2,'without a moment it is the latest round, whatever the clock says');
+});
+
+test('whatever happens when, every moment that is offered leads back to the map and the round it was offered with',t=>{
+  const seen={offered:0,between:0,first:0,shared:0};
+  for(let seed=1;seed<=1_500;seed++){
+    const {next}=seededRandom(seed),rounds:MapHistory['rounds'][number][]=[],claims:Stood<Claim>[]=[];let hour=next(3);
+    for(let round=1;round<=1+next(4);round++){const from=hour+next(3),to=from+1+next(2);rounds.push(ended(round,from,to));hour=to;}
+    if(!next(3))rounds.push(ended(rounds.length+1,hour+next(3),null));
+    for(let index=0;index<1+next(6);index++)claims.push(stood(next(hour+4),arrow(next(3),`合成${'甲乙丙'[next(3)]}`,next(3)?{}:{state:'needs_review'})));
+    const until=next(2)?null:next(hour+5),shown=read({rounds,claims},until),offered=stops(shown);
+    for(const [index,[moment,round]] of offered.entries()){
+      const back=read({rounds,claims},moment!)!,why=`seed ${seed}: back to hour ${moment}`;seen.offered++;
+      assert.equal(back.round,round,why);if(index===offered.length-1)assert.deepEqual([things(back),back.underReview],[things(shown),shown!.underReview],why);
+      if(!round)seen.first++;else if(Date.parse(rounds[round!-1]!.endedAt??at(999))<Date.parse(at(moment!)))seen.between++;
+      if(rounds.some(item=>item.round===round!+1&&item.startedAt===at(moment!)))seen.shared++;}
+  }
+  t.diagnostic(JSON.stringify(seen));assert.ok(Object.values(seen).every(count=>count>50),'every kind of moment was among them');
 });
 
 test('of several rows about one thing the last one written counts, also when a clock was set back',()=>{

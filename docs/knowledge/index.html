@@ -2343,7 +2343,7 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 <li><strong>图不存</strong>。每次从判断、题、圈三本账现算，算法就是合同里的 <code>buildDriverMap</code>。拿 <code>/claims</code>、<code>/questions</code> 翻出来的全部自己算，得到的是同一张图。</li>
 <li><strong>两样权限都要有</strong>，因为图上既有判断也有题。少一样退 <code>CAPABILITY_FORBIDDEN</code>。</li>
 <li><strong>读不到的不上图</strong>：引了他看不到的原件的判断，和靠着它的，都没有。只有这些在动的那一圈，也不会出现在 <code>goBackTo</code> 里。</li>
-<li><strong>回到以前</strong>：<code>asOf</code> 填 <code>goBackTo</code> 里的一个时刻，就是那时候的图。每一圈结束算一张，和上一张看着一样的不列。上一圈结束以后又变了的，正在跑的这一圈也算，按最后一次变动的时刻再列一张。</li>
+<li><strong>回到以前</strong>：<code>asOf</code> 填 <code>goBackTo</code> 里的一个时刻，就是那时候的图。每一圈结束算一张，和上一张看着一样的不列。上一圈结束以后又变了的，按最后一次变动的时刻再列一张。圈号是那一刻走到的那一圈，拿它回去，图上写的也是这一圈。</li>
 <li><strong><code>round</code></strong> 是那一刻走到第几圈，还没有圈就是 0。一圈结束、下一圈同时开的那一刻，算结束的那一圈。</li>
 <li><strong><code>changed</code></strong> 跟上一圈结束时比。第一圈没有可比的，都不标。</li>
 <li><strong>图上的东西没有自己的页</strong>。<code>pageRef</code> 是判断里写着的，没写就空着，服务不造。点开要看的是撑着它的判断和原文，用 <code>claims</code>、<code>readSource</code> 取。</li>
