@@ -263,12 +263,12 @@ dbTest('without the right, the space, the purpose or a place among the readers t
 dbTest('a search finds the passages this reader may read, each ready to be cited, and says what it did not look through',{timeout:90_000},async()=>withLibrary(async({pool,config,send,start,contextOf})=>{
   const search=async(who:string,text:string,options:Parameters<Send>[3]&{limit?:number}={})=>{const {limit=20,...rest}=options,answer=await send(who,'search',{text,limit,purpose},{key:null,...rest});
     assert.equal(answer.status,200,JSON.stringify(answer.body));const {data,warnings}=EnvelopeV2Schema(V2_PORTS.search.result).parse(answer.body);assert.deepEqual(data.sentences,[]);return {passages:data.passages,warnings};};
-  const ref=await stored(send,'finder',handIn()),plain=await stored(send,'finder',handIn({title:null,source:sourceOf('合成的船票，5 月起涨 2%。')})),nothing={passages:[],warnings:[]};
+  const ref=await stored(send,'finder',handIn()),plain=await stored(send,'finder',handIn({title:'合成的票价',source:sourceOf('合成的船票，5 月起涨 2%。')})),nothing={passages:[],warnings:[]};
   const {passages:[hit],warnings}=await search('reader','下次停靠改到什么时候');assert.deepEqual(warnings,[]);
   const passage=cutPassages(TEXT).find(({text})=>text.includes('五月'))!;
   assert.deepEqual(hit,{cite:{sourceRef:ref,passage:passage.id},title:'合成的标题',text:passage.text});
   assert.deepEqual((await readBack(send,'reader',hit.cite.sourceRef,{passages:[hit.cite.passage]})).passages.map(({id,text})=>({id,text})),[{id:passage.id,text:hit.text}],'what was found reads back under the same id');
-  for(const text of ['5月','2%'])assert.deepEqual(await search('reader',text),{passages:[{cite:{sourceRef:plain,passage:'p1'},title:null,text:'合成的船票，5 月起涨 2%。'}],warnings:[]});
+  for(const text of ['5月','2%'])assert.deepEqual(await search('reader',text),{passages:[{cite:{sourceRef:plain,passage:'p1'},title:'合成的票价',text:'合成的船票，5 月起涨 2%。'}],warnings:[]});
   assert.equal((await search('reader','合成的船',{limit:1})).passages.length,1);
   assert.deepEqual(await search('reader','毫不相干的词组'),nothing);
   assert.deepEqual(await search('reader','船'),{passages:[],warnings:['这句话没法搜：至少要有两个连着的字。没找到不等于库里没有。']});
