@@ -2128,7 +2128,7 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 <li><strong>说哪一句错了</strong>：<code>wrongClaim</code> 填那条判断的号和版本，题直接进“改错的”；没有就写 <code>null</code>，不能不写。只有 <code>from</code> 是 <code>person</code> 或 <code>chat</code> 的能填，指着不同判断的算两道。没有这条判断，或者填的人看不到它，退 <code>CLAIM_UNKNOWN</code>。</li>
 <li><strong>租约</strong>：租约号只在领题的回话里给，题上只写谁领着、到几点。过了期题自动放回去，拿旧租约再来退 <code>QUESTION_LEASE_INVALID</code>，换一个新的幂等键重新领。</li>
 <li><strong>消化</strong>：交回去以后有期限，等于一圈最多几次模型调用乘每次最长几秒，过了期题也自动放回去。</li>
-<li><strong>带出来的页</strong>：题挂在某一页上，领的时候带上那页现在的正文，前提是领的人读得到。那页或者被说错的那句没读到，题照样给，<code>known</code> 空着，回话的 <code>warnings</code> 里说一句。</li>
+<li><strong>带出来的页</strong>：题挂在某一页上，领的时候带上那页现在的正文，前提是领的人读得到。那页或者被说错的那句没读到，题照样给，<code>known</code> 里少那一样，回话的 <code>warnings</code> 里说一句。</li>
 <li><strong>要不要原样再试</strong>：新口只有 503 的 <code>retryable</code> 是 <code>true</code>。409 是撞上了，不改点什么，再送一遍还是撞。</li>
 <li>账不改 epoch，不让任何页失效。</li>
 </ul>
@@ -2205,7 +2205,7 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 <li><strong>换一句</strong>要写明是说错了、情况变了，还是同一句话多了支持、多了反对、少了支持。后三种一个字都不许动。</li>
 <li><strong>塌了往上传</strong>：靠着的那句倒了，上面的全部变成 <code>needs_review</code>，变化里写着是因为哪一句。</li>
 <li><strong>撤了一份原件，也一路往上传</strong>：靠着它的、再上面的，重算时全标。还没重算，新判断也靠不上去，退 <code>CLAIM_BASIS_SOURCE_WITHDRAWN</code>。</li>
-<li><strong>靠着的预测说中了</strong>，靠着它的那条照旧站着，要重看时换一版也照样能靠它；新写的判断不能靠它。</li>
+<li><strong>靠着的预测说中了</strong>，靠着它的那条照旧站着，要重看时换一版也照样能靠它；新写的判断不能靠它。说中以后又被改正，靠着它的那条要重新看，改靠新的那一版。</li>
 <li><strong>撤了一份、剩下的还撑得住</strong>：换一版，<code>why</code> 填 <code>less_support</code>，一个字不动，只去掉撤了的那份的段。去掉的不是撤了的，退 <code>CLAIM_NOT_LESS_SUPPORT</code>。靠着它的判断要重新看。</li>
 <li><strong>再看一遍还站得住</strong>：话一个字不动，靠的换成最新一版，<code>why</code> 填 <code>more_support</code>。只因为它才亮的，重算时自己灭。</li>
 <li><strong>反对的那份撤了，反对就不算</strong>，处境重算，那一行还留着。</li>

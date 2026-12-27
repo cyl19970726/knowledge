@@ -168,8 +168,18 @@ test('what leaned on a forecast before it came true can be looked at again and l
   await assert.rejects(book.publish(draftOf('合成新推论',{kind:'explanation',because:[refOf(right)]})),code('CLAIM_BASIS_NOT_IN_FORCE',409),'nothing new does');
   await assert.rejects(book.replace(fact,'has_changed',draftOf('合成事实二',{because:[refOf(right)]})),code('CLAIM_BASIS_NOT_IN_FORCE',409),'nor a claim that never did');
   const put=await book.replace(right,'was_wrong',draftOf('合成预测改',{kind:'forecast',because:[refOf(fact)]}));
+  assert.equal(book.now(again).state,'needs_review','what leans on it hears that it was put right');
   await assert.rejects(book.replace(again,'was_wrong',of({text:'合成推论改',supports:[cite(1)]})),code('CLAIM_BASIS_NOT_IN_FORCE',409),'once it was put right, the newer version is the one to name');
   assert.equal((await book.replace(again,'was_wrong',of({text:'合成推论改',supports:[cite(1)],because:[refOf(put)]}))).state,'standing');
+});
+
+test('a forecast that came true gets no new version that rests on itself',async()=>{
+  const book=library(two()),guessed=(because:ClaimRef,...supports:Cite[])=>draftOf('合成预测',{kind:'forecast',because:[because],...supports.length?{supports}:{}});
+  const fact=await book.publish(draftOf('合成事实')),guess=await book.publish(guessed(refOf(fact),cite(1))),why=await book.publish(draftOf('合成解释',{kind:'explanation',because:[refOf(guess)]}));
+  book.settle(guess,'came_true');
+  const changed=await book.replace(fact,'has_changed',draftOf('合成事实改',{because:[refOf(why)]}));
+  await assert.rejects(book.replace(guess,'more_support',guessed(refOf(changed),cite(1),cite(2))),code('CLAIM_LEANS_ON_REPLACED'),'fact, explanation and forecast would hold each other up');
+  assert.equal(book.now(why).state,'standing','a refusal moves nothing');
 });
 
 test('nothing new leans on a claim that is being looked at again, was replaced, or has come true',async()=>{

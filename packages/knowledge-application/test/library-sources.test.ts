@@ -54,6 +54,8 @@ test('handing a source in again changes no cell that somebody else filled, unles
   const half={features:{...held.features,side:null},proposedBy:held.proposedBy},ownWord=applyFeatures(half.features,{side:null},{model:'model-a'});
   for(const sender of [agent,person,service]){const {features,kept}=fillKnown({...half,features:ownWord.features},{kind:'data',side:'合成的新立场'},sender,false);
     assert.deepEqual([features.kind,features.side,kept],[held.features.kind,'合成的新立场',['kind']],sender.id);}
+  const {side:_emptied,...others}=ownWord.features.by,cleared={features:{...ownWord.features,by:others},proposedBy:{...held.proposedBy,side:'person'}};
+  assert.deepEqual([false,true].map(seen=>fillKnown(cleared,{side:'合成的新立场'},person,seen).features.side),[null,'合成的新立场'],'what a person emptied stays empty until they say they have seen it');
   // What a model left empty is still open, what a person left empty is settled.
   const empty={features:{...held.features,side:null},proposedBy:held.proposedBy};assert.equal(fillKnown(empty,{side:'合成的新立场'},agent).features.side,'合成的新立场');
   const {side:_side,...none}=held.features.by;assert.deepEqual(fillKnown({features:{...held.features,side:null,by:none},proposedBy:{side:'person'}},{side:'合成的新立场'},agent).kept,['side']);

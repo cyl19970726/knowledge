@@ -189,7 +189,7 @@ async function weigher(ledger:ClaimLedger,counted:readonly Cite[],lookedAt:reado
 function fallenUnder(claims:readonly Claim[],revoked:(cite:Cite)=>boolean=()=>false):(claim:Claim)=>NonNullable<StateChange['because']>|null{
   const {latest}=versionsOf(claims),lost=new Map(claims.filter(inForce).flatMap(claim=>{const cite=groundsOf(claim).find(revoked);return cite?[[keyOf(claim),cite.sourceRef] as const]:[];}));
   const marked=new Set(claimsToReview(claims.map(claim=>lost.has(keyOf(claim))?{...claim,state:'withdrawn' as const}:claim)).map(keyOf));
-  const holds=(on:Claim|null)=>on!==null&&!lost.has(keyOf(on))&&!marked.has(keyOf(on))&&(inForce(on)||on.state==='came_true');
+  const holds=(on:Claim|null)=>on!==null&&!lost.has(keyOf(on))&&!marked.has(keyOf(on))&&(inForce(on)||on.state==='came_true'&&!on.replacedBy);
   return claim=>{
     const sourceRef=lost.get(keyOf(claim));if(sourceRef)return {sourceRef};
     const ref=marked.has(keyOf(claim))?claim.because.find(item=>!holds(latest(item))):undefined;return ref?{claim:refOf(latest(ref)??ref)}:null;
@@ -239,6 +239,8 @@ export async function publishClaim({draft:handedIn,searchedAgainst,reviewedBy,re
     if(!old)refuse('CLAIM_REPLACED_UNKNOWN',`No version ${version} is on the ledger`);
     if(old.replacedBy)refuse('CLAIM_ALREADY_REPLACED',`Version ${version} was already replaced by ${old.replacedBy.version}`,409);
     if(old.kind!==draft.kind)refuse('CLAIM_REPLACED_KIND',`A ${old.kind} claim cannot become a ${draft.kind} claim`);
+    // What leans on a forecast that came true goes on to lean on its new version, which would then hold itself up.
+    if(old.state==='came_true'&&under.some(claim=>keyOf(claim)===keyOf(old)))refuse('CLAIM_LEANS_ON_REPLACED','What this claim leans on rests on the claim it replaces');
     if(why==='more_support'){if(!saysTheSame(old,draft))refuse('CLAIM_NOT_MORE_SUPPORT','More support means the same words and cells, no support lost, and nothing else moved');}
     else if(why==='more_opposition'){if(!saysTheSameAgainstMore(old,draft))refuse('CLAIM_NOT_MORE_OPPOSITION','More opposition means the same words and cells, no support lost, and at least one more passage against them');}
     else if(why==='less_support'){

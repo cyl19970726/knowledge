@@ -19,12 +19,13 @@ export type OnStored=(context:CapabilityContext,stored:{sourceRef:KnowledgeRef}&
 const isModel=(author:unknown):boolean=>typeof author==='object'&&author!==null&&digest(author)!==digest(UNDECLARED);
 /**
  * Puts in what came along with a source. Whoever sends one was not asked to judge it: what another person settled stays, whoever sends,
- * and what another principal's model found out stays unless a person sends. Whoever has not `seen` what is there only fills what is still open.
+ * and what another principal's model found out stays unless a person sends. Whoever has not `seen` what is there only fills what is still open,
+ * and a cell that a person left empty is not, not even to them.
  */
 export function fillKnown(held:{features:SourceFeatures;proposedBy:Readonly<Record<string,string>>},known:FeatureProposal['features'],sender:Principal,seen=true):FeatureProposalResult{
   if(!Object.keys(known).length)return {features:held.features,kept:[]};
   const author=authorOf(sender.actor),cells:Record<string,unknown>=held.features,by:Record<string,unknown>=held.features.by;
-  const theirs=Object.keys(known).filter(name=>!seen&&!isOpenCell(cells[name])||held.proposedBy[name]!==sender.id&&(author===null?by[name]===undefined:isModel(by[name])&&!isOpenCell(cells[name])));
+  const theirs=Object.keys(known).filter(name=>!seen&&(!isOpenCell(cells[name])||by[name]===undefined)||held.proposedBy[name]!==sender.id&&(author===null?by[name]===undefined:isModel(by[name])&&!isOpenCell(cells[name])));
   const {features,kept}=applyFeatures(held.features,Object.fromEntries(Object.entries(known).filter(([name])=>!theirs.includes(name))),author);
   return {features,kept:[...theirs,...kept]};
 }
