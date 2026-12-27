@@ -92,7 +92,7 @@ dbTest('one sentence finds the passages, in Chinese and in English, always in th
 }));
 
 dbTest('what the dictionary leaves over is still looked for: a month, a share, a phrase of small words',{timeout:60_000},async()=>fixture(async({context,passages,add})=>{
-  const may=await add('合成的船 5 月靠岸。'),same=await add('合成的船5月离岸。'),december=await add('合成的船12月停航。'),fare=await add('船票涨了 2%。'),dear=await add('船票涨了12%，再涨0.2%。'),stock=await add('船东在 A 股上市。'),meeting=await add('HNA股东大会。'),why=await add('没有人知道这是为什么。');
+  const may=await add('合成的船 5 月靠岸。'),same=await add('合成的船5月离岸。'),december=await add('合成的船12月停航。'),fare=await add('船票涨了 2%。'),dear=await add('船票涨了12%，再涨0.2%。'),stock=await add('船东在 A 股上市。'),meeting=await add('XYZ股东大会。'),why=await add('没有人知道这是为什么。');
   const found=async(query:string)=>(await passages.search(context,query)).hits.map(hit=>hit.sourceRef.objectId).sort(),ids=(...refs:KnowledgeRef[])=>refs.map(ref=>ref.objectId).sort();
   assert.deepEqual(await found('5月'),ids(may,same),'with and without a space between');
   assert.deepEqual(await found('12月'),ids(december));assert.deepEqual(await found('2月'),[],'not in 12月');

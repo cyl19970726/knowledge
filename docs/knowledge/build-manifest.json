@@ -3,7 +3,7 @@
   "updated": "2026-11-03",
   "documents": 44,
   "diagrams": 0,
-  "output_sha256": "e538fec8566c06e3ab6d988f1c827f25b2494629cb6aa38112f2997284869f5a",
+  "output_sha256": "fc74191276179326c2d85146140bb91c341e05f3c197eb7b4e5ff6aedabff2cf",
   "source_sha256": {
     "../_site/mermaid.bundle.js": "ace4ee4658ac7ecdb9a53096dfa379ad76a921228ea143f5e994389af76b662f",
     "../_site/reader.js": "6330c20c6fb9d6b41ab26e0c27027d80764aa15da90eca75be632a6e8b3d106a",
@@ -135,7 +135,7 @@
     "frontend/visual-acceptance-r1.md": "955a9170ff4be043c2f2a7a9d9a0dfa9e8428ec41ff99482cf0de6c2489f20cf",
     "frontend/wiki-loop-adaptation.md": "8a3d621d70362a161e937858ca14688e2e1d92858ebc688c81de8466ae92ece6",
     "frontend/workbench-plan.md": "470de8292f1b6365a1d03c3cf5751431be8da4b47df6ad3cafdc586d8fb5b267",
-    "integration.md": "1c930c400963318cb84c4e47871c7918b15ddc8fe32ebd66cffb17edf7fcda88",
+    "integration.md": "130f6c0a7e4f35581897c289c30b8bb77dcb0f038e60e8f13bdb596e91429c06",
     "maintenance.md": "e8505b69e49e529606602ea8f30b6664453e8ad01e316c20eeea6bc22e22f256",
     "migration.md": "80a3c6d091c9624cc1847bc977dd1322c7130a181a1ed80d55832f56caa3ca82",
     "model.md": "7f571b635c046ed44720e764d2dd1deeff3b3e0c261e28441d50d5541a8db6b9",
