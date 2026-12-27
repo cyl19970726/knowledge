@@ -77,8 +77,15 @@ function parseWritten(value:WrittenClaim):WrittenClaim{
   const {times:{learned:_learned,...times},...rest}=parsed.data;
   return JSON.parse(JSON.stringify({...rest,times})) as WrittenClaim;
 }
-/** What a reviewer signs. A draft that changed in any cell after they read it has another one, and the gate turns it away. */
-export const claimFingerprint=(draft:WrittenClaim):string=>digest(parseWritten(draft));
+/**
+ * What a reviewer signs: the draft, and the search for the opposite that was made before they read it. If anything in either changed since, it has
+ * another fingerprint, and the gate turns it away.
+ */
+export function claimFingerprint(draft:WrittenClaim,searchedAgainst:ClaimSubmission['searchedAgainst']):string{
+  const searched=ClaimSchema.shape.searchedAgainst.safeParse(searchedAgainst);
+  if(!searched.success)refuse('CLAIM_DRAFT_INVALID',searched.error.message);
+  return digest({draft:parseWritten(draft),searchedAgainst:searched.data});
+}
 /** Whether something has the shape of a claim at all; the gate looks at everything else. */
 function parseSubmission(value:ClaimSubmission):ClaimSubmission{
   const parsed=SubmissionSchema.safeParse(value);
@@ -199,7 +206,7 @@ function withReviews(before:readonly Claim[],moves:readonly ClaimMove[]):ClaimMo
 export async function publishClaim({draft:handedIn,searchedAgainst,reviewedBy,reviewedDraft}:ClaimSubmission,scope:Scope,ledger:ClaimLedger,made:ClaimRef):Promise<ClaimMove[]>{
   const written=parseWritten(handedIn);
   if(reviewedBy.principalId===written.proposedBy.principalId)refuse('CLAIM_SELF_REVIEWED','Whoever wrote a claim cannot be the one who checks it',403);
-  if(reviewedDraft!==digest(written))refuse('CLAIM_REVIEWED_ANOTHER_DRAFT','What was checked is not this draft, so it has to be checked again',409);
+  if(reviewedDraft!==claimFingerprint(handedIn,searchedAgainst))refuse('CLAIM_REVIEWED_ANOTHER_DRAFT','What was checked is not this draft, so it has to be checked again',409);
   const {proposedBy,replaces}=written,wordsKept=replaces&&replaces.why!=='was_wrong'&&replaces.why!=='has_changed';
   // A forecast that keeps its words keeps whoever made it, who need not be the one that found more on it.
   if(ledger.rules.reviewerModel==='must_differ'&&proposedBy.kind!=='human'&&reviewedBy.kind!=='human'&&!(written.kind==='forecast'&&wordsKept)&&!areTwoFamilies(proposedBy.model??'',reviewedBy.model??''))
@@ -218,10 +225,12 @@ export async function publishClaim({draft:handedIn,searchedAgainst,reviewedBy,re
   // What was only searched may be gone by now: nothing leans on it. Nor does anything on the opposition that the replaced version already had.
   const held=new Set(old?.opposes.map(citeKey)),fallen=fallenUnder(claims,revoked);
   for(const cite of [...groundsOf(draft),...draft.opposes.filter(item=>!held.has(citeKey(item)))])if(revoked(cite))refuse('CLAIM_SOURCE_WITHDRAWN',`Source ${sourceKey(cite.sourceRef)} was taken back`,409);
+  // A forecast that came true holds up what leaned on it already, so that can be looked at again; nothing new may lean on it.
+  const leaned=new Set(old?.because.map(item=>item.id));
   for(const ref of draft.because){
     const basis=find(ref);
     if(!basis)refuse('CLAIM_BASIS_UNKNOWN',`No claim ${keyOf(ref)} is on the ledger`);
-    if(basis.state!=='standing'&&basis.state!=='contested')refuse('CLAIM_BASIS_NOT_IN_FORCE',`Claim ${keyOf(ref)} is ${basis.state}, so nothing new may lean on it`,409);
+    if(basis.state!=='standing'&&basis.state!=='contested'&&!(basis.state==='came_true'&&!basis.replacedBy&&leaned.has(basis.id)))refuse('CLAIM_BASIS_NOT_IN_FORCE',`Claim ${keyOf(ref)} is ${basis.state}, so nothing new may lean on it`,409);
     if(fallen(basis))refuse('CLAIM_BASIS_SOURCE_WITHDRAWN',`Claim ${keyOf(ref)} rests on a source that was taken back, so nothing new may lean on it`,409);
     if(basis.number&&basis.number.howCounted===null)refuse('CLAIM_BASIS_NOT_COUNTED',`Claim ${keyOf(ref)} is a number that does not say how it was counted`);
   }

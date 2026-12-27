@@ -53,23 +53,43 @@ const number=(id:string)=>Number(id.slice(1)),key=({sourceRef,passage}:Cite)=>`$
 interface Placed {id:string;because:readonly string[];old:{claim:string;how:'same'|'against'|'has_changed'|'was_wrong'}|null}
 /** The old claim that this one is a new version of. */
 const replacedBy=({old}:Placed):string|null=>old&&old.how!=='against'?old.claim:null;
-/** By label, everything this leans on, all the way down. Whatever says the same as an old claim leans on what that one leaned on. */
-function under(claim:Placed,batch:ReadonlyMap<string,Placed>,desk:Desk):Set<string>{
-  const seen=new Set<string>(),labels=new Map(desk.claims().map(item=>[item.claim.id,item.label]));
-  const below=(label:string)=>(desk.claim(label)?.because??[]).flatMap(ref=>labels.get(ref.id)??[]);
-  const walk=(on:readonly string[])=>{for(const label of on)if(!seen.has(label)){seen.add(label);const next=batch.get(label);walk(next?ownBases(next):below(label));}};
-  const ownBases=({because,old}:Placed)=>old?.how==='same'?below(old.claim):because;
-  walk(ownBases(claim));return seen;
-}
-/** The order in which they can be stored: a claim after everything it leans on, and a new version of an old claim after whatever still leans on the old one. */
-function inOrder<T extends Placed>(claims:readonly T[],desk:Desk):T[]{
-  const byId=new Map<string,T>(claims.map(claim=>[claim.id,claim])),done=new Set<string>(),order:T[]=[],beneath=new Map([...byId.values()].map(claim=>[claim.id,under(claim,byId,desk)]));
-  const visit=(claim:T)=>{if(done.has(claim.id))return;done.add(claim.id);const replaced=replacedBy(claim);
-    // One that leans on both the old claim and this one comes after, to be told so.
-    for(const other of byId.values()){const on=beneath.get(other.id)!;if(beneath.get(claim.id)!.has(other.id)||replaced&&on.has(replaced)&&!on.has(claim.id))visit(other);}
-    order.push(claim);};
-  for(const claim of byId.values())visit(claim);
-  return order;
+/**
+ * What has to be stored before what: a claim after everything it leans on, and a new version of an old claim after whatever still leans on the old one,
+ * however many steps lie between.
+ */
+function createOrder(desk:Desk,library:readonly Claim[]){
+  const byId=new Map(library.map(claim=>[claim.id,claim])),labels=new Map(desk.claims().map(item=>[item.claim.id,item.label]));
+  /** The old claims beneath an old one, also those that are reached only by way of one that nobody was shown. */
+  function below(label:string):string[]{
+    const found=new Set<string>(),walk=(claim:Claim|undefined)=>{for(const {id} of claim?.because??[])if(!found.has(id)){found.add(id);walk(byId.get(id));}};
+    walk(desk.claim(label));return [...found].flatMap(id=>labels.get(id)??[]);
+  }
+  /** Whatever says the same as an old claim leans on what that one leaned on. */
+  const basesOf=({because,old}:Placed)=>old?.how==='same'?below(old.claim):because;
+  function relate<T extends Placed>(claims:readonly T[]){
+    const batch=new Map<string,T>(claims.map(claim=>[claim.id,claim])),beneath=new Map<string,Set<string>>();
+    for(const claim of batch.values()){
+      const seen=new Set<string>(),walk=(on:readonly string[])=>{for(const label of on)if(!seen.has(label)){seen.add(label);const next=batch.get(label);walk(next?basesOf(next):below(label));}};
+      walk(basesOf(claim));beneath.set(claim.id,seen);
+    }
+    const leansOn=(claim:T,label:string|null)=>label!==null&&beneath.get(claim.id)!.has(label);
+    return {all:[...batch.values()],leansOn,before:(claim:T)=>[...batch.values()].filter(other=>leansOn(claim,other.id)||leansOn(other,replacedBy(claim)))};
+  }
+  return {
+    inOrder<T extends Placed>(claims:readonly T[]):T[]{
+      const {all,leansOn,before}=relate(claims),done=new Set<string>(),order:T[]=[];
+      // One that leans on both an old claim and its new version cannot be placed. It comes last, to be told so.
+      const visit=(claim:T)=>{if(done.has(claim.id))return;done.add(claim.id);for(const other of before(claim))if(leansOn(claim,other.id)||!leansOn(other,claim.id))visit(other);order.push(claim);};
+      for(const claim of all)visit(claim);
+      return order;
+    },
+    /** The old claims over which this one and others of the batch would each have to come first. */
+    tangled<T extends Placed>(claim:T,claims:readonly T[]):string[]{
+      const {leansOn,before}=relate([...claims,claim]),reached=(from:T)=>{const seen=new Set<T>(),walk=(at:T)=>{for(const other of before(at))if(!seen.has(other)){seen.add(other);walk(other);}};walk(from);return seen;};
+      const circle=[...reached(claim)].filter(other=>other===claim||reached(other).has(claim));
+      return [...new Set(circle.flatMap(item=>{const old=replacedBy(item);return old!==null&&circle.some(other=>leansOn(other,old))?[old]:[];}))].sort();
+    },
+  };
 }
 
 export interface SourceDigestOptions {
@@ -100,7 +120,7 @@ export function createSourceDigest(options:SourceDigestOptions){
     if(names.length)await rename(context,names);
   }
   /** Passages elsewhere that share words with these, and the claims that rest on them or on this very source. */
-  async function layOut(context:ReadContext,desk:Desk,source:Source,part:Source['passages']):Promise<void>{
+  async function layOut(context:ReadContext,desk:Desk,source:Source,part:Source['passages']):Promise<Claim[]>{
     const own=source.record.ref.objectId,claims=(await standing(context)).filter(claim=>claim.state==='standing'||claim.state==='contested');
     const found=new Map<string,{cite:Cite;score:number}>();
     for(const {text} of part)for(const hit of (await passages.search(context,text,FOUND_PER_CLAIM)).hits){
@@ -113,6 +133,7 @@ export function createSourceDigest(options:SourceDigestOptions){
     await show(context,desk,chosen.flatMap(claim=>[...claim.supports,...claim.opposes]));
     // A claim whose passages may not be shared is not told either.
     for(const claim of chosen)if(claim.supports.every(cite=>desk.at(cite)))desk.know(claim);
+    return claims;
   }
   async function show(context:ReadContext,desk:Desk,cites:readonly Cite[]):Promise<string[]>{
     const bySource=new Map<string,{ref:KnowledgeRef;ids:Set<string>}>();
@@ -136,7 +157,7 @@ export function createSourceDigest(options:SourceDigestOptions){
     const take=<T>(step:keyof ClaimModels,{value,misfits}:Answer<T>):T=>{note(step,misfits);unfinished||=misfits.length>0;return value;};
     const reading=await models.read({source:deskSource(source),passages:part});
     await takeReading(writer,reading.model,source,part,input.first,take('read',reading),operation,notes);
-    await layOut(writer,desk,source,part);
+    const {inOrder,tangled}=createOrder(desk,await layOut(writer,desk,source,part));
     const writers=new Map<string,string>();
     /** Which passages nobody may lean on. */
     const hear=(step:'propose'|'mend',answer:Answer<Proposal>):Proposal=>{
@@ -168,13 +189,12 @@ export function createSourceDigest(options:SourceDigestOptions){
     /** Program first, then the reviewers. Gives back what the writer has to mend. */
     async function check(claims:readonly ProposedClaim[]):Promise<{claim:ProposedClaim;problems:Problem[]}[]>{
       const mend:{claim:ProposedClaim;problems:Problem[]}[]=[],ready:Item[]=[];
-      for(const proposed of inOrder(claims,desk)){
+      for(const proposed of inOrder(claims)){
         const made=new Map([...drafts].map(([id,item])=>[id,{ref:refs.get(id)!,claim:item.draft}] as const));
         const {draft,problems}=draftClaim(proposed,{desk,proposedBy:proposedBy(proposed.id),made});
         if(!draft){mend.push({claim:proposed,problems});continue;}
-        // Nothing can lean on an old claim and on what takes its place, however many steps lie between.
-        const batch=new Map([...drafts].map(([id,item])=>[id,item.proposed])),beneath=under(proposed,batch,desk),gone=[proposed,...[...beneath].flatMap(label=>batch.get(label)??[])].map(replacedBy).find(label=>label!==null&&beneath.has(label));
-        if(gone){mend.push({claim:proposed,problems:[{what:`它靠的几条里，有的还靠着 ${gone}，有的已经把 ${gone} 换掉了`,changeTo:'because 只留一边',at:null,quote:null}]});continue;}
+        const knot=tangled(proposed,[...drafts.values()].map(item=>item.proposed)).join('、');
+        if(knot){mend.push({claim:proposed,problems:[{what:`排不出先后：这几条里，有的还靠着 ${knot}，有的要把 ${knot} 换掉`,changeTo:'because 只留一边',at:null,quote:null}]});continue;}
         const {replaces}=draft,twin=replaces&&[...drafts.values()].find(item=>item.draft.replaces?.claim.version===replaces.claim.version);
         if(twin){mend.push({claim:proposed,problems:[{what:`${proposed.old!.claim} 已经由 ${twin.proposed.id} 换过了，一批里只换一次`,changeTo:'不是同一件事就当新的写，old 填 null；是，就不写这一条',at:null,quote:null}]});continue;}
         if(replaces?.why==='more_support'&&draft.supports.length===desk.claim(proposed.old!.claim)!.supports.length)continue;
@@ -244,7 +264,7 @@ export function createSourceDigest(options:SourceDigestOptions){
     }
     // Since they were checked, passages that speak against a claim were added or taken out, and nothing else: that is what the print is of.
     const ready=new Map<string,Placed&{submission:Omit<NamedSubmission,'reviewedDraft'>}>();
-    for(const {proposed,draft,searchedAgainst,reviewedBy} of inOrder([...passed.values()].map(item=>({...item.proposed,...item})),desk)){
+    for(const {proposed,draft,searchedAgainst,reviewedBy} of inOrder([...passed.values()].map(item=>({...item.proposed,...item})))){
       const {id,because,old}=proposed;
       if(because.some(label=>label.startsWith('n')&&!ready.has(label))){notes.push({kind:'dropped',text:'它靠的那条没有过，它也不能进',detail:{claim:proposed}});continue;}
       ready.set(id,{id,because,old,submission:{id,made:refs.get(id)!,draft,searchedAgainst,reviewedBy}});
@@ -259,6 +279,6 @@ export function createSourceDigest(options:SourceDigestOptions){
       const draft=opposed(old,cites,{desk,proposedBy:proposedBy(proposed.id)}),id=`${label} again`;
       if(draft)ready.set(id,{id,because:[],old:{claim:label,how:'same'},submission:{id:label,made:{id:old.id,version:randomUUID()},draft,searchedAgainst:old.searchedAgainst,reviewedBy}});
     }
-    return {submissions:inOrder([...ready.values()],desk).map(({submission})=>({...submission,reviewedDraft:claimFingerprint(submission.draft)})),notes,unknowns:proposal.unknowns,unfinished};
+    return {submissions:inOrder([...ready.values()]).map(({submission})=>({...submission,reviewedDraft:claimFingerprint(submission.draft,submission.searchedAgainst)})),notes,unknowns:proposal.unknowns,unfinished};
   };
 }

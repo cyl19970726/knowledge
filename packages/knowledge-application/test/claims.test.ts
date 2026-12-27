@@ -34,7 +34,7 @@ function draftOf(text:string,over:DraftOver={}):WrittenClaim{
     ...cells[kind],...over};
 }
 type Extra=Partial<Omit<ClaimSubmission,'draft'>>;
-const submit=(draft:WrittenClaim,extra:Extra={}):ClaimSubmission=>({draft,searchedAgainst:null,reviewedBy:reviewer,reviewedDraft:claimFingerprint(draft),...extra});
+const submit=(draft:WrittenClaim,extra:Extra={}):ClaimSubmission=>({draft,searchedAgainst:null,reviewedBy:reviewer,reviewedDraft:claimFingerprint(draft,extra.searchedAgainst??null),...extra});
 /** The ledger in memory: what the database does, without one. */
 function library(sources:CountableSource[],options:{rules?:Rules;aliases?:ReadonlyMap<string,string>;scope?:typeof scope}={}){
   const state={at:T0,claims:[] as {claim:Claim;publishedAt:string}[],changes:[] as (ClaimMove&{at:string})[],asked:[] as SourceWant[],sources,rules:options.rules??DEFAULT_RULES,made:0};
@@ -158,6 +158,18 @@ test('the gate names what is wrong, each time with a code of its own',async()=>{
     [{kind:'drives',supports:[cite(1),cite(2)]}],[{supports:[cite(1),cite(5)]}],[{kind:'drives',drives:{...draftOf('',{kind:'drives'}).drives!,statedIn:[cite(1)]}}],[{kind:'drives',drives:{...draftOf('',{kind:'drives'}).drives!,direction:'moves_together'}}],
     [{},{searchedAgainst:searched(cite(4))}]] as [DraftOver,Extra?][])await book.publish(draftOf('合成的新话',over),extra);
   assert.equal(book.state.claims.length,before+8,'and what was only searched may have been taken back since');
+});
+
+test('what leaned on a forecast before it came true can be looked at again and leans on it still',async()=>{
+  const book=library(two()),fact=await book.publish(draftOf('合成事实')),right=await book.publish(draftOf('合成预测',{kind:'forecast',because:[refOf(fact)]}));
+  const of=(over:DraftOver={})=>draftOf('合成推论',{kind:'explanation',supports:[cite(1),cite(2)],because:[refOf(right)],...over}),above=await book.publish(of());
+  book.settle(right,'came_true');book.withdraw(2);await book.restate();assert.equal(book.now(above).state,'needs_review');
+  const again=await book.replace(above,'less_support',of({supports:[cite(1)]}));assert.deepEqual([again.state,again.because,book.now(above).state],['standing',[refOf(right)],'replaced']);
+  await assert.rejects(book.publish(draftOf('合成新推论',{kind:'explanation',because:[refOf(right)]})),code('CLAIM_BASIS_NOT_IN_FORCE',409),'nothing new does');
+  await assert.rejects(book.replace(fact,'has_changed',draftOf('合成事实二',{because:[refOf(right)]})),code('CLAIM_BASIS_NOT_IN_FORCE',409),'nor a claim that never did');
+  const put=await book.replace(right,'was_wrong',draftOf('合成预测改',{kind:'forecast',because:[refOf(fact)]}));
+  await assert.rejects(book.replace(again,'was_wrong',of({text:'合成推论改',supports:[cite(1)]})),code('CLAIM_BASIS_NOT_IN_FORCE',409),'once it was put right, the newer version is the one to name');
+  assert.equal((await book.replace(again,'was_wrong',of({text:'合成推论改',supports:[cite(1)],because:[refOf(put)]}))).state,'standing');
 });
 
 test('nothing new leans on a claim that is being looked at again, was replaced, or has come true',async()=>{
@@ -412,13 +424,14 @@ test('opposition from a source that was taken back is kept on the page of the le
 });
 
 test('what goes in is the very draft that was checked, and the ledger says when it was learned',async()=>{
-  const book=library(two()),draft=draftOf('合成事实',{supports:[cite(1),cite(2)],opposes:[cite(3)]}),signed=claimFingerprint(draft);book.state.at+=1234;
+  const book=library(two()),draft=draftOf('合成事实',{supports:[cite(1),cite(2)],opposes:[cite(3)]}),signed=claimFingerprint(draft,null);book.state.at+=1234;
   const others:WrittenClaim[]=[{...draft,text:'合成事实。'},{...draft,supports:[cite(1)]},{...draft,opposes:[]},{...draft,scope:'合成一处'},{...draft,times:{...draft.times,published:'2026-02-01'}},{...draft,angles:[pageRef(1)]},{...draft,proposedBy:{...writer,model:'model-c'}}];
   for(const other of others)await assert.rejects(book.publish(other,{reviewedDraft:signed}),code('CLAIM_REVIEWED_ANOTHER_DRAFT',409));
+  await assert.rejects(book.publish(draft,{reviewedDraft:signed,searchedAgainst:searched()}),code('CLAIM_REVIEWED_ANOTHER_DRAFT',409),'nor can a search be added that the reviewer never saw');
   assert.equal(book.state.claims.length,0);
   const claim=await book.publish({...draft,text:' 合成事实 ',drives:undefined},{reviewedDraft:signed});
   assert.deepEqual([claim.text,claim.times.learned],['合成事实',new Date(T0+1234).toISOString()],'spaces around the words and a cell nobody filled are no other draft');
-  assert.throws(()=>claimFingerprint({...draft,supports:[]}),code('CLAIM_DRAFT_INVALID',422));
+  assert.throws(()=>claimFingerprint({...draft,supports:[]},null),code('CLAIM_DRAFT_INVALID',422));
 });
 
 test('two claims that speak against each other go in together, or neither does',async()=>{

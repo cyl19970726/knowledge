@@ -204,9 +204,19 @@ test('one old claim is written anew once in a batch, and after whatever still le
   const top=stored({text:'扩建得等',kind:'explanation',times:old.times,supports:[],opposes:[],because:[{id:old.id,version:old.version}],angles:[],scope:null,replaces:null,proposedBy:by},32),held={sources:[customs],claims:[old,top]},changed=fact({text:'新吊机到了',old:{claim:'C1',how:'has_changed'}});
   const long=await library({proposal:{claims:[changed,explained({id:'n4',because:['n2']}),explained({because:['C2']})]}},held).run();assert.deepEqual(long.submissions.map(item=>item.id),['n2','n4','n1']);
   const both=await library({proposal:{claims:[changed,fact({id:'n3',text:'扩建不用等',supports:['S1 p1'],old:{claim:'C2',how:'against'}})]}},{...held,claims:[{...top,supports:[{sourceRef:customs.record.ref,passage:'p1'}]},old].reverse()}).run();
-  assert.deepEqual(both.submissions.map(item=>item.id),['C2','n1','n3'].sort((a,b)=>both.submissions.findIndex(item=>item.id===a)-both.submissions.findIndex(item=>item.id===b)));assert.ok(both.submissions.findIndex(item=>item.id==='C2')<both.submissions.findIndex(item=>item.id==='n1'),'C2 is written again while C1 still stands');
+  const order=both.submissions.map(item=>item.id);assert.deepEqual([[...order].sort(),order.indexOf('C2')<order.indexOf('n1')],[['C2','n1','n3'],true],'C2 is written again while C1 still stands');
   for(const [why,claims] of [['both sides at once',[same,explained({because:['C1','n1']})]],['one of them two steps down',[same,explained({because:['C2','n1']})]],['it takes the place of what it rests on',[explained({id:'n1',because:['n2'],old:{claim:'C2',how:'was_wrong'},text:'别的'}),explained({because:['C2']})]]] as const){
-    const circle=library({proposal:{claims:[...claims]}},held);await circle.run();assert.match(circle.asked.mend?.claims[0].problems[0].what??'',/有的已经把 C[12] 换掉了/,why);}
+    const circle=library({proposal:{claims:[...claims]}},held);await circle.run();assert.match(circle.asked.mend?.claims[0].problems[0].what??'',/有的要把 C[12] 换掉/,why);}
+  // Each of two leans, by way of others, on the very claim that the other one replaces.
+  const wall=stored({text:'西码头停过',kind:'fact',times:old.times,supports:[{sourceRef:customs.record.ref,passage:'p1'}],opposes:[],because:[],angles:[],scope:null,replaces:null,proposedBy:by},33);
+  const crossed=library({proposal:{claims:[fact({text:'吊机到了',because:['C2'],old:{claim:'C1',how:'has_changed'}}),fact({id:'n3',text:'西码头没停过',supports:['S1 p1'],because:['C1'],old:{claim:'C2',how:'was_wrong'}})]}},{sources:[customs],claims:[old,wall]});
+  assert.equal((await crossed.run()).submissions.length,1);assert.match(crossed.asked.mend.claims[0].problems[0].what,/有的还靠着 C1、C2，有的要把 C1、C2 换掉/);
+  const self=library({proposal:{claims:[same,fact({id:'n3',text:'西码头没停过',supports:['S1 p1'],because:['C1','n1'],old:{claim:'C2',how:'was_wrong'}})]}},{sources:[customs],claims:[old,wall]});
+  await self.run();assert.match(self.asked.mend.claims[0].problems[0].what,/有的还靠着 C1，有的要把 C1 换掉/,'nobody leans on C2');
+  // C2 leans on C1 by way of a claim that is not on the desk.
+  const hidden=stored({text:'别处的事',kind:'fact',times:old.times,supports:[{sourceRef:source(9,['别的']).record.ref,passage:'p1'}],opposes:[],because:[{id:old.id,version:old.version}],angles:[],scope:null,replaces:null,proposedBy:by},34);
+  const far=await library({proposal:{claims:[changed,explained({because:['C2']})]}},{sources:[customs],claims:[old,hidden,{...top,supports:[{sourceRef:customs.record.ref,passage:'p1'}],because:[{id:hidden.id,version:hidden.version}]}]}).run();
+  assert.deepEqual(far.submissions.map(item=>item.id),['n2','n1']);
   const counted=(submission:NamedSubmission)=>({draft:submission.draft,searchedAgainst:submission.searchedAgainst,reviewedBy:submission.reviewedBy,reviewedDraft:submission.reviewedDraft});
   const sources=[PORT,customs].map(({record,features,passages}):CountableSource=>({ref:record.ref,revoked:false,features,passages})),made=leaning.submissions.map(item=>item.made);
   const {published}=await publishClaims(leaning.submissions.map(counted),writer.scope,{claims:[{claim:old,publishedAt:old.times.learned}],aliases:new Map(),signed:[],rules:DEFAULT_RULES,now,sources:async()=>sources},()=>made.shift()!);
@@ -215,7 +225,7 @@ test('one old claim is written anew once in a batch, and after whatever still le
 test('the print handed in is that of the draft handed in, with whatever was found against it',async()=>{
   const customs=source(2,['海关说新吊机要等一年就到。'],'海关'),old=stored({text:'一年就到',kind:'fact',times:{happened:null,published:'2026-05-02',learned:'2026-05-20T08:00:00.000Z',due:null},supports:[{sourceRef:customs.record.ref,passage:'p1'}],opposes:[],because:[],angles:[],scope:null,replaces:null,proposedBy:by},31);
   const {submissions}=await library({proposal:{claims:[fact(),drive()]},reviews:[()=>[says('n1',{verdict:'fix',missedOpposes:[{at:'S2 p1',quote:'要等一年就到',claim:'C1'}]}),stated('n5')]]},{sources:[customs],claims:[old]}).run();
-  assert.equal(submissions.length,3);for(const {draft,reviewedDraft} of submissions)assert.equal(reviewedDraft,claimFingerprint(draft));
+  assert.equal(submissions.length,3);for(const {draft,searchedAgainst,reviewedDraft} of submissions)assert.equal(reviewedDraft,claimFingerprint(draft,searchedAgainst));
 });
 test('what a model filled with a word that may not be there is missing, and the part is not done',async()=>{
   const misfit:Misfit={item:'claim',id:'n9',cell:'kind',value:'"cause"'},of=async(step:keyof ClaimModels,script:Parameters<typeof library>[0]={proposal:{claims:[fact()]}},id='n9')=>{const {submissions,notes,unfinished}=await library({...script,misfits:{[step]:[{...misfit,id}]}}).run();
@@ -232,31 +242,35 @@ test('what a later passage corrects counts, also for the passages before it',asy
 });
 /** A batch goes in whole or not at all, so one claim that the ledger refuses would cost all the others. */
 test('whatever the models say, the ledger takes the whole batch',async t=>{
-  const customs=source(2,['海关说新吊机要等一年就到。','海关数了八十万箱。','海关说西码头没停过。'],'海关'),cite=(item:Source,passage:string)=>({sourceRef:item.record.ref,passage}),learned='2026-05-20T08:00:00.000Z';
+  const customs=source(2,['海关说新吊机要等一年就到。','海关数了青石港八十万箱。','海关说西码头没停过。'],'海关'),cite=(item:Source,passage:string)=>({sourceRef:item.record.ref,passage}),learned='2026-05-20T08:00:00.000Z';
   const old=(index:number,over:Partial<Claim>)=>stored({text:`旧 ${index}`,kind:'fact',times:{happened:null,published:null,learned,due:null},supports:[],opposes:[],because:[],angles:[],scope:null,replaces:null,proposedBy:by,...over},index),amount={value:80,unit:'万箱',of:'全年箱量',period:null,howCounted:'海关放行的'};
   const base=old(31,{supports:[cite(customs,'p1')]}),counted=old(32,{kind:'number',number:amount,supports:[cite(customs,'p2')]}),above=old(33,{kind:'explanation',because:[{id:base.id,version:base.version}]}),
-    arrow=old(34,{kind:'drives',supports:[cite(customs,'p3')],drives:{from:{name:'吊机',pageRef:null},to:{name:'西码头',pageRef:null},direction:'pushes',weight:1,statedIn:[cite(customs,'p3')]}}),held=[base,counted,above,arrow];
-  const labels=['S1 p1','S1 p2','S1 p3','S2 p1','S2 p2','S2 p3'],seen={claims:0,replaced:0,whole:0},refused=new Map<string,number>();
+    arrow=old(34,{kind:'drives',supports:[cite(customs,'p3')],drives:{from:{name:'吊机',pageRef:null},to:{name:'西码头',pageRef:null},direction:'pushes',weight:1,statedIn:[cite(customs,'p3')]}}),
+    // This one leans on a forecast that has come true since: it may go on doing so, and nothing else may.
+    right:Claim={...old(35,{kind:'forecast',supports:[cite(customs,'p1')],times:{happened:null,published:null,learned,due:'2026-05-30'},forecast:{lookAt:'吊机',where:'西码头',countsAsTrue:'到了',countsAsFalse:'没到',saidBy:'海关',saidOdds:null,ourOdds:null}}),state:'came_true'},onIt=old(36,{kind:'explanation',supports:[cite(customs,'p2')],because:[{id:right.id,version:right.version}]}),
+    unseen=old(37,{supports:[cite(source(9,['别的']),'p1')],because:[{id:counted.id,version:counted.version}]}),far=old(38,{kind:'explanation',supports:[cite(customs,'p3')],because:[{id:unseen.id,version:unseen.version}]}),held=[base,counted,above,arrow,right,onIt,unseen,far];
+  const labels=['S1 p1','S1 p2','S1 p3','S2 p1','S2 p2','S2 p3'],seen={claims:0,replaced:0,onIt:0,whole:0},refused=new Map<string,number>();
   for(let seed=1;seed<=2_000;seed++){
     const {next,pick}=seededRandom(seed),odds=()=>next(1_000)/1_000,some=<T>(all:readonly T[],chance:number)=>all.filter(()=>odds()<chance),names=['n1','n2','n3','n4','n5'];
     const claimed=(name:string):ProposedClaim=>{const kind=pick(['fact','number','explanation','drives','view'] as const),at=pick(labels);
-      return fact({id:name as never,text:`${name} 的话 ${pick(['甲','乙'])}`,kind,supports:some(labels,.3) as never,opposes:some(labels,.15) as never,because:kind==='explanation'||odds()<.2?some([...names,'C1','C2','C3','C4'],.25) as never:[],
-        old:odds()<.5?{claim:pick(['C1','C2','C3','C4']) as never,how:pick(['same','same','against','has_changed','was_wrong'] as const)}:null,
+      return fact({id:name as never,text:`${name} 的话 ${pick(['甲','乙'])}`,kind,supports:some(labels,.3) as never,opposes:some(labels,.15) as never,because:kind==='explanation'||odds()<.2?some([...names,'C1','C2','C3','C4','C5','C6'],.25) as never:[],
+        old:odds()<.5?{claim:pick(['C1','C2','C3','C4','C5','C6']) as never,how:pick(['same','same','against','has_changed','was_wrong'] as const)}:null,
         number:kind==='number'?{...amount,value:next(9),howCounted:pick(['实数',null])}:null,view:kind==='view'?{saidBy:'港务局',saidIn:at as never}:null,
         drives:kind==='drives'?{from:'吊机',to:pick(['码头','工期']),direction:pick(['pushes','holds_back','moves_together'] as const),weight:2,statedIn:pick([null,[at]]) as never}:null});};
     const text=(at:string)=>(at.startsWith('S1')?PORT:customs).passages.find(item=>item.id===at.split(' ')[1])!.text,quoted=(at:string)=>({at:at as never,quote:text(at).slice(0,6)});
     const verdictOf=(name:string):Verdict=>says(name,{lookedAt:labels as never,arrow:pick(['stated','stated','stated','not_an_arrow','stitched'] as const),arrowQuote:quoted(pick(labels)),verdict:pick(['pass','pass','pass','fix'] as const),
-      mustFix:odds()<.15?[{what:'错',changeTo:'改',...quoted(pick(labels))}]:[],missedOpposes:odds()<.3?[{...quoted(pick(labels)),claim:pick([null,'C1','C2','C3','C4']) as never}]:[]});
+      mustFix:odds()<.15?[{what:'错',changeTo:'改',...quoted(pick(labels))}]:[],missedOpposes:odds()<.3?[{...quoted(pick(labels)),claim:pick([null,'C1','C2','C3','C4','C5','C6']) as never}]:[]});
     const judge:Turn=ids=>ids.flatMap(name=>odds()<.1?[]:odds()<.05?[verdictOf(name),verdictOf(name)]:[verdictOf(name)]),turns=[judge,judge,judge,judge];
-    const commandPassages=odds()<.15?[pick(labels)]:[],{submissions}=await library({proposal:{claims:names.map(claimed),commandPassages},mended:{claims:some(names,.8).map(claimed)},reviews:turns,rechecks:turns,same:pick(['yes','no','unknown'] as const)},{sources:[customs],claims:held}).run();
+    const commandPassages=odds()<.15?[pick(labels)]:[],round=library({proposal:{claims:names.map(claimed),commandPassages},mended:{claims:some(names,.8).map(claimed)},reviews:turns,rechecks:turns,same:pick(['yes','no','unknown'] as const)},{sources:[customs],claims:held}),{submissions}=await round.run();
+    assert.equal(round.asked.propose.desk.claims().length,6,'all but the settled one and the one about something else');
     if(!submissions.length)continue;
-    const made=submissions.map(item=>item.made),sources=[PORT,customs].map(({record,features,passages}):CountableSource=>({ref:record.ref,revoked:false,features,passages}));
+    const made=submissions.map(item=>item.made),sources=[PORT,customs,source(9,['别的'])].map(({record,features,passages}):CountableSource=>({ref:record.ref,revoked:false,features,passages}));
     const result=await publishClaims(submissions.map(({id:_id,made:_made,...submission})=>submission),writer.scope,{claims:held.map(claim=>({claim,publishedAt:learned})),aliases:new Map(),signed:[],rules:DEFAULT_RULES,now,sources:async()=>sources},()=>made.shift()!)
       .catch((error:{code?:string;message:string})=>{const code=error.code??error.message;refused.set(code,(refused.get(code)??0)+1);if(refused.get(code)===1)t.diagnostic(`seed ${seed}: ${error.message}`);return null;});
-    if(result){seen.whole++;seen.claims+=submissions.length;seen.replaced+=submissions.filter(item=>item.draft.replaces).length;}
+    if(result){seen.whole++;seen.claims+=submissions.length;seen.replaced+=submissions.filter(item=>item.draft.replaces).length;seen.onIt+=submissions.filter(item=>item.draft.because.some(ref=>ref.id===right.id)).length;}
   }
   t.diagnostic(JSON.stringify({...seen,refused:[...refused]}));
-  assert.deepEqual([...refused],[]);
+  assert.deepEqual([...refused],[]);assert.ok(seen.onIt>0&&seen.replaced>seen.onIt,'both kinds of new version were among them');
 });
 test('a long source is cut into parts between passages',()=>{
   const texts=(...sizes:number[])=>sizes.map(size=>({text:'长'.repeat(size)}));

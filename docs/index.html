@@ -2198,12 +2198,13 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 <li><strong>冻住的是写下的话</strong>。独立来源几个、把握、处境都是算出来的，另放，每变一次记一行，只加不改。每一行的时间不早于上一行，钟拨回去也一样。</li>
 <li><strong>独立来源怎么取来数</strong>：引到的原件、同一份稿的别的几份、段落说的是听谁说的，一手一手取全了再数。没人引过的照抄稿也算在内，它说得不一样，这一段就算查不到。同一份原件前后两版署的名字不同，两个名字算一个人。早先没存特征的原件，写判断的时候先补上。</li>
 <li><strong>写和审要两个身份</strong>，同一个身份退 <code>CLAIM_SELF_REVIEWED</code>。没有往里写判断的口，只有服务自己能写。</li>
-<li><strong>审的是哪一稿，进的就得是哪一稿</strong>：审的人放行时带上稿子的指纹（<code>claimFingerprint</code>），改过一格就对不上，退 <code>CLAIM_REVIEWED_ANOTHER_DRAFT</code>。哪一刻知道的（<code>learned</code>）由服务填，稿子里带了就退。</li>
+<li><strong>审的是哪一稿，进的就得是哪一稿</strong>：先找过反对的，再审，没找过就填 <code>null</code>；审的人放行时带上稿子和“找过哪些反对”合起来的指纹（<code>claimFingerprint</code>），哪一样改过一格都对不上，退 <code>CLAIM_REVIEWED_ANOTHER_DRAFT</code>。哪一刻知道的（<code>learned</code>）由服务填，稿子里带了就退。</li>
 <li><strong>一次可以进几条</strong>，最多 50 条，要么都进，要么都不进。两条打架，由写的那一步给两边各写一笔，这样一起送进来；程序不替它猜。</li>
 <li><strong>同一个幂等键只算一次</strong>，进账和定输赢都要。</li>
 <li><strong>换一句</strong>要写明是说错了、情况变了，还是同一句话多了支持、多了反对、少了支持。后三种一个字都不许动。</li>
 <li><strong>塌了往上传</strong>：靠着的那句倒了，上面的全部变成 <code>needs_review</code>，变化里写着是因为哪一句。</li>
 <li><strong>撤了一份原件，也一路往上传</strong>：靠着它的、再上面的，重算时全标。还没重算，新判断也靠不上去，退 <code>CLAIM_BASIS_SOURCE_WITHDRAWN</code>。</li>
+<li><strong>靠着的预测说中了</strong>，靠着它的那条照旧站着，要重看时换一版也照样能靠它；新写的判断不能靠它。</li>
 <li><strong>撤了一份、剩下的还撑得住</strong>：换一版，<code>why</code> 填 <code>less_support</code>，一个字不动，只去掉撤了的那份的段。去掉的不是撤了的，退 <code>CLAIM_NOT_LESS_SUPPORT</code>。靠着它的判断要重新看。</li>
 <li><strong>再看一遍还站得住</strong>：话一个字不动，靠的换成最新一版，<code>why</code> 填 <code>more_support</code>。只因为它才亮的，重算时自己灭。</li>
 <li><strong>反对的那份撤了，反对就不算</strong>，处境重算，那一行还留着。</li>
@@ -2252,7 +2253,7 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 <li><strong>改过的当新写的</strong>，连靠着它的那几条一起再审。改一次还不行，就不要了。</li>
 <li><strong>填了不认识的词，只扔那一条</strong>，记下是哪一格、填了什么，别的照收。写的人那边扔过东西，这一截就算没做完（<code>unfinished</code>），要再做一遍。</li>
 <li><strong>名字原文里要有</strong>：“听谁说的”填了原文里找不到的名字，当作追不到头。后面的段更正了前面，听更正的。改名要两个名字都在那一段里。</li>
-<li><strong>交出去的次序就是进账的次序</strong>：先是被靠着的，再是靠着它的；换掉旧判断的，排在还靠着旧判断的后面。</li>
+<li><strong>交出去的次序就是进账的次序</strong>：先是被靠着的，再是靠着它的；换掉旧判断的，排在还靠着旧判断的后面。绕成圈、怎么排都不行的，退回去改。</li>
 </ul>
 <h3 id="knowledge-onboarding--接入维护任务周期-lint-与判断端口">接入维护任务、周期 Lint 与判断端口</h3>
 <p>宿主显式启用维护能力和 active writer grant，并授予 <code>maintenance:write</code> 才可调用 SDK 的 <code>collectMaintenance</code>、<code>lintWiki</code>、<code>cancelMaintenance</code>；<code>maintenance:read</code> 用于 <code>maintenanceTasks</code>、<code>maintenanceTask</code>、<code>maintenanceFindings</code>。收集按来源/知识事件流推进独立游标；Lint 按 <code>cycleKey</code>、<code>shardCount</code>、<code>shard</code>、<code>methodVersion</code> 与当前页头 UUID 游标推进。对下一页继续使用相同周期与分片输入，检查 collect 的 <code>hasMore</code> 或 pass 的 <code>complete</code>；不要把每页当成新 SDK 幂等写请求用同一个 header 键重放。HTTP/SDK 的字段与限额以共享 schema 为准。</p>
