@@ -167,8 +167,8 @@ test('so many months to the last day of one are the block of the year that they 
   for(const [months,zh,en] of [[3,'三','three'],[6,'六','six'],[9,'九','nine'],[12,'十二','twelve']] as const)for(let end=1;end<=12;end++){
     const last=Number(iso(end+1,0).slice(8)),from=end-months+1;
     for(const text of [`the ${en} months ended ${NAMES[end-1]} ${last}, 2025`,`${months} months ending ${NAMES[end-1]} ${last}, 2025`,`2025 年 ${end} 月 ${last} 日止${zh}个月`])for(const [name,first,to] of BLOCKS){
-      // In words the last day alone is enough for whatever it lies in, and in a cell it is not.
-      const there=first===from&&to===end;assert.equal(missing(name,text).length===0,there||first<=end&&end<=to&&!/前三|至/u.test(name),`${name} in ${text}`);
+      // In words the last day alone is enough for whatever it lies in, and in a cell it is not. Of a year that is none of the calendar it says no more than its month.
+      const there=first===from&&to===end,books=months===12&&end<12;assert.equal(missing(name,text).length===0,there||first<=end&&end<=to&&!/前三|至/u.test(name)&&(!books||first===to),`${name} in ${text}`);
       assert.equal(notFound({words:[],amounts:[],due:null,spans:[{from:iso(first,1),to:iso(to+1,0)}]},[{text,publishedAt:OUT}]).length===0,there,`the days of ${name} in ${text}`);}}
   // The days of a block, and its name.
   for(const [name,first,to] of BLOCKS)for(const [other,a,b] of BLOCKS)assert.equal(notFound({words:[],amounts:[],due:null,spans:[{from:iso(first,1),to:iso(to+1,0)}]},[{text:`${other}停了`,publishedAt:OUT}]).length===0,first===a&&to===b||/至/u.test(other)&&first===to&&[a,b].includes(first),`the days of ${name} in ${other}`);
@@ -338,4 +338,39 @@ test('two ways to say it roughly are held against each other as well',()=>{
 test('0.38 元 for a kWh are not 0.38 元 for a MWh, and whoever is asked hears for how much of it',()=>{
   for(const [said,text,...asked] of [['0.38 元/千瓦时','0.38 元/兆瓦时','0.38 元/千瓦时'],['每千瓦时 0.38 元','每兆瓦时 0.38 元','0.38 元/千瓦时'],['$40/MWh','$40/kWh','$40/MWh'],['40 美元/兆瓦时','$40 per MWh'],['400 元/兆瓦时','0.4 元/千瓦时'],['0.38 元/度','每千瓦时 0.38 元'],['5 元/千克','5 元/克','5 元/千克'],['5 元/吨','5 元/千瓦','5 元/吨'],['5 元/吨','5 元/箱'],['5 元/吨','5 元'],['5 元','5 元/吨'],['30-40 美元/兆瓦时','30-40 美元/千瓦时','30 美元/兆瓦时','40 美元/兆瓦时']] as const)assert.deepEqual(missing(said,text),asked,`${said} in ${text}`);
   for(const [said,quote,text,is] of [['0.38 元/千瓦时','0.38 元','每兆瓦时 0.38 元',false],['0.38 元/千瓦时','0.38','每千瓦时 0.38 元',true],['0.38 元/千瓦时','0.38','0.38 元/兆瓦时',false],['0.4 元/千瓦时','380 元','380 元/兆瓦时',true],['0.4 元/千瓦时','380 元','380 元/千瓦时',false]] as const)assert.equal(maySay(said,quote,{text,publishedAt:OUT}),is,`${said} by ${quote} in ${text}`);
+});
+test('元 alone is 人民币 to whoever reads it, so it is not found where a passage names another money, and neither of those for the other',()=>{
+  for(const [words,text,asked] of [['营收 3,675 亿元','营收约新台币 3,675 亿元','3675 亿元'],['营收 3,675 亿元','营收新台币约 3,675 亿元','3675 亿元'],['营收 3,675 亿元','营收 3,675 亿元新台币','3675 亿元'],['营收 3,675 亿元','營收 3,675 億元（新臺幣）','3675 亿元'],['营收 9,899 亿元人民币','营收 9,899 亿元新台币','9899 亿元人民币'],['营收 200 亿元人民币','营收 200 亿港元','200 亿元人民币'],
+    ['募资 40 亿港元','募资 40 亿元人民币','40 亿港元'],['募资 40 亿元','raised HK$4.0 billion','40 亿元'],['股价 300 元','收报 300 港元','300 元'],['股价 300 元','收于 NT$300','300 元'],['投 100 亿美元','总投资 100 亿令吉','100 亿美元'],['投 100 亿美元','总投资 100 亿迪拉姆','100 亿美元'],['投 100 亿美元','a THB 10 billion plan','100 亿美元'],['投 100 亿令吉','100 亿泰铢','100 亿令吉'],
+    ['赚了 3 亿元','赚新台币 3 至 5 亿元','3 亿元'],['赚了 5 元','赚新台币 3 元至 5 元','5 元'],['赚了 3 亿元','赚 3 亿元到 5 亿元新台币','3 亿元']] as const){
+    assert.deepEqual(missing(words,text),[asked],`${words} in ${text}`);assert.equal(maySay(asked,text,{text,publishedAt:OUT}),false,`${asked} by ${text}`);}
+  // Whose it is may be told more exactly than the passage does; whoever reads both has to say whether that is so.
+  for(const [words,text] of [['营收 3,675 亿新台币','营收新台币 3,675 亿元'],['营收新台币 3,675 亿元','营收 3,675 亿元'],['募资 40 亿港元','募资 40 亿元'],['募资 40 亿元','募资 40 亿元'],['募资 40 亿元','募资 40 亿元人民币'],['募资 40 亿元','募资人民币约 40 亿元'],['募资 40 亿元','raised RMB4.0 billion'],['募资 40 亿元','raised ¥4.0 billion'],['汇率 7.1 元','1 港元 7.1 元'],['投 100 亿坡元','S$10 billion'],['投 100 亿令吉','RM10 billion'],['赚了 5 亿元','赚人民币 3 至 5 亿元']] as const)
+    assert.deepEqual(missing(words,text),[],`${words} in ${text}`);
+  // As a cell writes it, the money before what makes the number larger or after it.
+  assert.deepEqual(['新台币3675亿元','3675亿元新台币','NT$367.5 billion','3675亿元','HK$3675亿'].map(amount=>missing({...claim(''),amounts:[amount]},'营收新台币 3,675 亿元').length),[0,0,0,1,1]);
+});
+test('a single day of a year does not tell of that year where a passage speaks of the years of somebody’s books',()=>{
+  for(const [words,text,asked='2026 年'] of [['2026 年营收','fiscal year ended January 25, 2026'],['2026 年营收','2026 财年（截至 2026 年 1 月 25 日）营收'],['2026 年营收','2026 年 2 月 25 日公布：2026 财年营收'],['2026 年营收','FY26 revenue, as told on 2026-02-25'],['2026 年营收','fourth-quarter results for the period ended January 25, 2026, the last of its fiscal year'],
+    ['2026 年资本开支','截至 2026 年 3 月 31 日止年度资本开支'],['2026 年资本开支','截至二〇二六年三月三十一日止年度资本开支'],['2026 年资本开支','截至 2026 年 3 月底止财政年度资本开支'],['2026 年资本开支','截至 2026 年 3 月 31 日的会计年度资本开支'],['2026 年营收','for the year ended March 31, 2026'],['2026 年营收','for the year ended 31 March 2026'],['2026 年营收','for the years ending March 2026'],
+    ['2026 年第一季度营收','2026 财年第四季度（截至 2026 年 1 月 25 日）营收','2026 年第一季度'],['2026 年上半年营收','2026 财年（截至 2026 年 1 月 25 日）营收','2026 年上半年']] as const)assert.deepEqual(missing(words,text),[asked],`${words} in ${text}`);
+  for(const [words,text] of [['2026 年营收','截至 2026 年 12 月 31 日止年度营收'],['2026 年营收','截至二〇二六年十二月三十一日止年度营收'],['2026 年营收','for the fiscal year ended December 31, 2026'],['2026 年营收','for the year ended 31 December 2026'],['2026 年营收','2026 财年营收，2026 年全年也涨了'],['2026 年第一季度营收','2026 财年第四季度，也就是 2026 年第一季度'],['2026 年第一季度营收','2026 财年第四季度，2026 年 1 至 3 月'],
+    ['2026 年停产','2026 年 3 月 5 日停产'],['2026 年停产','2026 年 3 月 31 日的年度大会上说停产'],['2026 年 1 月收尾','2026 财年（截至 2026 年 1 月 25 日）'],['2026 年 1 月 25 日收尾','2026 财年（截至 2026 年 1 月 25 日）'],['2026 财年营收','2026 财年（截至 2026 年 1 月 25 日）营收'],['2026 财年营收','2026 财年第一季度营收'],['2026 年营收','for the year ended December 2026'],['2026 年 12 月 31 日','for the year ended December 31, 2026'],['2026 年 12 月 31 日','for the year ended 31 December 2026'],['2026 年 12 月 31 日','截至二〇二六年十二月三十一日止年度']] as const)assert.deepEqual(missing(words,text),[],`${words} in ${text}`);
+  // Every word for such a year, and every way to say that one ended.
+  for(const word of ['财年','财季','财政年度','会计年度','財政年度','會計年度','fiscal year','FY'])assert.deepEqual(missing('2026 年营收',`本${word}营收涨了，2026 年 2 月 25 日公布`),['2026 年'],word);
+  for(const end of ['31 日止年度','31 日止的年度','31 日的年度','底止年度','止年度','31 日止财政年度','31 日止会计年度','31 日止財政年度','31 日止會計年度','31 日止财年'])assert.deepEqual([missing('2026 年营收',`截至 2026 年 3 月${/^\d/u.test(end)?' ':''}${end}营收`),missing('2026 年营收',`截至 2026 年 12 月${/^\d/u.test(end)?' ':''}${end}营收`)],[['2026 年'],[]],end);
+  // In any of its passages, and as the number of a cell.
+  const twice=(text:string)=>notFound(claim('2026 年营收'),['2026 年 2 月 25 日公布','2026 财年营收',text].map(text=>({text,publishedAt:OUT})));assert.deepEqual([twice('涨了'),twice('2026 年涨了')],[['2026 年'],[]]);
+  assert.deepEqual(['2026 财年，2026 年 2 月 25 日','2026 年 2 月 25 日','2026 财年，2026 年'].map(text=>missing({...claim(''),amounts:['2026 年']},text)),[['2026 年'],[],[]]);
+  // Whoever is asked may still show the day: something can have happened on it in 2026.
+  assert.equal(maySay('2026 年','2026 年 2 月 25 日宣布',{text:'2026 年 2 月 25 日宣布，2026 财年营收涨了',publishedAt:OUT}),true);
+});
+test('a price for so many tokens is held against the price for one, however many it was said for',()=>{
+  for(const [words,text] of [['每百万 token 3 美元','$3 per million tokens'],['每百万 token 3 美元','$3/M tokens'],['每百万 token 3 美元','$3 / MTok'],['每百万 token 3 美元','$3 per 1M input tokens'],['每百万 token 3 美元','$0.003 per 1K tokens'],['每千 token 0.003 美元','$3 per 1,000,000 tokens'],['每 100 万 token 3 美元','$3 per million tokens'],['每千 token 0.0008 元','0.8 元/百万 tokens'],['3 美元/百万 token','每百万 token 的价格是 3 美元'],
+    ['每百万输入 token 3 美元','Price per 1M tokens: input $3, output $15'],['每百万 token 输入 3 美元，输出 15 美元','$3/$15 per million tokens'],['每个 token 0.000003 美元','$3 per million tokens'],['每百万 token 耗电 2 千瓦时','2 kWh per million tokens'],['每百万 token 3 美元','按每百万 token 计价。输入 3 美元'],['每百万 token 3 美元','1M tokens cost $3'],['百万 token 3 美元','每百万 token 3 美元']] as const)assert.deepEqual(missing(words,text),[],`${words} in ${text}`);
+  for(const [words,text,...asked] of [['每千 token 3 美元','$3 per million tokens','3 美元/千 token'],['每百万 token 3 美元','$3 per 1K tokens','3 美元/百万 token'],['每百万 token 5 美元','$3 per million tokens','5 美元/百万 token'],['每百万 token 3 元','$3 per million tokens','3 元/百万 token'],['每千 token 3 美元','Price for 1M tokens: $3','每千 token'],['每百万 token 3 美元','只要 $3','每百万 token'],
+    ['每千 token 的价格，输入 3 美元','per 1M tokens, input $3','每千 token'],['上下文 100 万 token','$3 per million tokens','100 万']] as const)assert.deepEqual(missing(words,text),asked,`${words} in ${text}`);
+  // In a cell, with the money in front or behind.
+  assert.deepEqual(['3美元/百万 token','$3/M tokens','USD3 per 1M tokens','3美元/千 token','$3 per 1K tokens'].map(amount=>missing({...claim(''),amounts:[amount]},'$3 per million tokens').length),[0,0,0,1,1]);
+  for(const [said,quote,may,text=quote] of [['3 美元/千 token','$3 per million tokens',false],['3 美元/千 token','$3 per million tokens',false,'卖给 5 千家，$3 per million tokens'],['3 美元/百万 token','$3 per 1M tokens',true],['5 美元/百万 token','$3 per 1M tokens',false],['每百万 token','per million tokens',true],['每百万 token','for 1M tokens',true],['每千 token','per million tokens',false],['每千 token','$3',false,'per 1K tokens, $3']] as [string,string,boolean,string?][])assert.equal(maySay(said,quote,{text,publishedAt:OUT}),may,`${said} by ${quote}`);
 });

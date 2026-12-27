@@ -1,4 +1,4 @@
-import {MONEY_IN_FRONT,sameKind,sizesOf,unitAround,wayOf,type Unit,type Way} from './units.ts';
+import {MONEY_IN_FRONT,forTokens,inMoneyOf,sameKind,sizesOf,unitAround,wayOf,type Unit,type Way} from './units.ts';
 
 /**
  * Which numbers and days a claim names, and whether the passages behind it name them too. Another way of writing the same number is the same number:
@@ -113,8 +113,9 @@ const ROUGH=(()=>{
 const TO=/^\s*(?:到|至|[-–—~～]|to)\s*(?:[$€£¥])?$/iu;
 type Found=Quantity&Place;
 type Rough=Place&{said:string;mark:boolean};
-function scan(plain:string,{free,take}=pages(plain.length)):{numbers:Found[];rough:Rough[]}{
-  const found:(Found&{lead:string;tail:string;size:number})[]=[],rough:Rough[]=[];
+/** `perTokens`: for how many tokens a price is said, and `inThem` the numbers read there: the 百万 of 每百万 token says how much the price is, and is no number of its own. */
+function scan(plain:string,{free,take}=pages(plain.length)):{numbers:Found[];rough:Rough[];perTokens:ReturnType<typeof forTokens>;inThem:Found[]}{
+  const found:(Found&{lead:string;tail:string;size:number;over:number})[]=[],rough:Rough[]=[];
   for(const way of [MARKS,ROUGH])for(const {index:at,0:said} of plain.matchAll(way))if(free(at,at+said.length)){take(at,at+said.length);rough.push({said,at,end:at+said.length,mark:way===MARKS});}
   for(const [as,read,part] of WAYS)for(const match of plain.matchAll(as)){
     const at=match.index,end=at+match[0].length;if(!free(at,end))continue;
@@ -126,15 +127,19 @@ function scan(plain:string,{free,take}=pages(plain.length)):{numbers:Found[];rou
     // 五百台: what makes the five larger makes the three of 三至五百台 larger too.
     const grown=/^\D([百千万萬亿億]+)$/u.exec(match[0])?.[1]??'';
     // One sign alone, 两, would be no number to whoever is asked for it.
-    take(at,end);found.push({said:`${way===-2?'-':''}${measured.lead||counts.lead}${match[0]}${by}${measured.per}`.trim(),lead:measured.lead,size:near([...grown].reduce((size,sign)=>size*(TENS[sign]??SIZES[sign]!),value/bare)),tail:`${/^\d/.test(match[0])?match[0].replace(/^[\d.]+/u,''):grown}${by}`,value:near(value),bare:near(bare),of:counts.of,unit:measured.unit,way,at,end});}
+    take(at,end);found.push({over:end+by.length,said:`${way===-2?'-':''}${measured.lead||counts.lead}${match[0]}${by}${measured.per}`.trim(),lead:measured.lead,size:near([...grown].reduce((size,sign)=>size*(TENS[sign]??SIZES[sign]!),value/bare)),tail:`${/^\d/.test(match[0])?match[0].replace(/^[\d.]+/u,''):grown}${by}`,value:near(value),bare:near(bare),of:counts.of,unit:measured.unit,way,at,end});}
   found.sort((a,b)=>a.at-b.at);
   // Of 3 至 5 亿元 and 10-15% the first number is as large, and of the same thing, as the last one.
-  for(let index=found.length-2;index>=0;index--){const [first,last]=[found[index]!,found[index+1]!];if(!TO.test(plain.slice(first.end,last.at)))continue;
+  for(let index=found.length-2;index>=0;index--){const [first,last]=[found[index]!,found[index+1]!];
+    if(TO.test(plain.slice(first.over,last.at)))[first.unit,last.unit]=[inMoneyOf(first.unit,last.unit),inMoneyOf(last.unit,first.unit)];
+    if(!TO.test(plain.slice(first.end,last.at)))continue;
     if(last.way===0)last.way=first.way;
     if(first.lead&&!last.unit&&!last.of)Object.assign(last,{unit:first.unit,said:`${first.lead}${last.said}`});
     if(first.unit&&!(first.lead&&last.unit)||first.of||first.value!==first.bare||last.of==='name')continue;
     Object.assign(first,{value:near(first.value*last.size),unit:last.unit,of:last.of,said:`${first.said}${last.tail}`.trim(),tail:last.tail});}
-  return {numbers:found.map(({lead:_lead,tail:_tail,size:_size,...number})=>number),rough};
+  const perTokens=forTokens(plain),numbers:Found[]=[],inThem:Found[]=[];
+  for(const {lead:_lead,tail:_tail,size:_size,over:_over,...number} of found)(perTokens.some(({at,end})=>number.at>=at&&number.end<=end)?inThem:numbers).push(number);
+  return {numbers,rough,perTokens,inThem};
 }
 /** Everything a text says in numbers, in the order it stands there, those of its days as well. */
 export const numbersIn=(text:string):Quantity[]=>scan(legible(text)).numbers.map(({at:_at,end:_end,...number})=>number);
@@ -187,6 +192,9 @@ const DAY_WAYS:readonly [RegExp,(match:RegExpMatchArray,published:number|null)=>
     [new RegExp(`(?:${head}\\s*)?(?<![\\d.]|${MARK})[1一]\\s*(?:月份?\\s*)?(?:至|到|[-–—~～])\\s*(\\d{1,2}|${numeral}{1,2})\\s*月份?(?!\\s*(?:\\d{1,2}|${numeral}{1,3})\\s*[日号])`,'gu'),(match,published)=>({year:yearOf(match[1]),...away(match[2],published),first:small(match[3]),ends:true})],
     [new RegExp(`\\b(three|six|nine|twelve|3|6|9|12)\\s+months\\s+end(?:ed|ing)\\s+${MONTH}\\s+(\\d{1,2})(?:,?\\s+(${YEAR}))?`,'giu'),match=>({year:number(match[4]),month:english(match[2]),day:Number(match[3]),months:months(match[1]!)})],
     [new RegExp(`(${YEAR})\\s*年\\s*(\\d{1,2})\\s*月\\s*(\\d{1,2})\\s*日\\s*止\\s*的?\\s*([三六九]|十二|3|6|9|12)\\s*个月`,'gu'),match=>({year:Number(match[1]),month:Number(match[2]),day:Number(match[3]),months:small(match[4])})],
+    // A year of twelve months that ended on that day: one of the calendar only if that was the last of December.
+    [new RegExp(`(${YEAR}|(?<![${NUMERAL}])[〇零一二三四五六七八九]{4})\\s*年\\s*(\\d{1,2}|${numeral}{1,2})\\s*月(?:\\s*(\\d{1,2}|${numeral}{1,3})\\s*日|\\s*底)?(?=\\s*(?:止\\s*的?|(?<=截[至止][^。；\\n]{0,24})的)\\s*(?:财政|会计|財政|會計)?(?:年度|财年))`,'gu'),match=>({year:yearOf(match[1]),month:small(match[2]),day:small(match[3]),months:12})],
+    [new RegExp(`(?<=\\byears?\\s{1,3}end(?:ed|ing)\\s{1,3}(?:on\\s{1,3})?)(?:${MONTH}(?:\\s+(\\d{1,2})(?!\\d))?|(\\d{1,2})\\s+${MONTH})(?:,?\\s+(${YEAR}))?`,'giu'),match=>({year:number(match[5]),month:english(match[1]??match[4]),day:number(match[2]??match[3]),months:12})],
     // 1Q26, 26Q1, 1H25, Q1'26.
     [new RegExp(`(?<![\\w.])(?:([1-4])Q|([12])H)\\s?['’]?(${YEAR}|\\d\\d)(?!\\d)`,'giu'),match=>({year:yearIn(match[3]),...block(match[1],match[2])})],
     [new RegExp(`(?<![\\w.])(?:(${YEAR})\\s*|(\\d\\d))(?:Q([1-4])|H([12]))(?!\\d)`,'giu'),match=>({year:yearIn(match[1]??match[2]),...block(match[3],match[4])})],
@@ -228,7 +236,7 @@ function readAll(text:string,publishedAt:string|null,guess:boolean){
     const first=run===3||run===6?null:run,cells={year,half,quarter,first,month,day};
     taken.take(at,end);found.push({...cells,said:match[0].trim(),unit:day!==null?'day':month!==null?'month':quarter!==null?'quarter':half!==null?'half':first!==null?'first':'year',elsewhere,fiscal,count,ends,turned,months,at,end});}
   found.sort((a,b)=>a.at-b.at);
-  const years=new Set(found.flatMap(({year,fiscal})=>fiscal?[]:year??[])),doubtful=found.some(item=>item.elsewhere),books=/财年|财季|财政年度|fiscal|\bFY/iu.test(plain);
+  const years=new Set(found.flatMap(({year,fiscal})=>fiscal?[]:year??[])),doubtful=found.some(item=>item.elsewhere),books=/财年|财季|(?:财政|会计|財政|會計)年度|fiscal|\bFY/iu.test(plain)||found.some(({months,month})=>months===12&&month!==12);
   for(const [index,item] of found.entries()){
     const before=found[index-1],joined=before!==undefined&&JOINED.test(plain.slice(before.end,item.at));
     if(joined&&item.unit==='day'&&item.month===null&&before.day!==null&&before.day<item.day!)Object.assign(item,{month:before.month,quarter:before.quarter,half:before.half});
@@ -239,7 +247,7 @@ function readAll(text:string,publishedAt:string|null,guess:boolean){
   }
   const monthsOf=(item:typeof found[number],...names:number[])=>names.map(month=>({...item,first:null,unit:item.day===null?'month' as const:'day' as const,month,quarter:Math.ceil(month/3),half:month>6?2:1}));
   const also=found.flatMap(item=>item.ends?monthsOf(item,1,item.first??(item.quarter?3:6)):item.turned?monthsOf({...item,day:item.month},item.day!):item.months?blocksEnding(item,item.months):[]);
-  return {plain,...scan(plain,taken),days:found,also};
+  return {plain,...scan(plain,taken),days:found,also,books};
 }
 /** The nine months to the 30th of September are the first three quarters, and the twelve to the last day of a year that year. */
 const blocksEnding=<T extends Day>(item:T,months:number):T[]=>{
@@ -287,26 +295,32 @@ const inFull=(a:Counted,b:Counted):[number,number]=>{if(!a.unit||!b.unit)return 
 const same=(a:Counted,b:Counted)=>{const [one,other]=inFull(a,b);return one===other&&comparable(a,b)&&!(a.way===-2&&b.way===0||b.way===-2&&a.way===0);};
 /** Those that none of these passages has, each once, by the words in which somebody will be asked for them. */
 export function notFound({words,amounts,spans,due}:Named,grounds:readonly Ground[]):string[]{
-  const read=grounds.map(({text,publishedAt})=>readAll(text,publishedAt,true)),there:Day[]=read.flatMap(({days,also})=>[...days,...also]);
-  const numbers=[...read.flatMap(item=>item.numbers as Counted[]),...there.flatMap(inDay)],among=(all:readonly Counted[],number:Counted)=>all.some(other=>same(number,other));
-  const inYears=(text:string,value:number)=>/^\d{4}\s*年/u.test(text)&&there.some(day=>!day.fiscal&&day.year===value);
+  const read=grounds.map(({text,publishedAt})=>readAll(text,publishedAt,true)),there:Day[]=read.flatMap(({days,also})=>[...days,...also]),books=read.some(item=>item.books);
+  const numbers=[...read.flatMap(item=>[...item.numbers,...item.inThem] as Counted[]),...there.flatMap(inDay)],among=(all:readonly Counted[],number:Counted)=>all.some(other=>same(number,other));
+  // Where a passage speaks of somebody's books, a single day of 2026 does not say that anything is told of 2026: 2026 财年 may have ended on it in January.
+  const saysBlock=(unit:Day['unit'],other:Day)=>!books||unit==='day'||unit==='month'||(unit==='year'?other.unit==='year':other.unit!=='day');
+  const inYears=(text:string,value:number)=>/^\d{4}\s*年/u.test(text)&&there.some(day=>!day.fiscal&&day.year===value&&saysBlock('year',day));
   const counted=amounts.map(text=>{const plain=legible(text),[first]=scan(plain).numbers;return {number:first&&!inYears(plain,first.value)?[first]:[],rest:first?plain.slice(first.end):plain};});
   // This year is the year in which its passages came out, if that is one year.
-  const [out,...others]=new Set(grounds.map(({publishedAt})=>publishedAt?.slice(0,4)??null)),cells=[...words,...counted.map(({rest})=>rest)],said=cells.map(text=>readText(text,out&&!others.length?grounds[0]!.publishedAt:null,false)),missing:Quantity[]=[];
+  const [out,...others]=new Set(grounds.map(({publishedAt})=>publishedAt?.slice(0,4)??null)),cells=[...words,...counted.map(({rest})=>rest)],said=cells.map(text=>readAll(text,out&&!others.length?grounds[0]!.publishedAt:null,false)),missing:Quantity[]=[];
   for(const number of [...said.flatMap(item=>item.numbers),...counted.flatMap(({number})=>number)])if(!among(numbers,number)&&!among(missing,number))missing.push(number);
+  // 每千 token 3 美元 is a thousand times 每百万 token 3 美元. Where the price itself was held against one for so many tokens, that has been seen to.
+  const all=[...said.flatMap(item=>item.numbers),...counted.flatMap(({number})=>number)],forMany=said.flatMap(item=>item.perTokens).filter(({value})=>{
+    const priced=all.filter(({unit})=>unit?.per?.kind==='token'&&unit.per.size===value),bare={value,of:null,unit:null,way:0} as const;
+    return !(priced.length?priced.every(number=>among(missing,number))||priced.some(number=>among(numbers.filter(({unit})=>unit?.per),number)):false)&&!read.some(item=>item.perTokens.some(other=>other.value===value))&&!among(numbers,bare);});
   // In a cell a whole month is a month, and no single day of it stands for that. An end on the first or last day of a block may stand for the block.
   const has=(day:Day)=>there.some(other=>other.unit===day.unit&&holds(day,other)),days:Day[]=[];
   const end=(iso:string|null,...ends:('from'|'to')[])=>{if(iso===null)return;const blocks=blocksOf(iso);if(!blocks.some(block=>ends.some(name=>block[name]===iso)&&has(block.day)))days.push(blocks.at(-1)!.day);};
   for(const span of spans){const whole=blockOf(span),before=days.length;if(whole&&has(whole))continue;end(span.from,'from');end(span.to,'to');if(whole&&days.length>before)days.splice(before,2,whole);}
   end(due,'from','to');
   // 次年三月 leads to a day only in the text it stands in, so only the same words are the same day.
-  const told=(day:Day)=>there.some(other=>day.elsewhere?squeeze(other.said)===squeeze(day.said):holds(day,other)),names=(day:Day)=>UNITS.some(cell=>day[cell]!==null)||day.said.toLowerCase() in YEARS_AWAY;
+  const told=(day:Day)=>there.some(other=>day.elsewhere?squeeze(other.said)===squeeze(day.said):holds(day,other)&&(day.fiscal||saysBlock(day.unit,other))),names=(day:Day)=>UNITS.some(cell=>day[cell]!==null)||day.said.toLowerCase() in YEARS_AWAY;
   const inWords=said.flatMap(item=>item.days).filter(day=>names(day)&&!told(day)&&!inDay(day).some(count=>among(numbers,count))&&!days.some(cell=>cell.unit===day.unit&&holds(day,cell)));
   // What is only said roughly is there when the very words are.
-  const texts=grounds.map(({text})=>squeeze(text)),vague=[...said.flatMap(item=>item.rough),...cells.flatMap(text=>legible(text).match(ABOUT)??[])].filter(as=>!texts.some(text=>standsIn(text,squeeze(as))));
+  const texts=grounds.map(({text})=>squeeze(text)),vague=[...said.flatMap(item=>item.rough.map(({said})=>said)),...cells.flatMap(text=>legible(text).match(ABOUT)??[])].filter(as=>!texts.some(text=>standsIn(text,squeeze(as))));
   // Where the same number stands, but the other way round, whoever is asked has to hear which way.
   const named=(number:Quantity)=>number.way===1||number.way===-1?numbers.some(other=>same({...number,way:0},{...other,way:0}))?`${number.way>0?'增加':'减少'} ${number.said}`:number.said:number.said;
-  return [...new Map([...missing.map(named),...[...inWords,...days].map(({said})=>said),...vague].map(as=>[squeeze(as),as])).values()];
+  return [...new Map([...missing.map(named),...forMany.map(({said})=>said),...[...inWords,...days].map(({said})=>said),...vague].map(as=>[squeeze(as),as])).values()];
 }
 
 /** Somewhere in a year or a month. */
@@ -374,7 +388,7 @@ function canBe(asked:Quantity,there:Quantity,above:readonly number[]):boolean{
   if(isLength(asked.of)&&isLength(there.of)&&asked.of!==there.of)return about(asked.value*IN_DAYS[asked.of]!,there.value*IN_DAYS[there.of]!);
   if(there.unit===PART&&asked.unit===null&&(asked.of===null||/(?:倍|times)$/iu.test(asked.said)))return [there.value,...there.way>=0?[1+there.value]:[],...there.way<=0?[1-there.value]:[]].some(rest=>close(asked.value,near(rest)));
   if(!comparable(asked,there))return false;
-  const [value,other]=inFull(asked,there);return close(value,other)||there.value===there.bare&&(there.unit?.size??1)===1&&above.some(size=>close(value,near(other*size)));
+  const [value,other]=inFull(asked,there);return close(value,other)||there.value===there.bare&&(there.unit?.size??1)===1&&!there.unit?.per&&above.some(size=>close(value,near(other*size)));
 }
 const crosses=(asked:Spoken,there:Quantity)=>asked.of?isLength(there.of)&&about(asked.lo*IN_DAYS[asked.of]!,there.value*IN_DAYS[there.of]!)
   :asked.share?(there.unit===PART||there.of===null||/(?:倍|times)$/iu.test(there.said))&&(there.value>=asked.lo&&there.value<=asked.hi||[asked.lo,asked.or??asked.lo].some(value=>about(value,there.value))):there.unit!==PART&&there.value>=asked.lo&&there.value<=asked.hi;
@@ -386,7 +400,8 @@ const crosses=(asked:Spoken,there:Quantity)=>asked.of?isLength(there.of)&&about(
 export function maySay(said:string,quote:string,{text,publishedAt}:Ground):boolean{
   const asked=readAll(said,null,false),plain=legible(text),places=placesOf(plain,quote);if(!places.length)return text!==quote&&squeeze(quote)!==''&&maySay(said,quote,{text:quote,publishedAt});
   const inside=<T extends Place>(items:readonly T[])=>items.filter(({at,end})=>places.some(([from,to])=>at<to&&end>from)),there=readAll(text,publishedAt,false),words=squeeze(quote),as=squeeze(said);
-  const amounts:Quantity[]=[...asked.numbers,...asked.days.flatMap(day=>inDay(day).map(count=>({...count,said:day.said,bare:count.value})))],told:Quantity[]=[...inside(there.numbers),...inside(there.days).flatMap(day=>inDay(day).map(count=>({...count,said:day.said,bare:count.value})))];
+  if(!asked.numbers.length&&!asked.days.length&&asked.perTokens.length)return asked.perTokens.every(({value})=>[...inside(there.perTokens),...inside(there.numbers),...inside(there.inThem)].some(other=>other.value===value));
+  const amounts:Quantity[]=[...asked.numbers,...asked.days.flatMap(day=>inDay(day).map(count=>({...count,said:day.said,bare:count.value})))],told:Quantity[]=[...inside(there.numbers),...inside(there.inThem),...inside(there.days).flatMap(day=>inDay(day).map(count=>({...count,said:day.said,bare:count.value})))];
   const loose=inside(spokenIn(plain)),names=quote.match(/[、,，/&和与及]|\band\b/giu)?.length??0,above=SIZES_ABOVE.flatMap(([word,size])=>word.test(plain)?[size]:[]),[day]=asked.days;
   if(amounts.some(number=>told.some(other=>canBe(number,other,above))||loose.some(other=>crosses(other,number)&&(other.of!==null||(other.share?[other.lo,other.or].includes(number.value):about(number.value,other.lo))))))return true;
   if(!day&&amounts.length)return !told.length&&!loose.length&&!inside(there.rough).some(({mark})=>!mark)&&amounts.some(({value,of,unit,said})=>Number.isInteger(value)&&(value===0?/[没沒无無未]|\b(?:no|none|not|never)\b/iu.test(quote):value<=10&&names>=Math.min(value-1,2))&&!unit&&(of===null||of==='thing')&&!/倍$/u.test(said));

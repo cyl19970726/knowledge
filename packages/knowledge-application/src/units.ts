@@ -12,14 +12,20 @@ export interface Unit {
 
 const named=<T>(table:Readonly<Record<string,T>>)=>(word:string)=>table[word.toLowerCase().replace(/\s+/gu,' ')],anyOf=(table:object)=>Object.keys(table).sort((a,b)=>b.length-a.length).map(word=>word.replace(/[$.]/gu,'\\$&').replaceAll(' ','\\s+')).join('|');
 /** Whose dollar or whose 元 it is, a text of one country seldom says. */
-const HERE='CNY/HKD/TWD',DOLLAR='USD/CAD/AUD/SGD';
-const MONEY_NAMES:Readonly<Record<string,string>>={美元:'USD',美金:'USD',日元:'JPY',日圆:'JPY',日圓:'JPY',円:'JPY',欧元:'EUR',歐元:'EUR',英镑:'GBP',英鎊:'GBP',港元:'HKD',港币:'HKD',港幣:'HKD',韩元:'KRW',韓元:'KRW',新台币:'TWD',新臺幣:'TWD',台币:'TWD',瑞士法郎:'CHF',瑞郎:'CHF',
-  澳元:'AUD',加元:'CAD',新加坡元:'SGD',印度卢比:'INR',卢比:'INR',卢布:'RUB',人民币:'CNY',元:HERE,块钱:'CNY'};
-const MONEY_WORDS:Readonly<Record<string,string>>={'us dollars':'USD','u.s. dollars':'USD',dollars:DOLLAR,dollar:DOLLAR,usd:'USD','hong kong dollars':'HKD',hkd:'HKD',yuan:'CNY',renminbi:'CNY',rmb:'CNY',cny:'CNY',yen:'JPY',jpy:'JPY',euros:'EUR',euro:'EUR',eur:'EUR','pounds sterling':'GBP',gbp:'GBP',krw:'KRW',twd:'TWD',inr:'INR',chf:'CHF',aud:'AUD',cad:'CAD',sgd:'SGD'};
+export const HERE='CNY/HKD/TWD';
+const DOLLAR='USD/CAD/AUD/SGD';
+const MONEY_NAMES:Readonly<Record<string,string>>={美元:'USD',美金:'USD',日元:'JPY',日圆:'JPY',日圓:'JPY',円:'JPY',欧元:'EUR',歐元:'EUR',英镑:'GBP',英鎊:'GBP',港元:'HKD',港币:'HKD',港幣:'HKD',韩元:'KRW',韓元:'KRW',新台币:'TWD',新台幣:'TWD',新臺幣:'TWD',台币:'TWD',台幣:'TWD',臺幣:'TWD',瑞士法郎:'CHF',瑞郎:'CHF',
+  澳元:'AUD',加元:'CAD',新加坡元:'SGD',坡元:'SGD',新元:'SGD',印度卢比:'INR',卢比:'INR',卢布:'RUB',马来西亚令吉:'MYR',令吉:'MYR',林吉特:'MYR',阿联酋迪拉姆:'AED',迪拉姆:'AED',沙特里亚尔:'SAR',卡塔尔里亚尔:'QAR',里亚尔:'SAR/QAR',
+  泰铢:'THB',泰銖:'THB',越南盾:'VND',印尼盾:'IDR',人民币:'CNY',人民幣:'CNY',元:HERE,块钱:'CNY'};
+const MONEY_WORDS:Readonly<Record<string,string>>={'us dollars':'USD','u.s. dollars':'USD',dollars:DOLLAR,dollar:DOLLAR,usd:'USD','hong kong dollars':'HKD',hkd:'HKD',yuan:'CNY',renminbi:'CNY',rmb:'CNY',cny:'CNY',yen:'JPY',jpy:'JPY',euros:'EUR',euro:'EUR',eur:'EUR','pounds sterling':'GBP',gbp:'GBP',krw:'KRW',twd:'TWD',inr:'INR',chf:'CHF',aud:'AUD',cad:'CAD',sgd:'SGD',
+  'new taiwan dollars':'TWD',ntd:'TWD','singapore dollars':'SGD',ringgit:'MYR',myr:'MYR',rm:'MYR',dirhams:'AED',aed:'AED',riyals:'SAR/QAR',sar:'SAR',qar:'QAR',baht:'THB',thb:'THB',vnd:'VND',rupiah:'IDR',idr:'IDR'};
 const MONEY_SIGNS:Readonly<Record<string,string>>={us$:'USD',hk$:'HKD',nt$:'TWD',a$:'AUD',c$:'CAD',s$:'SGD',$:DOLLAR,'€':'EUR','£':'GBP','¥':'CNY/JPY','₩':'KRW','₹':'INR'};
 const MONEY_AFTER=new RegExp(`^\\s*(?:(${anyOf(MONEY_NAMES)})(?![素件])|[\\s-]*(${anyOf(MONEY_WORDS)})\\b)`,'iu'),MONEY_BEFORE=new RegExp(`(?:(${anyOf(MONEY_NAMES).replace(/\|(?:元|块钱)(?=\||$)/gu,'')})|(?<![a-z])(?:(${anyOf(MONEY_SIGNS)})|(${anyOf(MONEY_WORDS)})))\\s?$`,'iu');
-/** The sign or the word for money that a unit begins with, which belongs in front of the number: US$ billion. */
-export const MONEY_IN_FRONT=new RegExp(`^\\s*(?:(?:${anyOf(MONEY_SIGNS)})|(?:${anyOf(MONEY_WORDS)})\\b)\\s*`,'iu');
+/** The sign or the word for money that a unit begins with, which belongs in front of the number: US$ billion, 新台币亿元. */
+export const MONEY_IN_FRONT=new RegExp(`^\\s*(?:(?:${anyOf(MONEY_SIGNS)})|(?:${anyOf(MONEY_WORDS)})\\b|(?:${anyOf(MONEY_NAMES)})(?=\\s*[十百千万萬亿億]))\\s*`,'iu');
+/** What says whose 元 it is, behind it or in front of the number: 亿元人民币, 新台币约 30 亿元. */
+const WHOSE=Object.fromEntries(Object.entries({...MONEY_NAMES,...MONEY_WORDS,...MONEY_SIGNS}).flatMap(([word,kind])=>{const only=kind.split('/').filter(one=>HERE.split('/').includes(one));return only.length===1&&word!=='块钱'?[[word,only[0]!]]:[];}));
+const WHOSE_AFTER=new RegExp(`^\\s*元\\s*[（(]?\\s*(${anyOf(WHOSE)})[）)]?`,'iu'),WHOSE_BEFORE=new RegExp(`(?<![a-z])(?<![\\d十百千万萬亿億]\\s?)(${anyOf(WHOSE)})\\s*(?:大?约|将?近|逾|超过?|达|共计?|合计|总计)?\\s*$`,'iu');
 
 const ZH_SIZES:Readonly<Record<string,number>>={千:1e3,兆:1e6,吉:1e9,太:1e12,毫:1e-3,微:1e-6,纳:1e-9,厘:1e-2},ZH_BASES:Readonly<Record<string,string>>={瓦特时:'Wh',瓦时:'Wh',瓦特:'W',瓦:'W',字节:'B',比特:'b',赫兹:'Hz',赫:'Hz',米:'m',克:'g',焦耳:'J',焦:'J',伏特:'V',伏:'V',帕:'Pa'};
 const ZH=new RegExp(`^\\s*([${Object.keys(ZH_SIZES).join('')}])?(${anyOf(ZH_BASES)})(?![拉隆点])(?:每秒|/秒)?`,'u');
@@ -46,14 +52,26 @@ function measured(after:string):Around{
 }
 function counted(before:string,after:string):Around{
   const money=MONEY_AFTER.exec(after),said=money&&(money[1]?named(MONEY_NAMES)(money[1]):named(MONEY_WORDS)(money[2]!));
-  if(said)return {unit:{kind:said,size:1},lead:'',by:money[0]};
+  if(said===HERE){
+    const behind=WHOSE_AFTER.exec(after),ahead=behind?null:WHOSE_BEFORE.exec(before),whose=behind??ahead;
+    if(whose)return {unit:{kind:named(WHOSE)(whose[1]!)!,size:1},lead:ahead?.[0]??'',by:behind?.[0]??money![0]};
+  }
+  if(said)return {unit:{kind:said,size:1},lead:'',by:money![0]};
   const front=MONEY_BEFORE.exec(before),sign=front&&(front[1]?named(MONEY_NAMES)(front[1]):front[2]?named(MONEY_SIGNS)(front[2]):named(MONEY_WORDS)(front[3]!));
   if(sign)return {unit:{kind:sign,size:1},lead:front[0],by:''};
   return measured(after);
 }
 const PER=/^\s*(?:\/|每|per\b)\s*/iu,PER_BEFORE=/每([^\d每，。、；：,;:]{1,12})$/u;
+/** What words cost is said for a thousand or a million tokens, and one is a thousand times the other. Tokens are measured only there: elsewhere they are counted like anything else. */
+const MANY:Readonly<Record<string,number>>={千:1e3,万:1e4,萬:1e4,十万:1e5,百万:1e6,百萬:1e6,千万:1e7,亿:1e8,億:1e8,十亿:1e9,thousand:1e3,k:1e3,million:1e6,mn:1e6,m:1e6,billion:1e9,bn:1e9,b:1e9};
+const TOKENS=`(\\d{1,12}(?:\\.\\d{1,3})?)?[\\s-]{0,2}一?(${anyOf(MANY)})?\\s?[个個]?[\\s-]{0,2}(?:(?:输入|输出|輸入|輸出|缓存|命中|推理|文本|input|output|cached|prompt|completion|reasoning|text)[\\s-]{0,2}){0,3}(?:tokens?|tok|词元|詞元)(?![a-z])`;
+const TOKENS_AFTER=new RegExp(`^${TOKENS}`,'iu'),TOKENS_BEFORE=new RegExp(`(?:每|\\bper\\b)\\s{0,2}(${TOKENS})[^\\d每，。；,;\\n]{0,12}$`,'iu'),PER_TOKENS=new RegExp(`(?:\\/|每|\\bper\\b)\\s{0,2}(${TOKENS})`,'giu');
+const manyOf=(number:string|undefined,size:string|undefined)=>Number(number??1)*(size?named(MANY)(size)!:1);
+/** For how many tokens something is said, wherever a text says it: at a price or, once for all of them, above the prices. For one is not worth a word. */
+export const forTokens=(plain:string):{value:number;said:string;at:number;end:number}[]=>[...plain.matchAll(PER_TOKENS)].flatMap(({0:all,1:words,2:number,3:size,index:at})=>number||size?[{value:manyOf(number,size),said:`每${words!}`,at,end:at+all.length}]:[]);
 /** 度 alone is one of electricity only where something costs so much for each. */
 function perOne(text:string):Around{
+  const tokens=TOKENS_AFTER.exec(text);if(tokens)return {unit:{kind:'token',size:manyOf(tokens[1],tokens[2])},lead:'',by:tokens[0]};
   const [,many='',of='']=/^(万|萬)?(.*)$/su.exec(text)!,{unit,by}=/^度(?!电|電)/u.test(of)?{unit:{kind:'Wh',size:1e3},by:'度'}:measured(of);
   return {unit:unit&&{...unit,size:unit.size*(many?1e4:1)},lead:'',by:many+by};
 }
@@ -62,11 +80,13 @@ export function unitAround(before:string,after:string):Around&{per:string}{
   const {unit,lead,by}=counted(before,after);if(!unit)return {unit,lead,by,per:''};
   const rest=after.slice(by.length),[mark]=PER.exec(rest)??[],under=mark===undefined?null:perOne(rest.slice(mark.length));
   if(under?.unit)return {unit:{...unit,per:under.unit},lead,by:`${by}${mark}${under.by}`,per:''};
-  const over=perOne((PER_BEFORE.exec(before.slice(0,before.length-lead.length))?.[1]??'').trimStart());
+  const ahead=before.slice(0,before.length-lead.length),over=perOne((TOKENS_BEFORE.exec(ahead)?.[1]??PER_BEFORE.exec(ahead)?.[1]??'').trimStart());
   return over.unit?{unit:{...unit,per:over.unit},lead,by,per:`/${over.by.trim()}`}:{unit,lead,by,per:''};
 }
-/** Whether they measure the same; what one of the two does not say speaks against nothing. */
-export const sameKind=(a:Unit,b:Unit):boolean=>a.kind.split('/').some(kind=>b.kind.split('/').includes(kind))&&(!a.per||!b.per||sameKind(a.per,b.per));
+/** Whether what is said can be measured as it is there; what one of the two does not say speaks against nothing. Only 元 without a word more is read as 人民币: where the others are named, it is neither. */
+export const sameKind=(said:Unit,there:Unit):boolean=>(said.kind===HERE?['CNY']:said.kind.split('/')).some(kind=>there.kind.split('/').includes(kind))&&(!said.per||!there.per||sameKind(said.per,there.per));
+/** Of two amounts said in one breath, 新台币 3 元至 5 元, both are the same money. */
+export const inMoneyOf=(unit:Unit|null,other:Unit|null):Unit|null=>unit?.kind===HERE&&other&&HERE.split('/').includes(other.kind)?{...unit,kind:other.kind}:unit;
 /** How large each of them is beside the other. */
 export const sizesOf=(a:Unit,b:Unit):[number,number]=>a.per&&b.per?[a.size/a.per.size,b.size/b.per.size]:[a.size,b.size];
 
