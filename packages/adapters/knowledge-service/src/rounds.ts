@@ -50,7 +50,7 @@ type JobRow={id:string;object_id:string;version_id:string;purpose:string;questio
 type LeftRow=Pick<JobRow,'id'|'object_id'|'version_id'|'lane'>&{state:UnfinishedItem['state'];after_round:number|null;reason:string|null;digest:string;count:number};
 /** Nothing but a code gets out, whatever stands in the row. */
 const codeOf=(reason:string|null)=>reason&&(/^[A-Z][A-Z0-9_]{0,99}(?=:|$)/.exec(reason)?.[0]??'UNEXPECTED_ERROR');
-type RoundRow={round:number;started_at:Date;ended_at:Date|null;step:NonNullable<Round['step']>;restated:boolean;concluded:number;writing:{question:string;shown:readonly ShownClaim[];stopped?:true}|null;given_back:boolean};
+type RoundRow={round:number;started_at:Date;ended_at:Date|null;step:NonNullable<Round['step']>;restated:boolean;concluded:number;writing:{turn:string;question:string;shown:readonly ShownClaim[];stopped?:true}|null;given_back:boolean};
 type ChangeRow={round:number;id:string;version:string;text:string;why:'was_wrong'|'has_changed'|'more_support'|'more_opposition'|null;from_state:string|null;to_state:string;because:StateChange['because'];question_id:string|null};
 const here='project_id=$1 AND space_id=$2',argsOf=(scope:Scope):[string,string]=>[scope.projectId,scope.spaceId];
 /** Why a round may end with work left, but for the models. */
@@ -134,7 +134,7 @@ export function createPgRounds(pool:Pool,options:{writerGrant:KnowledgeWriterGra
   async function overdue(client:PoolClient,context:ReadContext):Promise<Lane|null>{
     const args=argsOf(context.scope),key=args.join('/'),{upTo}=(await client.query<{upTo:string}>(`SELECT jsonb_build_array(${['claim_changes','question_changes','conclusions','digest_notes'].map(name=>`(SELECT max(seq) FROM ccl_knowledge_${name} WHERE ${here})`)})::text AS "upTo"`,args)).rows[0]!;
     const known=looked.get(key);if(known?.upTo===upTo)return known.lane;
-    const lane=(await conclusionDue(client,context,{round:null,topics:true}))?.question.lane??null;looked.set(key,{upTo,lane});return lane;
+    const lane=(await conclusionDue(client,context,{round:null,topics:true,owed:true}))?.question.lane??null;looked.set(key,{upTo,lane});return lane;
   }
   /** What is not worked through to the end, of what this reader may read, and why each of them is not. */
   async function unfinished(db:Db,args:string[],{scope,principal}:ReadContext,now:Date):Promise<Unfinished>{
@@ -287,22 +287,26 @@ export function createPgRounds(pool:Pool,options:{writerGrant:KnowledgeWriterGra
       // Nothing is said before the round has looked at everything again as it stands now.
       if(!round?.restated)return null;
       const {job,left}=await partFor(client,args,round.round);if(job&&left)return null;
+      // In a round that was opened for a sentence alone those come before all others that it may be opened for.
+      const owed=!(await client.query(`SELECT 1 FROM ccl_knowledge_round_calls WHERE ${here} AND round=$3 AND job_id NOT LIKE '${SENTENCE_JOB}%' LIMIT 1`,[...args,round.round])).rowCount;
       for(let given=round.concluded+1;given<=CALLS_TO_CONCLUDE/CALLS_PER_CONCLUSION;given++){
         await client.query(`UPDATE ccl_knowledge_rounds SET concluded=$4 WHERE ${here} AND round=$3`,[...args,round.round,given]);
-        const due=await conclusionDue(client,context,{round:round.round,topics:given===1});if(!due)continue;
-        const {id,lane}=due.question,on=sentenceOn(round.round,id);
+        const due=await conclusionDue(client,context,{round:round.round,topics:given===1,owed});if(!due)continue;
+        const {id,lane}=due.question,on=sentenceOn(round.round,id),turn=randomUUID();
         if(await callsIn(client,args,round.round)+CALLS_PER_CONCLUSION<=limits.modelCallsPerRound&&await dayHasASentence(client,args,lane)){
-          await client.query(`UPDATE ccl_knowledge_rounds SET writing=$4 WHERE ${here} AND round=$3`,[...args,round.round,{question:id,shown:due.shown}]);
+          await client.query(`UPDATE ccl_knowledge_rounds SET writing=$4 WHERE ${here} AND round=$3`,[...args,round.round,{turn,question:id,shown:due.shown}]);
           // It may be given out again in the same round, and no two attempts share a name. One without a call used none.
           const {calls}=(await client.query<{calls:number}>(`SELECT count(*)::int AS calls FROM ccl_knowledge_round_calls WHERE ${here} AND job_id=$3`,[...args,on.job])).rows[0]!;
-          return {...due,...on,attempt:calls+1,lane};
+          return {...due,...on,attempt:calls+1,lane,turn};
         }
         await keepNote(client,args,on,notConcluded(id,'次数不够，下一圈再写',null));
       }
       return null;
     }),
     conclude:(context,task,{row,notes,unasked=false},stopped=false)=>write(context.scope,async(client,args,now)=>{
-      if((await openRound(client,args))?.round!==task.round)throw new KnowledgeError('ROUND_ENDED','The round that this was written in is over',409);
+      const round=await openRound(client,args);if(round?.round!==task.round)throw new KnowledgeError('ROUND_ENDED','The round that this was written in is over',409);
+      // Somebody else may have taken it up since, because this one was thought to be gone.
+      if(round.writing?.turn!==task.turn)throw new KnowledgeError('TURN_OVER','Somebody else has this sentence by now, or has written it',409);
       const {question:{id},shown}=task,told=[...notes];
       if(row){
         // The same rule as for a claim: what one kind of model wrote, its own kind does not check, unless the owner of the space lets it.

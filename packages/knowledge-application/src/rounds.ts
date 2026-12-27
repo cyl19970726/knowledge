@@ -64,7 +64,7 @@ export interface DigestTask {round:number;job:string;sourceRef:KnowledgeRef;purp
   /** Tells one attempt from the next, also after a restart. */
   attempt:number;questions:AskedFor[]}
 /** One question that the round at its end has something to say about, and what the calls for it are counted under. */
-export interface ConclusionTask extends ConclusionToWrite,Pick<DigestTask,'round'|'job'|'part'|'lane'|'attempt'> {}
+export interface ConclusionTask extends ConclusionToWrite,Pick<DigestTask,'round'|'job'|'part'|'lane'|'attempt'> {/** Each time it is given out it is another one, and only the last may be handed in, and once. */ turn:string}
 /** Why a part goes back: `later` once the models can be asked again, `again` because this attempt came to nothing, `never` because no other one would do better. */
 export type GiveBack='later'|'again'|'never';
 /** One round at a time in each space. Every write is one transaction, so whoever stops halfway loses at most one part. With the end of a round, some of what its writers left open becomes questions. */
