@@ -88,6 +88,7 @@ button, a { font: inherit; color: inherit; text-align: left; text-decoration: no
 .cells i[data-full] { background: var(--k); border-color: var(--k); }
 .cells[data-held] i[data-full] { background: var(--r); border-color: var(--r); }
 .share strong { display: block; font: 900 46px/54px var(--song); margin-top: 24px; }
+.share b + strong { margin-top: 0; } .share .cells + b { margin-top: 24px; }
 .share small { font-size: 44px; margin-left: 2px; }
 .share b { display: flex; font-size: 18px; font-weight: 600; line-height: 26px; }
 .say { display: flex; margin-top: 16px; line-height: 26px; }

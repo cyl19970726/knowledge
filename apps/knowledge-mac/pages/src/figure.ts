@@ -114,8 +114,8 @@ export function fitting(says: readonly string[], width: number, high: number, le
   return says.length - count > 1 ? count : says.length;
 }
 
-/** A share as a few cells to count, in three rows. Tens where that is exact, twenties otherwise; the number itself stands beside it. */
+/** A share as a few cells to count, in three rows. Tens where that is exact, twenties otherwise; the number itself stands beside it. Only none looks like none, and only all like all. */
 export function cellsOf(percent: number): { cells: number; full: number; across: number } {
   const cells = percent % 10 === 0 ? 10 : 20;
-  return { cells, full: Math.round(percent / 100 * cells), across: Math.ceil(cells / 3) };
+  return { cells, full: percent <= 0 ? 0 : percent >= 100 ? cells : Math.min(cells - 1, Math.max(1, Math.round(percent / 100 * cells))), across: Math.ceil(cells / 3) };
 }

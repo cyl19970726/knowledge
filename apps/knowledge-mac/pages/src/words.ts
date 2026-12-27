@@ -75,3 +75,14 @@ const segmenter = new Intl.Segmenter('zh', { granularity: 'word' });
 const OPENS = /[（(《〈“‘「『【[]$/;
 /** Chinese has no spaces, so a line can break inside a word. These are the pieces to keep whole; what follows a word stays with it, and what opens a bracket with what is in it. */
 export const wordsIn = (text: string): string[] => [...segmenter.segment(text)].reduce<string[]>((pieces, { segment, isWordLike }) => !pieces.length || (isWordLike || OPENS.test(segment)) && !OPENS.test(pieces.at(-1)!) ? [...pieces, segment] : [...pieces.slice(0, -1), pieces.at(-1)! + segment], []);
+
+const TENTHS = '一二三四五六七八九';
+/**
+ * A sentence around the share it states, so that the number is shown large where it stands and not a second time: [before, number, after], in the words of the sentence. Null when it does not state it.
+ * What only parts the number from the rest is left out, for the number has a line of its own.
+ */
+export function aroundShare(text: string, percent: number): [string, string, string] | null {
+  const tenth = percent > 0 && percent < 100 && percent % 10 === 0 ? TENTHS[percent / 10 - 1] : undefined;
+  const found = new RegExp(`(?<![\\d.,])${String(percent).replace('.', '\\.')}\\s*[%％]${tenth ? `|(?<![${TENTHS}十])${tenth}成(?![${TENTHS}半\\d])` : ''}`, 'u').exec(text);
+  return found && [text.slice(0, found.index).replace(/[\s，、：；]+$/u, ''), found[0].replace(/\s+/gu, ''), text.slice(found.index + found[0].length).replace(/^[\s，、：；。]+/u, '')];
+}

@@ -48,6 +48,14 @@ test('two columns and three are drawn the same way, and so is as much as the con
   const { said } = answers.full(); await open(answers.full());
   assert.equal(text('.page h1'), said.text); assert.deepEqual(all('.columns h2').map(item => item.textContent), said.columns.map(column => column.title)); assert.deepEqual(all('.columns .note').map(item => item.textContent), said.columns.map(column => column.note)); assert.ok(said.columns.every(column => column.title.length === 40 && column.note!.length === 100));
 });
+test('a share that says its own number has it shown large in the middle of its words, and never twice', async () => {
+  const said = async (short: string | null, percent: number, own = '这一句，簿子上另有说法。') => { await open(beside([short, own, { percent }], plain('雾多在清晨'))); return [text('.share'), text('.share strong'), one('.share .cells').getAttribute('aria-label')]; };
+  assert.deepEqual(await said('85% 的票已经卖出去了', 85), ['85%的票已经卖出去了', '85%', '85% 的票已经卖出去了']);
+  assert.deepEqual(await said('今年多停的，70%，都怪雾', 70), ['今年多停的70%都怪雾', '70%', '今年多停的，70%，都怪雾']); assert.deepEqual(await said('多停的七成因为雾', 70), ['多停的七成因为雾', '七成', '多停的七成因为雾']);
+  assert.deepEqual(await said('不到 40％', 40), ['不到40%', '40%', '不到 40％']); assert.deepEqual(await said('70%', 70), ['70%', '70%', '70%']); assert.deepEqual(await said(null, 12.5, '改走公路的占 12.5%。'), ['改走公路的占12.5%', '12.5%', '改走公路的占 12.5%。']);
+  // Another number in it is not the share, however alike they look.
+  for (const [short, percent] of [['185% 的票', 85], ['3.5% 的票', 5], ['七成五的票', 70], ['一成七成的票', 80], ['去年是 60%', 85], ['票卖得快', 85]] as const) assert.deepEqual(await said(short, percent), [`${percent}%${short}`, `${percent}%`, `${percent}% ${short}`]);
+});
 test('that somebody disagrees is said by the conclusion, and is shown though the claims do not say it yet', async () => {
   const { said, ...rest } = beside(line('东湾'), line('北滩'), plain('雾多在清晨')), [first, second] = said.columns as [Conclusion['columns'][number], Conclusion['columns'][number]];
   await open(rest); assert.doesNotMatch(text('.columns'), /有争|不同意/);

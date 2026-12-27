@@ -39,6 +39,8 @@ Every claim a column names stands in it once (`columnsOf` in `pages/src/front.ts
 | one line and no share | that line |
 | none of these | nothing |
 
+Beside the cells stands the number, large. Where the sentence states it itself, in figures or as 七成, it is shown large within the sentence and not a second time (`aroundShare` in `pages/src/words.ts`).
+
 Whatever is not in the picture is a sentence below it, in the short words of the conclusion or, where it has none, in the claim's own. So is a claim that has been changed or taken back since, with that mark on it: a drawing can only show that somebody disagrees. As many sentences are shown as the first screen has room for, and three in any case; 还有…句 opens all that the column names. Where the page is narrower, four columns stand two and two, and at the narrowest every column is below the last.
 
 Three cells of a conclusion are read and not shown yet, because nobody has agreed to a drawing of them: what it said before (`previous`), what is new under it (`newBecause`), and what came closest where there is no sentence (`nearest`).

@@ -5,11 +5,11 @@ import type { Panel } from './because.ts';
 import { claimPanelOf, isOpen, Lost, Marks, Ring, Sentence, Sure, Text, type Ways } from './bits.tsx';
 import { Cells, Fork, pickedOf, useRoom } from './drawings.tsx';
 import { fitting } from './figure.ts';
-import { byNewest, columnsOf, drawnOf, freshOf, looseOf, openUnder, readOf, restsOn, RING, stepOf, type Column, type Say } from './front.ts';
+import { byNewest, columnsOf, drawnOf, freshOf, looseOf, openUnder, readOf, restsOn, RING, stepOf, type Column, type Say, type Share } from './front.ts';
 import { heaviestFirst } from './order.ts';
 import { byDay } from './original.ts';
 import { claimKey, refKey, topicsIn, under, type Astray, type TopicData } from './reads.ts';
-import { after, astrayWord, many, more, sourceName, SURE, unfinishedWord } from './words.ts';
+import { after, aroundShare, astrayWord, many, more, sourceName, SURE, unfinishedWord } from './words.ts';
 
 type Given = { data: TopicData; ways: Ways; /** When the reader last looked at this topic. Null the first time. */ seen: string | null; /** The claims of no topic, once they are known. */ astray: Astray | null; onAgain: () => void };
 export function Front({ data, ways, seen, astray, onAgain }: Given) {
@@ -79,13 +79,19 @@ function Columns({ data, ways, onAgain }: Omit<Given, 'seen' | 'astray'>) {
   const columns = useMemo(() => columnsOf(data), [data]), first = columns.findIndex(column => column.lines.length > 0);
   return <><div className="columns" data-count={columns.length} style={{ gridTemplateColumns: columns.map(column => `minmax(0, ${shareOf(column)}fr)`).join(' ') }}>{columns.map((column, i) => <section key={i} aria-label={column.title}>
     <h2><Text>{column.title}</Text></h2>{column.note && <p className="note"><Text>{column.note}</Text></p>}
-    {column.share && <button type="button" className="share" aria-pressed={isOpen(ways.panel, column.share.opens!)} onClick={() => ways.onOpen(claimPanelOf(column.share!.opens!))}>
-      <Cells percent={column.share.percent} held={column.share.held} label={`${column.share.percent}% ${column.share.text}`} /><strong>{column.share.percent}<small>%</small></strong><b><span><Text>{column.share.text}</Text></span><Marks of={column.share.marks} /></b></button>}
+    {column.share && <Counted {...{ share: column.share, ways }} />}
     {/* What the map leaves out is said once, under the first drawing of it. */}
     {column.lines.length > 0 && <Fork lines={column.lines} label={column.title} {...linesOn({ data, ways })}>{rest => <LeftOut {...{ data, ways, rest }} of={column.title} whole={i === first} />}</Fork>}
     {column.says.length > 0 && <Says {...{ column, ways }} />}
     {data.lacks.map && i === 0 && <Lost why={data.lacks.map} what="图" onAgain={onAgain} />}
   </section>)}</div>{first < 0 && <LeftOut {...{ data, ways }} of="图" />}</>;
+}
+
+/** A share, as cells and with its number large: within its sentence where that states it, otherwise above it. */
+function Counted({ share: { percent, held, text, marks, opens }, ways }: Pick<Given, 'ways'> & { share: Share }) {
+  const [before, number, rest] = aroundShare(text, percent) ?? ['', null, text], words = (part: string) => part && <span><Text>{part}</Text></span>;
+  return <button type="button" className="share" aria-pressed={isOpen(ways.panel, opens!)} onClick={() => ways.onOpen(claimPanelOf(opens!))}>
+    <Cells percent={percent} held={held} label={number ? text : `${percent}% ${text}`} />{before && <b>{words(before)}</b>}<strong>{number ? number.replace(/[%％]$/u, '') : percent}{!number?.endsWith('成') && <small>%</small>}</strong>{(rest || marks.length > 0) && <b>{words(rest)}<Marks of={marks} /></b>}</button>;
 }
 
 /** The sentences of a column, as many as the first screen has room for. What more there is opens beside the page, with everything else the column names. */

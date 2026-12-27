@@ -50,4 +50,6 @@ test('whoever stands in the middle has its neighbours on rows of their own', () 
 });
 test('a share becomes cells that can be counted', () => {
   assert.deepEqual([60, 85, 0, 100, 33].map(cellsOf), [{ cells: 10, full: 6, across: 4 }, { cells: 20, full: 17, across: 7 }, { cells: 10, full: 0, across: 4 }, { cells: 10, full: 10, across: 4 }, { cells: 20, full: 7, across: 7 }]);
+  // Nearly all is not all, and hardly any is not none.
+  assert.deepEqual([99, 98, 97.5, 2, 1, 0.4, 100, 0].map(percent => { const { cells, full } = cellsOf(percent); return [cells, full]; }), [[20, 19], [20, 19], [20, 19], [20, 1], [20, 1], [20, 1], [10, 10], [10, 0]]);
 });
