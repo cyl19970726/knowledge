@@ -99,6 +99,10 @@ test('what the library refuses comes back in its own words, cell by cell where i
   assert.deepEqual([late.code, late.result.error.message, late.result.error.cells], [1, 'This lease does not hold the question, or has ended', []]);
   assert.match(late.result.error.next, /get that first/, 'the same request again would only clash again');
 
+  bench.answer = refuse(409, 'IDEMPOTENCY_CONFLICT', 'Same key has different input');
+  assert.deepEqual([(await bench.go('put-back')).code, JSON.parse(readFileSync(bench.out, 'utf8')).error.commitStatus], [2, 'unknown'], 'its key comes from what it says, so it was stored before');
+  rmSync(bench.out);
+
   bench.answer = refuse(409, 'KNOWLEDGE_WRITER_REVOKED', 'This writer is shut out');
   assert.match((await bench.go('put-back')).result.error.next, /Nothing is wrong with the request/);
 
@@ -158,7 +162,7 @@ test('"no question now" is asked again, and a lease that has ended is not passed
   assert.notEqual(bench.heard[0]!.headers['idempotency-key'], bench.heard[1]!.headers['idempotency-key'], 'with the old key it would hear the old answer');
   assert.equal((await bench.go('take-question')).code, 0);
   assert.equal(bench.heard.length, 2);
-  assert.match(bench.said.at(-1)!, /The lease in it has ended.* name another result file/);
+  assert.match(bench.said.at(-1)!, /the lease in it has ended.* name another result file/);
 }));
 
 test('an answer or a key from one library is not taken for one from another', () => atBench(async bench => {
@@ -206,13 +210,18 @@ test('after a lost answer the same command goes on with the same key, however of
     assert.equal((await bench.go('take-question', undefined, { env })).code, 2, 'not getting through settles nothing');
     assert.deepEqual(held(), [key, 'unknown']);
   }
-  for (const answer of [refuse(401, 'UNAUTHORIZED', 'Authenticated token required'), refuse(409, 'KNOWLEDGE_WRITER_REVOKED', 'This writer is shut out'), refuse(409, 'IDEMPOTENCY_CONFLICT', 'Same key has different input'), refuse(503, 'BUSY', 'Come back later', { retryable: true })]) {
+  for (const answer of [refuse(401, 'UNAUTHORIZED', 'Authenticated token required'), refuse(409, 'KNOWLEDGE_WRITER_REVOKED', 'This writer is shut out'), refuse(503, 'BUSY', 'Come back later', { retryable: true })]) {
     bench.answer = answer;
     const { code, result } = await bench.go('take-question');
     assert.deepEqual([code, held()], [2, [key, 'unknown']]);
     assert.match(result.error.next, /[Rr]un the same command again/);
     assert.doesNotMatch(result.error.next, /Nothing was stored/);
   }
+
+  bench.answer = refuse(409, 'IDEMPOTENCY_CONFLICT', 'Same key has different input');
+  const clash = await bench.go('take-question');
+  assert.deepEqual([clash.code, held()], [2, [key, 'unknown']], 'a key that is taken tells that something was done');
+  assert.match(clash.result.error.next, /^Something was done under this key before.* tell whoever runs the library/);
 
   const sent = bench.heard.length, other = await bench.go('take-question', { ...GOOD['take-question']!.request, leaseSeconds: 60 });
   assert.equal(other.code, 2);
@@ -290,9 +299,11 @@ test('the token is never repeated: not from the command line, not from its file,
   bench.answer = refuse(401, 'UNAUTHORIZED', `Who is Bearer ${TOKEN}?`);
   const echoed = await bench.go('search');
   assert.equal(echoed.result.error.message, 'Who is Bearer [token]?');
-  bench.answer = (_heard, reply) => void reply.writeHead(400, { 'content-type': 'text/html' }).end(`${'x'.repeat(980)}${TOKEN}`);
-  await bench.go('search');
-  assert.ok(!written().includes(TOKEN.slice(0, 15)), 'nor half of it, where a long answer is cut short');
+  for (const status of [200, 302, 400, 500]) {
+    bench.answer = (_heard, reply) => void reply.writeHead(status, { 'content-type': 'text/html' }).end(`${'x'.repeat(980)}${TOKEN}`);
+    await bench.go('search');
+    assert.ok(!written().includes(TOKEN.slice(0, 15)), `nor half of it, where a long answer is cut short: ${status}`);
+  }
   assert.equal(await run(['search', '--token', TOKEN, '--in', 'a', '--out', bench.out], bench.env, line => bench.said.push(line)), 1);
   assert.ok(bench.said.at(-1)!.includes(USAGE));
   writeFileSync(file, `${TOKEN}\n`); chmodSync(file, 0o644);
