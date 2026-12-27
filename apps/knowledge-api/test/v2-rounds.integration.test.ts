@@ -32,7 +32,7 @@ function scripted(before:(step:keyof ClaimModels,text:string,signal:AbortSignal)
   const seen:{step:string;model:string;round:string;lane:string;operation:string}[]=[];
   const models=(names:{writer:string;reviewer:string}):LibraryModels=>({...names,forRound(round,begin):ClaimModels{
     const step=<I,O>(name:keyof ClaimModels,textOf:(input:I)=>string,answer:(input:I)=>O)=>async(input:I):Promise<Answer<O>>=>{
-      const model={read:SMALL,compare:SMALL,propose:names.writer,mend:names.writer,review:names.reviewer,recheck:LARGE}[name],{call,end}=await begin({step:name,model});seen.push({step:name,model,round,lane:call.lane,operation:call.operationId});
+      const model={read:SMALL,compare:SMALL,propose:names.writer,mend:names.writer,review:names.reviewer,recheck:LARGE,place:SMALL,checkPlaces:LARGE}[name],{call,end}=await begin({step:name,model});seen.push({step:name,model,round,lane:call.lane,operation:call.operationId});
       try{const text=textOf(input);await before(name,text,call.signal);const value=answer(input);await end({cost:COST,modelReturned:model});
         return {value,model,misfits:name==='propose'&&torn(text)?[{item:'claim',id:'n9',cell:'kind',value:'"synthetic"'}]:[]};}catch(error){await end({failed:error});throw error;}};
     return {
@@ -45,7 +45,7 @@ function scripted(before:(step:keyof ClaimModels,text:string,signal:AbortSignal)
           old:mark==='事实'?null:{claim:known as `C${number}`,how:mark==='不对'?'against':'same'},drives:null,number:null,forecast:null,view:null}];})})),
       mend:step('mend',()=>'',()=>({claims:[],unknowns:[],commandPassages:[]})),compare:step('compare',()=>'',()=>({howCountedA:null,howCountedB:null,same:'unknown' as const,differsIn:[]})),
       review:step('review',()=>'',({claims})=>claims.map(claim=>({claimId:claim.id as `n${number}`,verdict:'pass' as const,arrow:'not_an_arrow' as const,arrowQuote:null,mustFix:[],minor:[],missedOpposes:[],numbers:[],lookedAt:[]}))),
-      recheck:step('recheck',()=>'',()=>assert.fail('there is no arrow here')),
+      recheck:step('recheck',()=>'',()=>assert.fail('there is no arrow here')),place:step('place',()=>'',()=>assert.fail('there is no arrow here')),checkPlaces:step('checkPlaces',()=>'',()=>assert.fail('there is no arrow here')),
     };}});
   return {models,seen};
 }

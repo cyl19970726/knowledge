@@ -42,7 +42,7 @@ export function readClaudeRuntimeConfig(env:Record<string,string|undefined>):Cla
 }
 
 /** Jobs the local `claude` command may do. The generic model-call route stays on the API, where its money cap means something. */
-export const LOCAL_ROLES=['ask','source_plan','wiki_compile','relation_judgment','review_agent','source_read','claim_write','number_compare','claim_review','arrow_review','ask_split','ask_write','ask_review'] as const;
+export const LOCAL_ROLES=['ask','source_plan','wiki_compile','relation_judgment','review_agent','source_read','claim_write','number_compare','claim_review','arrow_review','place_write','place_review','ask_split','ask_write','ask_review'] as const;
 export type LocalRole=typeof LOCAL_ROLES[number];
 /** Off until somebody names them: no real model has been tried on answering from the library yet. */
 const ONLY_IF_NAMED:readonly LocalRole[]=['ask_split','ask_write','ask_review'];
@@ -58,10 +58,10 @@ export interface LocalClaudeRuntimeConfig extends Pick<ClaudeRuntimeConfig,'disc
 const LOCAL_MODEL_DEFAULTS:Readonly<Record<LocalRole,LocalModel>>={
   source_plan:'claude-haiku-5-5',relation_judgment:'claude-haiku-5-5',ask:'claude-haiku-5-5',
   wiki_compile:'claude-haiku-5-5',review_agent:'claude-sonnet-5-6',
-  source_read:'claude-haiku-5-5',number_compare:'claude-haiku-5-5',claim_write:'claude-sonnet-5-6',claim_review:'claude-haiku-5-5',arrow_review:'claude-sonnet-5-6',
+  source_read:'claude-haiku-5-5',number_compare:'claude-haiku-5-5',claim_write:'claude-sonnet-5-6',claim_review:'claude-haiku-5-5',arrow_review:'claude-sonnet-5-6',place_write:'claude-haiku-5-5',place_review:'claude-sonnet-5-6',
   ask_split:'claude-sonnet-5-6',ask_write:'claude-haiku-5-5',ask_review:'claude-sonnet-5-6'};
 /** Who writes, and who checks just that. */
-const WRITTEN_AND_CHECKED=[['wiki_compile','review_agent'],['claim_write','claim_review']] as const;
+const WRITTEN_AND_CHECKED=[['wiki_compile','review_agent'],['claim_write','claim_review'],['place_write','place_review']] as const;
 /** These two never are one model, whatever the space allows: an answer goes straight to whoever asked, and nobody looks at it again. An arrow is checked twice because two models miss different things. */
 const ALWAYS_TWO=[['ask_write','ask_review'],['claim_review','arrow_review']] as const;
 

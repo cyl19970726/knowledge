@@ -1,13 +1,13 @@
 import {z} from 'zod';
-import {ComparisonSchema,ProposalSchema,ReadingSchema,ReviewSchema,groundsOf,sentenceOf,siftAnswer,type Answer,type AskedFor,type BeginCall,type ClaimForReview,type ClaimModels,type Desk,type LibraryModels,type Misfit,type Verdict} from '@commerce/knowledge-application';
+import {ComparisonSchema,ProposalSchema,ReadingSchema,ReviewSchema,groundsOf,sentenceOf,siftAnswer,siftPlaces,PlaceCheckSchema,PlacingSchema,type Answer,type AskedFor,type BeginCall,type ClaimForReview,type ClaimModels,type Desk,type LibraryModels,type Misfit,type PlacesAsked,type Verdict} from '@commerce/knowledge-application';
 import {knowledgeCost,type ClaudeModelPort} from './model-port.ts';
 import type {LocalRole} from './config.ts';
 import {LIST,asWritten,cells,dayNames,escape,fenced,lay,outputFormat,textsOf} from './model-text.ts';
 import {invalidOutput,parseOutput} from './providers.ts';
-import {COMPARE_PROMPT,MEND_PROMPT,PROPOSE_PROMPT,READ_PROMPT,REVIEW_PROMPT} from './claim-prompts.ts';
+import {COMPARE_PROMPT,MEND_PROMPT,PLACE_PROMPT,PLACE_REVIEW_PROMPT,PROPOSE_PROMPT,READ_PROMPT,REVIEW_PROMPT} from './claim-prompts.ts';
 
 /** Each step has its own job, and each job its own model. */
-const ROLES={read:'source_read',propose:'claim_write',mend:'claim_write',compare:'number_compare',review:'claim_review',recheck:'arrow_review'} as const satisfies Record<keyof ClaimModels,LocalRole>;
+const ROLES={read:'source_read',propose:'claim_write',mend:'claim_write',compare:'number_compare',review:'claim_review',recheck:'arrow_review',place:'place_write',checkPlaces:'place_review'} as const satisfies Record<keyof ClaimModels,LocalRole>;
 export type ClaimRole=typeof ROLES[keyof typeof ROLES];
 /** A library needs every one of them. */
 export const CLAIM_ROLES:readonly ClaimRole[]=[...new Set(Object.values(ROLES))];
@@ -30,6 +30,13 @@ const byDay=(desk:Desk,claims:readonly ClaimForReview[])=>(verdict:Verdict):Verd
   const claim=claims.find(({id})=>id===verdict.claimId),asked=claim&&askedAs(desk,claim);
   return {...verdict,numbers:verdict.numbers.flatMap(line=>asked?.get(sentenceOf(line.said))?.as.map(said=>({...line,said}))??[line])};};
 const known=(desk:Desk)=>desk.claims().map(({label,claim})=>`${label}（${claim.kind}）${escape(claim.text)}｜撑它的：${LIST(groundsOf(claim).flatMap(cite=>desk.at(cite)??[]))}`).join('\n')||'（没有）';
+
+const DIRECTION={pushes:'左推着右',holds_back:'左拦着右',moves_together:'两边一起动',comes_before:'左在前，右在后'} as const;
+/** The topic is a person's words; the arrows, and the places that were made of others, come out of sources. */
+const placing=({topic,arrows,known}:PlacesAsked)=>({topic:`题：${escape(topic.text)}\n题里问的那样东西：${topic.about.map(escape).join('、')||'没写，照题看'}`,
+  known:`已经有的“哪一处”：\n<资料>\n${known.map(name=>`- ${escape(name)}`).join('\n')||'（没有）'}\n</资料>`,
+  arrows:`箭头：\n<资料>\n${arrows.map(({n,claim:{text,scope,drives},from})=>[`${n}. ${escape(text)}`,`范围：${escape(scope??'没写')}`,`左：${escape(drives!.from.name)}`,`右：${escape(drives!.to.name)}（${DIRECTION[drives!.direction]}）`,
+    `出自：${from.map(({title,publisher})=>`${escape(title??'没有标题')}（${escape(publisher??'不知道谁发的')}）`).join('；')}`].join('\n   ')).join('\n')}\n</资料>`});
 
 /** Every job through the command on this machine, whose own ledger counts the calls of each round once more. Whoever writes the claims and whoever checks them stand for the two sides. */
 export function createLocalLibraryModels(forRole:(role:ClaimRole,round:string|null)=>ClaudeModelPort):LibraryModels{
@@ -64,5 +71,8 @@ export function createClaudeClaimModels(options:{portFor:(role:ClaimRole)=>Claud
         [a,b].map((draft,index)=>`${'甲乙'[index]}：${escape(draft.text)}\n${cells(draft,textsOf(desk,at[index]!)).join('\n')}\n撑它的：${LIST(at[index]!)}`).join('\n\n'));},
     review:input=>check('review',input),
     recheck:input=>check('recheck',input),
+    place:input=>{const {topic,known,arrows}=placing(input);return ask('place',PLACE_PROMPT,PlacingSchema,siftPlaces.place,`${known}\n\n${arrows}`,`${topic}\n给上面每根箭头填一行。`);},
+    checkPlaces:({lines,...input})=>{const {topic,arrows}=placing(input);return ask('checkPlaces',PLACE_REVIEW_PROMPT,PlaceCheckSchema,siftPlaces.checkPlaces,arrows,
+      `${topic}\n填好的几行，一行一行审：\n<资料>\n${lines.map(({n,lands,where,what,cause})=>`${n}. ${lands?`落；哪一处：${escape(where!)}；怎么样了：${escape(what!)}`:'不落'}；原因：${escape(cause)}`).join('\n')}\n</资料>`);},
   };
 }

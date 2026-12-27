@@ -49,6 +49,7 @@ function library(script:{proposal:Partial<Proposal>;mended?:Partial<Proposal>;re
     async mend(input){calls.push('mend');asked.mend=input;return answer('mend',{...empty,...script.mended},script.mender??SONNET);},
     async compare(input){calls.push('compare');asked.compare=input;return answer('compare',{howCountedA:'甲',howCountedB:'乙',same:script.same??'yes',differsIn:script.differsIn??[]},HAIKU);},
     review:check('review',script.reviews,script.checker??HAIKU,usual),recheck:check('recheck',script.rechecks,SONNET,usual),
+    place:async()=>assert.fail('a part places nothing'),checkPlaces:async()=>assert.fail('a part places nothing'),
   };
   const digest=createSourceDigest({standing:async()=>held.claims??[],mayShare:item=>!held.closed?.some(shut=>shut.record.ref.objectId===item.record.ref.objectId),rename:async(_context,names)=>{renamed.push(...names);},
     features:{async propose(_context,_ref,proposal){features.push(proposal);return {features:PORT.features,kept:[]};},

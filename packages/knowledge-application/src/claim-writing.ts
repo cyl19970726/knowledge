@@ -62,11 +62,11 @@ export type Comparison=z.infer<typeof ComparisonSchema>;
 // ---------------------------------------------------------------- what of an answer can be used
 
 /** A cell that a model filled with something it may not hold. Only the item it is in is left out, the rest of the answer counts; of a verdict, what it holds against the claim. */
-export interface Misfit {item:'claim'|'passage'|'renamed'|'verdict'|'kind'|'comparison';id:string|null;cell:string;value:string}
+export interface Misfit {item:'claim'|'passage'|'renamed'|'verdict'|'kind'|'comparison'|'arrow';id:string|null;cell:string;value:string}
 const valueAt=(item:unknown,path:readonly PropertyKey[])=>path.reduce<unknown>((value,name)=>(value as Record<PropertyKey,unknown>|null|undefined)?.[name],item);
-const misfitsOf=(item:Misfit['item'],raw:unknown,error:z.ZodError):Misfit[]=>{const named=raw as {id?:unknown;claimId?:unknown}|null,id=named?.id??named?.claimId;
-  return error.issues.map(({path})=>({item,id:typeof id==='string'?id:null,cell:path.join('.')||'whole',value:(JSON.stringify(valueAt(raw,path))??'nothing').slice(0,200)}));};
-function sift<T>(item:Misfit['item'],list:readonly unknown[],schema:z.ZodType<T>,misfits:Misfit[]):T[]{
+const misfitsOf=(item:Misfit['item'],raw:unknown,error:z.ZodError):Misfit[]=>{const named=raw as {id?:unknown;claimId?:unknown;n?:unknown}|null,id=named?.id??named?.claimId??named?.n;
+  return error.issues.map(({path})=>({item,id:typeof id==='string'?id:typeof id==='number'?String(id):null,cell:path.join('.')||'whole',value:(JSON.stringify(valueAt(raw,path))??'nothing').slice(0,200)}));};
+export function sift<T>(item:Misfit['item'],list:readonly unknown[],schema:z.ZodType<T>,misfits:Misfit[]):T[]{
   return list.flatMap(raw=>{const parsed=schema.safeParse(raw);if(parsed.success)return [parsed.data];misfits.push(...misfitsOf(item,raw,parsed.error));return [];});
 }
 const Items=z.array(z.unknown()),Outer={reading:z.object({kind:z.unknown(),side:z.string().nullable(),mentions:z.array(z.string()),passages:Items,renamed:Items}),
