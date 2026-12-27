@@ -2102,7 +2102,7 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 <tbody>
 <tr>
 <td><code>/put-question</code></td>
-<td>放一道题。问的是同一样东西、上一级也相同、只差空格、标点、大小写、全半角的，并成一道</td>
+<td>放一道题。问的是同一样东西、上一级也相同，字也一样的，并成一道。只放过三样：全半角、空白、句尾的问号句号叹号</td>
 <td><code>questions:write</code></td>
 <td>要</td>
 </tr>
@@ -2123,12 +2123,14 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 <ul>
 <li><strong>三条道</strong>：先“改错的”，再“人问的”，最后“自己想问的”。替人问（<code>from</code> 填 <code>person</code> 或 <code>chat</code>）的主体，身份得是人，不是人的要另有 <code>questions:ask-for-person</code>，没有就退 <code>QUESTION_ORIGIN_FORBIDDEN</code>。</li>
 <li><strong>同一条道里</strong>：先看影响大不大，一样大再比“没把握 ÷ 花多少”，再一样就先来先查。同一道题接连两圈没带来新东西，影响降一档，降到最低为止。有了新东西，或者人又问了一次，就回到原来那一档。</li>
-<li><strong>拿不准的不并</strong>：1.5 和 15、-$5 和 $5、16Gb 和 16GB、5 mW 和 5 MW、“停？电够吗”和“停电？够吗”都算两道。<code>about</code> 或 <code>parent</code> 不一样，字一样也算两道。并掉的那一道为什么问，记在底账里。</li>
+<li><strong>别的差一个字就是两道</strong>：大小写、中间的标点、正负号、单位都照原样比，1.5 和 15、16Gb 和 16GB、HBM3E 和 hbm3e 都算两道。并错了会丢一道，没并只是多查一次，所以程序不猜。空白连着的算一个，头尾的、挨着汉字的不算。只有“问的是什么东西”那一格的名字不分大小写，和库里别处认名字一样。<code>about</code> 或 <code>parent</code> 不一样，字一样也算两道。并掉的那一道为什么问，记在底账里。放题的人没有 <code>questions:read</code>，就看不到别人为什么问：回话的 <code>why</code> 放他自己这次写的，<code>warnings</code> 里说一句。</li>
+<li><strong>影响大小由程序先算</strong>：离最早那道题两步以内加一档；它怀疑的那条判断上面靠着别的判断，加一档，靠着三条以上加两档；最低一档，最高三档。模型只能在这上面动一档，还要写为什么，没写就不动。</li>
 <li><strong>又问了一遍</strong>：人问的，自己想问的那道挪到“人问的”。发现写错了、过期了、预测到期了，挪到“改错的”。已经答完、放下的，重新打开。库自己又想到一次，什么都不变。</li>
-<li><strong>租约</strong>：租约号只在领题的回话里给，题上只写谁领着、到几点。过了期题自动放回去，拿旧租约再来退 <code>QUESTION_LEASE_INVALID</code>，换一个新的幂等键重新领。</li>
-<li><strong>消化</strong>：交回去以后有期限，等于一圈最多几次模型调用乘每次最长几秒，过了期题也自动放回去。</li>
-<li><strong>说哪一句错了</strong>：<code>wrongClaim</code> 填那条判断的号和版本，题直接进“改错的”。只有人能填，指着不同判断的算两道；没有这条判断，或者填的人看不到它，退 <code>CLAIM_UNKNOWN</code>。</li>
-<li><strong>带出来的页</strong>：题挂在某一页上，领的时候带上那页现在的正文，前提是领的人读得到。</li>
+<li><strong>说哪一句错了</strong>：<code>wrongClaim</code> 填那条判断的号和版本，题直接进“改错的”；没有就写 <code>null</code>，不能不写。只有 <code>from</code> 是 <code>person</code> 或 <code>chat</code> 的能填，指着不同判断的算两道。没有这条判断，或者填的人看不到它，退 <code>CLAIM_UNKNOWN</code>。</li>
+<li><strong>租约</strong>：租约号只在领题的回话里给，题上只写谁领着、到几点。过了期题自动放回去，拿旧租约再来退 <code>QUESTION_LEASE_INVALID</code>，换一个新的幂等键重新领。到几点看的是真的钟：把库的日子拨快一个月，没到点的租约还在。</li>
+<li><strong>消化</strong>：交回去以后有期限，等于一圈最多几次模型调用乘每次最长几秒，也看真的钟，过了期题自动放回去。同一道题接连三次这样没了下文，就放下（<code>parked</code>），等人再问才重新排队。</li>
+<li><strong>带出来的页</strong>：题挂在某一页上，领的时候带上那页现在的正文，前提是领的人读得到。那页或者被说错的那句没读到，题照样给，<code>known</code> 空着，回话的 <code>warnings</code> 里说一句。</li>
+<li><strong>要不要原样再试</strong>：新口只有 503 的 <code>retryable</code> 是 <code>true</code>。409 是撞上了，不改点什么，再送一遍还是撞。</li>
 <li>账不改 epoch，不让任何页失效。</li>
 </ul>
 <h3 id="knowledge-onboarding--放原件读原件合同第二版开发工作树候选">放原件、读原件（合同第二版，开发工作树候选）</h3>
@@ -2158,11 +2160,13 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 </tbody>
 </table></div>
 <ul>
-<li><strong>现在只收原件</strong>。<code>what</code> 填 <code>report</code> 或 <code>withdraw</code>，退 <code>PUT_BACK_KIND_UNSUPPORTED</code>。只存地址的原件和调用者反馈切不成段，退 <code>PUT_BACK_TEXT_REQUIRED</code>。</li>
+<li><strong>现在只收原件</strong>。<code>what</code> 填 <code>report</code> 或 <code>withdraw</code>，退 <code>PUT_BACK_KIND_UNSUPPORTED</code>。只存地址的原件和调用者反馈切不成段，正文全是空白的没东西可读，都退 <code>PUT_BACK_TEXT_REQUIRED</code>。</li>
+<li><strong>存不下的字先拒</strong>：空字符、半个表情（落单的代理项）数据库存不下，退 <code>TEXT_NOT_STORABLE</code>，写明是哪一格、第几个字。老的登记接口也一样。</li>
 <li><strong>一起成一起败</strong>：核题、存原件、标题、特征在一个事务里。存好以后才起后面的活；后面的活没起来，回 <code>PUT_BACK_UNFINISHED</code>，<code>commitStatus</code> 是 <code>committed</code>，拿原来的键再送一次就补上。</li>
-<li><strong>同一份再送一次</strong>：同一个人、同一版、内容没变，<code>expectedSourceHead</code> 填现在这一版，只改标题和特征，不出新版本。同一版的内容变了，退 <code>SOURCE_VERSION_CONFLICT</code>。</li>
-<li><strong>特征记在谁名下</strong>：人填的，后来的模型和程序都改不动。模型只能改自己填的。没登记型号的智能体不能带特征，退 <code>FEATURE_MODEL_REQUIRED</code>。没采用的不会单说，读一次就看得到。</li>
-<li><strong>读不到的</strong>：没有这份、撤回了、不在读者名单里，回的都是同一句 <code>NOT_FOUND</code>。</li>
+<li><strong>同一份再送一次</strong>：同一个人、内容没变，就回原来那一份，不出新版本，不让任何页失效。<code>expectedSourceHead</code> 填现在这一版，标题和特征照新送的改；填 <code>null</code> 也收，但没看过现在是什么样，只补还空着的，不盖已有的。内容变了又没写现在是哪一版，退 <code>SOURCE_HEAD_CONFLICT</code>，话里写明现在是哪一版，只有放它的人听得到。改了发布者，<code>record.provenance</code> 里仍是当初报的，特征里才是新的。发布者和日期也算特征，改了照收；没填的不算改。同一版的内容变了，退 <code>SOURCE_VERSION_CONFLICT</code>。</li>
+<li><strong>送新的一版</strong>：靠着上一版的页要重新看，和老的登记接口一样。</li>
+<li><strong>特征记在谁名下</strong>：人填的，后来的模型和程序都改不动，别人再送一次也改不动。模型只能改自己填的，人可以改模型填的。没登记型号的智能体不能带特征，退 <code>FEATURE_MODEL_REQUIRED</code>。没采用的不会单说，读一次就看得到。</li>
+<li><strong>读不到的</strong>：没有这份、撤回了、不在读者名单里，回的都是同一句 <code>NOT_FOUND</code>。这一段是听另一份原件说的、而那一份读不到，<code>heardFrom</code> 就空着，<code>limitations</code> 里写“另有出处，你看不到”，不给它的号。</li>
 <li><code>putBack</code> 的请求里没有 <code>purpose</code> 这一格，要写在网址参数里，不写按 <code>exploration_reading</code> 算。</li>
 <li>每一段上写着哪些判断靠着它（<code>leanedOnBy</code>），换掉的、撤下的不算，读的人看不到的判断也不列。</li>
 </ul>
@@ -2193,11 +2197,22 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 </tbody>
 </table></div>
 <ul>
-<li><strong>冻住的是写下的话</strong>。独立来源几个、把握、处境都是算出来的，另放，每变一次记一行，只加不改。</li>
+<li><strong>冻住的是写下的话</strong>。独立来源几个、把握、处境都是算出来的，另放，每变一次记一行，只加不改。每一行的时间不早于上一行，钟拨回去也一样。</li>
+<li><strong>独立来源怎么取来数</strong>：引到的原件、同一份稿的别的几份、段落说的是听谁说的，一手一手取全了再数。没人引过的照抄稿也算在内，它说得不一样，这一段就算查不到。同一份原件前后两版署的名字不同，两个名字算一个人。早先没存特征的原件，写判断的时候先补上。</li>
 <li><strong>写和审要两个身份</strong>，同一个身份退 <code>CLAIM_SELF_REVIEWED</code>。没有往里写判断的口，只有服务自己能写。</li>
-<li><strong>换一句</strong>要写明是说错了、情况变了，还是同一句话多了支持、多了反对。后两种一个字都不许动。</li>
+<li><strong>审的是哪一稿，进的就得是哪一稿</strong>：先找过反对的，再审，没找过就填 <code>null</code>；审的人放行时带上稿子和“找过哪些反对”合起来的指纹（<code>claimFingerprint</code>），哪一样改过一格都对不上，退 <code>CLAIM_REVIEWED_ANOTHER_DRAFT</code>。哪一刻知道的（<code>learned</code>）由服务填，稿子里带了就退。</li>
+<li><strong>一次可以进几条</strong>，最多 50 条，要么都进，要么都不进。两条打架，由写的那一步给两边各写一笔，这样一起送进来；程序不替它猜。</li>
+<li><strong>同一个幂等键只算一次</strong>，进账和定输赢都要。</li>
+<li><strong>换一句</strong>要写明是说错了、情况变了，还是同一句话多了支持、多了反对、少了支持。后三种一个字都不许动。</li>
 <li><strong>塌了往上传</strong>：靠着的那句倒了，上面的全部变成 <code>needs_review</code>，变化里写着是因为哪一句。</li>
-<li><strong>太久没人看</strong>：过了 <code>reviewAfterDays</code>，也变成 <code>needs_review</code>。</li>
+<li><strong>撤了一份原件，也一路往上传</strong>：靠着它的、再上面的，重算时全标。还没重算，新判断也靠不上去，退 <code>CLAIM_BASIS_SOURCE_WITHDRAWN</code>。</li>
+<li><strong>靠着的预测说中了</strong>，靠着它的那条照旧站着，要重看时换一版也照样能靠它；新写的判断不能靠它。</li>
+<li><strong>撤了一份、剩下的还撑得住</strong>：换一版，<code>why</code> 填 <code>less_support</code>，一个字不动，只去掉撤了的那份的段。去掉的不是撤了的，退 <code>CLAIM_NOT_LESS_SUPPORT</code>。靠着它的判断要重新看。</li>
+<li><strong>再看一遍还站得住</strong>：话一个字不动，靠的换成最新一版，<code>why</code> 填 <code>more_support</code>。只因为它才亮的，重算时自己灭。</li>
+<li><strong>反对的那份撤了，反对就不算</strong>，处境重算，那一行还留着。</li>
+<li><strong>太久没人看</strong>：过了 <code>reviewAfterDays</code>，这一条变成 <code>needs_review</code>，不往上传。</li>
+<li><strong>预测没到日子，不能判没说中</strong>，退 <code>CLAIM_NOT_DUE</code>；提前说中可以判。</li>
+<li><strong>箭头要两家才成立的</strong>，只数查得到的，查不到的那一个不算。</li>
 <li><strong>读不到的</strong>：判断引的原件里有一份读的人看不到，这条判断和靠着它的都不出现。</li>
 </ul>
 <h4 id="knowledge-onboarding--放进去的原件自己变成判断">放进去的原件，自己变成判断</h4>
@@ -2206,23 +2221,60 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 <li><strong>一份原件一个活</strong>：同一版再送，还是那个活，不会做两遍。做坏了的再送一次，重新排队。</li>
 <li><strong>按圈做</strong>：一个分库同时只开一圈。回话之前圈就开好了，所以最新一圈结束了，就是手上没活。</li>
 <li><strong>先做谁的</strong>：题上写着是改错、人问的还是库自己想的，就走哪条道，先后也按这个。没带题的，人放的算人的，别的算库自己的。</li>
-<li><strong>到上限就停</strong>：一圈最多 40 次、一天最多 200 次模型调用。一圈的次数用完，剩下的活还在，当场接着开下一圈，一天最多 5 圈。人又放了新原件，总能再开一圈，但一天的次数不会多出来。</li>
+<li><strong>到上限就停</strong>：一圈最多 40 次、一天最多 200 次模型调用。一圈的次数用完，剩下的活还在，当场接着开下一圈，一天最多 5 圈。一圈至少要够做一截，也就是 12 次，配得比这少就不启动。人又放了新原件，总能再开一圈，但一天的次数不会多出来。</li>
 <li><strong>次数怎么分</strong>：一天的一半留给人。另一半里，库自己想的最多用一半，剩下的留着改错。</li>
 <li><strong>断了接着做</strong>：正做着的那一截从头重做，做完的不重来。同一截两次都坏，或者两次都把程序带倒，就停下等人看。</li>
+<li><strong>没做完的，下一圈再来</strong>：审不出结果、有几条用了同一个号，这一截就算没做完。能用的判断照收，这一圈不再碰它，下一圈从头再做一遍。做了三次还这样，就停下等人看。人再送一次，重新数。</li>
+<li><strong>一条被拒，不连累别的</strong>：做出来的几条一条一条进账。门没放行的那条、靠着它的那几条不进，各记一笔为什么；别的照进。</li>
+<li><strong>准许同一家审的分库</strong>：启动时说一声是哪几个分库。写和审真是同一家的，每条判断另记一笔。</li>
 <li><strong>模型问不了</strong>（没登录、到了限额、连不上）：这一圈结束，活放回去，隔 15 分钟再试，接连不行就越隔越久，最多 4 小时。</li>
 <li><strong>看进度</strong>：<code>rounds</code> 给最近几圈，每圈花了多少、多了和改了哪些判断。带着题号问，只列这道题的，加上不属于哪道题的。要有 <code>rounds:read</code>。</li>
 <li><strong>哪天算哪天</strong>：圈按库的日子算，调用次数按真的日子（UTC）算。</li>
 </ul>
 <h4 id="knowledge-onboarding--一截原件里面怎么走">一截原件里面怎么走</h4>
-<p>写的和审的是两个型号。一次给一截原件，最多 8 次调用：填每段听谁说的、提判断、审、按毛病改一次再审，两个数打架时再比一次数法。</p>
+<p>一次给一截原件，最多 12 次调用：填每段听谁说的、提判断、审、按毛病改一次再审，两个数打架时再比一次数法。</p>
+<div class="table-scroll"><table>
+<thead>
+<tr>
+<th>活</th>
+<th>默认型号</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>填每段听谁说的、比两个数的数法</td>
+<td>Haiku</td>
+</tr>
+<tr>
+<td>提判断、按毛病改</td>
+<td>Sonnet</td>
+</tr>
+<tr>
+<td>审判断</td>
+<td>Haiku</td>
+</tr>
+<tr>
+<td>画箭头的，再审一道</td>
+<td>Sonnet，另开一次，不告诉它前一道怎么说</td>
+</tr>
+</tbody>
+</table></div>
 <ul>
+<li><strong>写和审不是一家</strong>：启动时核一次，每条判断进账时再核一次（<code>CLAIM_SAME_MODEL</code>），看的是真正答话的型号。分库的规矩 <code>reviewerModel</code> 可以放开；写和审是两个身份，这条没有开关。</li>
+<li><strong>画箭头的要两道都放行</strong>。两道都审完才退回，写的人一次改完。</li>
 <li><strong>程序先过一遍</strong>：段号在不在、箭头写没写哪一段说的、解释靠着哪几条。过不了的不送审。</li>
 <li><strong>审的人说的话要有出处</strong>：每条要命的毛病、每支判“原文明说”的箭头，都要抄一截原文，写明哪一段。程序去那一段里找，只放过空格和全半角。找不到，那条不算数，写的人看不到，只记下来。</li>
-<li><strong>不算数不等于过</strong>：剩下的撑不起这个结论，就重审一次；再这样，停下等人看。</li>
+<li><strong>不算数不等于过</strong>：剩下的撑不起这个结论，就重审一次；再这样，停下等人看。同一条说了两遍，或者说箭头是拼的又放行，也算没审。有一格填错被扔的，那条判断这一轮就算没审，不看剩下的；认不出说的是哪条的，这一轮审的全算没审。</li>
 <li><strong>“原文里没有”没话可抄</strong>：引文空着，写明看了哪几段；一段都没看的，也不算数。</li>
-<li><strong>漏掉的反话</strong>：审的人指出来、原话对得上的，直接挂到这条判断上；旧判断和它说反了，旧的那条也挂上。只用它指的是哪一段，它的话不进库。</li>
+<li><strong>漏掉的反话</strong>：审的人指出来、原话对得上的，直接挂到这条判断上。旧判断真的靠着那一段，旧的那条也挂上。只用它指的是哪一段，它的话不进库。</li>
+<li><strong>夹着命令的段不能引</strong>：引了的退回去换一段；没有别的段说这件事，停下等人看。段号外面套了括号、多了空格、写成全角，照样认；还认不出是哪一段的，这一截一条都不收，等人看。</li>
+<li><strong>看法摆出说在哪一段</strong>，连左右几段，审的人核是不是那个人说的。库里的看法也一样摆。</li>
+<li><strong>两个数说是数法不同，要写明哪一格</strong>：数的东西、单位、范围、日子、怎么数的。程序去核那一格，两边都写了、写的又不一样，才把反话去掉。核不上，两边照旧标着打架。</li>
+<li><strong>审过那一刻就记指纹</strong>。往后只许两样：加反对的段，去掉上面核过的那条的段。每动一次当场重记；别的地方变了，当场报错。</li>
 <li><strong>改过的当新写的</strong>，连靠着它的那几条一起再审。改一次还不行，就不要了。</li>
-<li><strong>名字原文里要有</strong>：“听谁说的”填了原文里找不到的名字，当作追不到头。改名要两个名字都在那一段里。</li>
+<li><strong>填了不认识的词，只扔那一条</strong>，记下是哪一格、填了什么，别的照收。写的人那边扔过东西，这一截就算没做完（<code>unfinished</code>），要再做一遍。几条用了同一个号，都不要，也算没做完：别的条靠它时，不知道说的是谁。</li>
+<li><strong>名字原文里要有</strong>：“听谁说的”填了原文里找不到的名字，当作追不到头。后面的段更正了前面，听更正的。改名要两个名字都在那一段里。</li>
+<li><strong>交出去的次序就是进账的次序</strong>：先是被靠着的，再是靠着它的；换掉旧判断的，排在还靠着旧判断的后面。绕成圈、怎么排都不行的，退回去改。</li>
 </ul>
 <h3 id="knowledge-onboarding--接入维护任务周期-lint-与判断端口">接入维护任务、周期 Lint 与判断端口</h3>
 <p>宿主显式启用维护能力和 active writer grant，并授予 <code>maintenance:write</code> 才可调用 SDK 的 <code>collectMaintenance</code>、<code>lintWiki</code>、<code>cancelMaintenance</code>；<code>maintenance:read</code> 用于 <code>maintenanceTasks</code>、<code>maintenanceTask</code>、<code>maintenanceFindings</code>。收集按来源/知识事件流推进独立游标；Lint 按 <code>cycleKey</code>、<code>shardCount</code>、<code>shard</code>、<code>methodVersion</code> 与当前页头 UUID 游标推进。对下一页继续使用相同周期与分片输入，检查 collect 的 <code>hasMore</code> 或 pass 的 <code>complete</code>；不要把每页当成新 SDK 幂等写请求用同一个 header 键重放。HTTP/SDK 的字段与限额以共享 schema 为准。</p>
@@ -3487,7 +3539,7 @@ make docs-knowledge-check
 </tr>
 <tr>
 <td><code>KNOWLEDGE_CLAUDE_LOCAL_MODELS</code></td>
-<td>按角色换模型，只收全名 <code>claude-haiku-5-5</code> 和 <code>claude-sonnet-5-6</code>，例如 <code>ask=claude-sonnet-5-6</code>；写简称启动就报错，错误里有该填的全名。默认审稿 <code>review_agent</code> 用 <code>claude-sonnet-5-6</code>，其余用 <code>claude-haiku-5-5</code>。写判断是 <code>claim_write</code>，审判断是 <code>claim_review</code>，默认也是一小一大。写页和审稿、写判断和审判断设成同一个，启动就报错，除非这个进程管的每个分库都写在下面的 <code>KNOWLEDGE_REVIEW_SAME_MODEL_SPACES</code> 里。</td>
+<td>按角色换模型，只收全名 <code>claude-haiku-5-5</code> 和 <code>claude-sonnet-5-6</code>，例如 <code>ask=claude-sonnet-5-6</code>；写简称启动就报错，错误里有该填的全名。审稿 <code>review_agent</code>、提判断 <code>claim_write</code>、画箭头的再审一道 <code>arrow_review</code> 默认用 <code>claude-sonnet-5-6</code>；其余用 <code>claude-haiku-5-5</code>，填每段听谁说的 <code>source_read</code>、比数法 <code>number_compare</code>、审判断 <code>claim_review</code> 也在里面。写页和审稿、提判断和审判断，哪一对设成同一个，启动就报错，除非这个进程管的每个分库都写在下面的 <code>KNOWLEDGE_REVIEW_SAME_MODEL_SPACES</code> 里。审判断和画箭头的再审一道也不能是同一个，分库放开了也不行。</td>
 </tr>
 <tr>
 <td><code>KNOWLEDGE_CLAUDE_LOCAL_COMMAND</code></td>
@@ -3495,10 +3547,15 @@ make docs-knowledge-check
 </tr>
 <tr>
 <td><code>KNOWLEDGE_CLAUDE_ROLES</code></td>
-<td>同上表，但不含 <code>model_call</code>：通用模型调用只走 API。</td>
+<td>同上表，但不含 <code>model_call</code>：通用模型调用只走 API。多出 <code>source_read,claim_write,number_compare,claim_review,arrow_review</code>，把原件变成判断用的，要就五个一起要，见下面“谁写判断，谁审判断”。</td>
 </tr>
 </tbody>
 </table></div>
+<p><strong>从写简称的旧版升上来：</strong></p>
+<ul>
+<li>两处的模型名都要改成全名：API 的 <code>KNOWLEDGE_CLAUDE_LOCAL_MODELS</code>，和审阅进程的 <code>KNOWLEDGE_REVIEW_AGENT_CLAUDE_LOCAL_MODELS</code>。</li>
+<li>先让没做完的活做完，再升。模型名算在幂等键里，名字一换，拿旧键重试会报冲突，或者重做一遍。</li>
+</ul>
 <p>外发规则和遮名字的规则与 API 接法相同。审阅 agent 的同名设置加前缀 <code>KNOWLEDGE_REVIEW_AGENT_CLAUDE_LOCAL_</code>，这时不用填 <code>KNOWLEDGE_REVIEW_AGENT_SPEND_FILE</code>。</p>
 <p>命令在一个空的临时文件夹里跑，用完就删；进程被杀时，命令和它起的东西跟着停；没来得及删的文件夹，下次启动时清掉。资料只从标准输入进；系统提示词放在私有文件里，不写在命令行上。不给它任何工具，不读任何设置，也不把 <code>ANTHROPIC_API_KEY</code> 传给它。</p>
 <ul>
@@ -3511,14 +3568,14 @@ make docs-knowledge-check
 <pre><code class="language-sh">KNOWLEDGE_TEST_CLAUDE_COMMAND=&quot;$(command -v claude)&quot; node --import tsx --test packages/adapters/knowledge-claude/test/local-command.real.test.ts
 </code></pre>
 <p>要重新登录时报 <code>MODEL_LOGIN_REQUIRED</code>，额度用完报 <code>MODEL_RATE_LIMITED</code>，服务出故障、断网报 <code>MODEL_UNAVAILABLE</code>。这三种不算次数，之后十分钟内不再启动命令，审稿单留在队里等下一轮。到了次数上限报 <code>MODEL_CALL_LIMIT_REACHED</code>。启动以后先问版本，15 秒还没答，也报 <code>MODEL_UNAVAILABLE</code>，资料还没给它。正式那次超时报 <code>MODEL_CALL_STOPPED</code>，算一次；一次最长多久，取设置的秒数和作业剩下的时间里短的那个，所以作业自己先知道结果。账的最后一行只写了一半，跳过并记一笔；坏在中间的报 <code>MODEL_LEDGER_DAMAGED</code>，停下来等人修，因为上限数不准了。这些结果都是确定的，作业记为 <code>failed</code>，不会停在 <code>outcome_unknown</code>。</p>
-<p>不论用哪种接法，审阅 agent 都不能放行同一个模型写的页（<code>REVIEW_SAME_MODEL</code>，同一系列的不同版本也算同一个），这种单子转给人。主体文件里 agent 的 <code>model</code> 要照实填，没填也不能放行。审阅进程每一轮开头都问一次接口，看主体文件里把自己写成了什么：不是 <code>agent</code>、没写模型，或者写的和真在用的不是同一系列，就停下退出，一张也不审。改对主体文件、重启 API 再开。某个分库确实要用同一个模型审，把它的空间 id 写进 <code>KNOWLEDGE_REVIEW_SAME_MODEL_SPACES</code>（逗号分隔，默认空），API 和审阅 agent 都要设；没写进去的分库照旧不许。这会放松检查，要使用者同意。写的和审的必须是两个主体，这条没有开关。</p>
+<p>不论用哪种接法，审阅 agent 都不能放行同一个模型写的页（<code>REVIEW_SAME_MODEL</code>，同一系列的不同版本也算同一个，名字认不出的也当同一个），这种单子转给人。主体文件里 agent 的 <code>model</code> 要照实填，没填也不能放行。审阅进程每一轮开头都问一次接口，看主体文件里把自己写成了什么：不是 <code>agent</code>、没写模型，或者写的和真在用的不是同一系列，就停下退出，一张也不审。改对主体文件、重启 API 再开。某个分库确实要用同一个模型审，把它的空间 id 写进 <code>KNOWLEDGE_REVIEW_SAME_MODEL_SPACES</code>（逗号分隔，默认空），API 和审阅 agent 都要设；没写进去的分库照旧不许。这会放松检查，要使用者同意。写的和审的必须是两个主体，这条没有开关。</p>
 <p>其余的仓库测试只用一个假的 <code>claude</code> 命令，不调模型。</p>
 <h3 id="knowledge-operations--一天的额度按道分开发工作树候选">一天的额度按道分（开发工作树候选）</h3>
 <p>额度可以给“人问的”留一份。设了 <code>personShare</code>（0 到 1）以后，“改错的”和“自己想问的”两条道合起来，只能用到一天额度的 <code>1 − personShare</code>；人问的能一直用到一天的上限。API 按美元算，本机的 <code>claude</code> 命令按次数算，规矩是同一条。</p>
 <ul>
 <li>一天的上限先看，到了报 <code>MODEL_DAILY_BUDGET_EXCEEDED</code>（API）或 <code>MODEL_CALL_LIMIT_REACHED</code>（本机）。只是自己那一份用完，报 <code>MODEL_LANE_BUDGET_EXCEEDED</code>。这几种都没有调到模型，不花钱、不算次数。</li>
 <li>账里每一笔记着是哪个空间、哪条道。没说是哪条道的，和早先的老账，只算进一天的总数。</li>
-<li>现在没有环境变量能设它，启动程序也没传，所以默认不分道，和以前一样。等自己一圈一圈查的那个循环写好再接上。</li>
+<li>现在没有环境变量能设它，启动程序也没传，所以这本账默认不分道。库自己一圈一圈做的活另外分，见<a href="#knowledge-onboarding">接入</a>的“放进去的原件，自己变成判断”。</li>
 </ul>
 <h2 id="knowledge-operations--配置多个调用主体k5-开发工作树候选">配置多个调用主体（K5 开发工作树候选）</h2>
 <p>一个独立 API 可以同时服务多个主体，各有自己的令牌、用途、动作和安装标识。设 <code>KNOWLEDGE_API_PRINCIPALS_FILE</code> 指向主体文件后，不再使用 <code>KNOWLEDGE_API_TOKEN</code>（两者不能同时设置）；项目与空间仍取 <code>KNOWLEDGE_API_PROJECT_ID</code> 和 <code>KNOWLEDGE_API_SPACE_IDS</code>，主体的 <code>spaceIds</code> 只能是其子集。</p>
@@ -3535,20 +3592,21 @@ make docs-knowledge-check
 </code></pre>
 <p><code>actor</code> 由部署方在服务端声明，调用方不能在请求里自称是人或 agent；只有 <code>agent</code> 主体可以写 <code>model</code>。独立审阅规则不变：审阅人必须是提议人以外的主体（<code>SELF_REVIEW_FORBIDDEN</code>），这个主体可以是审阅 agent。审阅完成后，审阅票据带 <code>reviewer: {principalId, kind, model}</code>，便于把 AI 审阅和人工审阅分开统计。未单独设置 <code>KNOWLEDGE_SOURCE_READER_IDS</code> 时，所有已配置主体都是新登记来源的读者，审阅主体因此能读取被引用的原文。</p>
 <h3 id="knowledge-operations--谁写判断谁审判断">谁写判断，谁审判断</h3>
-<p><code>KNOWLEDGE_LIBRARY_WRITER</code> 和 <code>KNOWLEDGE_LIBRARY_REVIEWER</code> 填主体文件里的两个 ID，要设就一起设，还要有写入权。启动时核四样，有一样不对就不启动：</p>
+<p><code>KNOWLEDGE_LIBRARY_WRITER</code> 和 <code>KNOWLEDGE_LIBRARY_REVIEWER</code> 填主体文件里的两个 ID，要设就一起设，还要有写入权。启动时核五样，有一样不对就不启动：</p>
 <ul>
 <li>是两个主体。这条没有开关。</li>
 <li>都登记成 <code>agent</code>，都写了 <code>model</code>。</li>
+<li>型号的名字认得出。认得的只有 Haiku、Sonnet、Opus、Fable 四个系列，拼错的、别家的都不启动，报错里写明是哪个名字。</li>
 <li>不是同一系列的模型。写的人能用的每个分库都列在 <code>KNOWLEDGE_REVIEW_SAME_MODEL_SPACES</code> 里，才准相同。</li>
 <li>写的人够得着的分库和用途，审的人都够得着。</li>
 </ul>
 <p>这时原件只存着。要让它们自己变成判断，再加三样：</p>
 <ul>
-<li>本机的命令开着（见上面“改用本机的 <code>claude</code> 命令”），<code>KNOWLEDGE_CLAUDE_ROLES</code> 没有把 <code>claim_write</code>、<code>claim_review</code> 去掉。走 API 的那条路只有一个模型，还做不了。</li>
-<li>两个主体登记的 <code>model</code>，和这两个角色实际用的一样，不一样就不启动。写的人要有 <code>sources:features</code>，也要在能读原件的名单里。</li>
+<li>本机的命令开着（见上面“改用本机的 <code>claude</code> 命令”），<code>source_read</code>、<code>claim_write</code>、<code>number_compare</code>、<code>claim_review</code>、<code>arrow_review</code> 五个角色都在。只去掉几个就不启动，报错里写明缺哪个；五个都去掉，原件只存着。走 API 的那条路只有一个模型，还做不了。</li>
+<li>两个主体登记的 <code>model</code>，和 <code>claim_write</code>、<code>claim_review</code> 实际用的一样，不一样就不启动。写的人要有 <code>sources:features</code>，也要在能读原件的名单里。</li>
 <li><code>KNOWLEDGE_MODEL_DISCLOSURE_RIGHTS_POLICY_IDS</code> 写明哪些使用规则的原件准给模型看。没写到的不送，那份活记成没做成。</li>
 </ul>
-<p>库的“今天”取服务器的钟。只有用代码调 <code>createKnowledgeApi</code> 的人能从外面给一个（<code>now</code>），测试和考试用；没有接口、请求头或环境变量能拨它。题的先后、租约和看过去某一天都照这个钟；超时和模型次数照真的钟。</p>
+<p>库的“今天”取服务器的钟。只有用代码调 <code>createKnowledgeApi</code> 的人能从外面给一个（<code>now</code>），测试和考试用；没有接口、请求头或环境变量能拨它。题的先后和看过去某一天都照这个钟；租约、消化的期限、超时和模型次数照真的钟，拨库的日子动不了它们。</p>
 <p>开一个空的分库：把新名字加进 <code>KNOWLEDGE_API_SPACE_IDS</code> 和主体的 <code>spaceIds</code> 再启动，不用建别的。测试用 <code>scripts/runtime/knowledge-empty-library.ts</code>。</p>
 <h2 id="knowledge-operations--运行审阅-agent开发工作树候选">运行审阅 agent（开发工作树候选）</h2>
 <p>审阅 agent 是独立进程，以自己的主体（<code>actor.kind</code> 为 <code>agent</code>）通过 HTTP 访问知识 API，没有数据库权限。每一轮它取出可审的待审票据（<code>GET /review-requests</code>：不含自己提议的、不含已转人工的），逐条读取候选页和候选实际读过的每份原文，在全新的模型上下文里判断，然后二选一：</p>
@@ -3609,15 +3667,16 @@ make docs-knowledge-check
 <li>有一份切不了，就跳过它，接着切别的。跳过的原件号和原因写在服务的错误输出里，下次启动再试一次。</li>
 <li>搜的时候会带回两样：还有几份看得到的原件没切完、没搜到（<code>uncut</code>）；问得太长，有词没用上（<code>termsDropped</code>，最多用 64 个词）。</li>
 <li>这张表是算出来的，删掉可以重切。每份原件记着自己是用哪一版切法切的（<code>passage_cut</code>），重切用那一版；空着的算第 1 版。所以切法只能加新版本，不能改老的。</li>
-<li>现在只有里面的口（按一句话搜、按段号取），还没有 HTTP 接口。</li>
+<li>读一份原件、按段号取走 <code>/read-source</code>；按一句话搜还只有里面的口，没有 HTTP 接口。</li>
 </ul>
 <h2 id="knowledge-operations--原件的特征和独立来源开发工作树候选">原件的特征和独立来源（开发工作树候选）</h2>
 <p>特征是语言、发布日期、发布者、指纹、种类、立场、提到了谁，和原话分开存：<code>ccl_knowledge_source_features</code> 存特征，<code>ccl_knowledge_source_heard_from</code> 存每一段是听谁说的。改它们不出新版本，不改 epoch，不让任何页失效。</p>
 <ul>
-<li>放原件的时候，程序先填有把握的。没把握的空着，等模型提议。</li>
+<li>放原件的时候，程序只填自己算得出来的：语言和指纹。没把握的空着，等模型提议。</li>
+<li>发布者和日期是放原件的人报的，记在他名下：人放的记人，智能体放的记它的型号，模型以后能改。服务放的记“程序”，模型改不动，只有人能改。主体文件里没写清是谁的，记成 <code>undeclared</code>，也能改。没报的空着，不算有人填过。</li>
 <li>提议要有 <code>sources:features</code> 这个权限动作，现有的主体配置都没带，要用的人单独加。模型盖不掉人填的，也盖不掉程序填实的；人填的要由身份是人的主体来写。没盖成的格子在返回的 <code>kept</code> 里。</li>
-<li>数独立来源按说话的人数：同一个说话人写几份都算一个，照抄的几份算一个，转述的算到原来那份。有名字的说话人各算一个，只有他自己的原件或数据才算第一手。追不到头的（<code>heardFrom</code> 是空的，或者指的那份不在库里），合起来最多算一个。</li>
-<li>现在只有里面的口，还没有 HTTP 接口。</li>
+<li>数独立来源按说话的人数，<strong>说不准就算查不到</strong>：同一个说话人写几份、名字换种写法都算一个，转述的算到原来那个人。照抄的几份先并成一份，几份说得不一样就算查不到。同一份原件的几个版本不会越加越多。有名字的说话人各算一个，可能是同一个人的只算一个，只有他自己的原件或数据才算第一手。查不到的合起来最多加一个；它可能的那个人已经数过了，就不加。</li>
+<li>放原件时带上走 <code>/put-back</code>，读走 <code>/read-source</code>；事后的提议还只有里面的口，没有 HTTP 接口。</li>
 </ul>
 <h2 id="knowledge-operations--修改文档后的检查">修改文档后的检查</h2>
 <pre><code class="language-sh">make docs

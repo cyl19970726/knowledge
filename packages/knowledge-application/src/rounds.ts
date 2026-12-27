@@ -54,7 +54,7 @@ export interface ClaimCall {operationId:string;spaceId:string;lane:Lane;deadline
 export type CallOutcome={cost:Cost;modelReturned:string|null}|{failed:unknown};
 /** Asked right before each call; may refuse it. The function it gives back takes what the call came to. */
 export type BeginCall=(call:{step:keyof ClaimModels;model:string})=>Promise<{call:ClaimCall;end:(outcome:CallOutcome)=>Promise<void>}>;
-/** The two models behind a library, by their full names. `round` lets a ledger beside this one keep its own count. */
+/** The models behind a library. `writer` and `reviewer` are the full names of the two that write the claims and check them. `round` lets a ledger beside this one keep its own count. */
 export interface LibraryModels {writer:string;reviewer:string;forRound(round:string,begin:BeginCall):ClaimModels}
 
 /** One part of one source, handed out inside an open round. */
@@ -75,8 +75,11 @@ export interface RoundPort {
   next(context:ReadContext):Promise<DigestTask|null>;
   begin(scope:Scope,task:DigestTask,call:{step:keyof ClaimModels;model:string}):Promise<{end(outcome:CallOutcome):Promise<void>}>;
   rename(context:ReadContext,names:Parameters<Parameters<typeof createSourceDigest>[0]['rename']>[1]):Promise<void>;
-  /** The claims, what did not become one, and that the part is done: all of it or nothing. */
-  finish(context:ReadContext,task:DigestTask,done:{last:boolean;submissions:readonly NamedSubmission[];notes:readonly DigestNote[]}):Promise<void>;
+  /**
+   * The claims, what did not become one, and that the part is done: all of it or nothing. An `unfinished` part keeps its claims and is worked through
+   * once more in a later round; when it stays that way the source is left for a person.
+   */
+  finish(context:ReadContext,task:DigestTask,done:{last:boolean;submissions:readonly NamedSubmission[];notes:readonly DigestNote[];unfinished:boolean}):Promise<void>;
   /** With `endRound` the round ends as well, and leaves the rest in line. */
   giveBack(scope:Scope,task:DigestTask,why:GiveBack,reason:string,options?:{endRound:boolean}):Promise<void>;
   rounds(context:ReadContext,request:Request):Promise<Result['rounds']>;
@@ -113,7 +116,7 @@ export function createRoundRunner(options:{port:RoundPort;digest:ReturnType<type
     if(!source)throw new KnowledgeError('SOURCE_UNREADABLE','The writer cannot read this source',404);
     if(!mayShare(source))throw new KnowledgeError('MODEL_DISCLOSURE_FORBIDDEN','The rules for using this source do not let a model see it',403);
     const parts=partsOf(source.passages),part=parts[task.part],last=task.part>=parts.length-1;
-    if(!part)return {last,submissions:[],notes:[],unknowns:[]};
+    if(!part)return {last,submissions:[],notes:[],unknowns:[],unfinished:false};
     let calls=0;
     const begin:BeginCall=async call=>{
       stopping.signal.throwIfAborted();
@@ -126,8 +129,8 @@ export function createRoundRunner(options:{port:RoundPort;digest:ReturnType<type
     const key=keyOf(scope),context={scope,principal:writer.principal,purpose:writer.principal.purposes[0]!};
     await port.alone(scope,async()=>{
       for(let task=await port.next(context);task;task=await port.next(context)){
-        try{const {last,submissions,notes,unknowns}=await work(scope,task);
-          await port.finish({...context,purpose:task.purpose},task,{last,submissions,notes:[...notes,...unknowns.map(text=>({kind:'unknown' as const,text,detail:null}))]});
+        try{const {last,submissions,notes,unknowns,unfinished}=await work(scope,task);
+          await port.finish({...context,purpose:task.purpose},task,{last,submissions,unfinished,notes:[...notes,...unknowns.map(text=>({kind:'unknown' as const,text,detail:null}))]});
           pauses.delete(key);
         }catch(error){
           // Told to stop: the round stays open, and whoever starts next goes on with it.

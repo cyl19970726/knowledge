@@ -1,7 +1,7 @@
 import type {Pool,PoolClient} from 'pg';
 import type {KnowledgeRef,SourceUpsert} from '@commerce/knowledge-contracts';
 import type {Question} from '@commerce/knowledge-contracts/v2';
-import {fillKnown,leaseHolds,programFeatures,sameSource,type CapabilityContext,type LibrarySourcePort,type SourcePutBack} from '@commerce/knowledge-application';
+import {UNDECLARED,fillKnown,firstFeatures,leaseHolds,reportedFeatures,sameSource,sameWithoutVersion,type CapabilityContext,type LibrarySourcePort,type SourcePutBack} from '@commerce/knowledge-application';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import type {KnowledgeWriterGrant} from '@commerce/knowledge-core/writer-authority';
 import {readableSource} from './passages.ts';
@@ -16,26 +16,39 @@ async function assertQuestion(client:PoolClient,{scope}:CapabilityContext,{quest
   if(!found)throw new KnowledgeError('QUESTION_UNKNOWN','This question is not in this space',422);
   if(leaseId!==null&&!leaseHolds(found.question,found.lease_id,leaseId,now))throw new KnowledgeError('QUESTION_LEASE_INVALID','This lease does not hold the question, or has ended',409);
 }
-/** The version already stored when its owner sends the same source again, so that a new title or feature makes no new one. Any other refusal is left to the upsert. */
+/**
+ * The version already stored when its owner sends the same source again, so that a new title or feature makes no new one. Whoever names no version
+ * and sends other words hears which version there is. Any other refusal is left to the upsert.
+ */
 async function storedVersion(client:PoolClient,{scope,principal}:CapabilityContext,sent:SourceUpsert):Promise<KnowledgeRef|null>{
-  const {adapterId,externalObjectId,externalVersion}=sent.externalIdentity;
-  const row=(await client.query<{object_id:string;version_id:string;payload:SourceUpsert}>(`SELECT v.object_id,v.version_id,v.payload
+  const {adapterId,externalObjectId,externalVersion}=sent.externalIdentity,seen=sent.expectedSourceHead;
+  const rows=(await client.query<{object_id:string;version_id:string;external_version:string;newest:boolean;payload:SourceUpsert}>(`SELECT v.object_id,v.version_id,v.external_version,v.version_id=h.head_version AS newest,v.payload
     FROM ccl_knowledge_source_heads h JOIN ccl_knowledge_source_versions v USING(project_id,space_id,object_id)
-    WHERE h.project_id=$1 AND h.space_id=$2 AND h.adapter_id=$3 AND h.external_id=$4 AND v.external_version=$5
-      AND h.head_version=$6 AND h.owner_id=$7 AND NOT h.revoked`,[scope.projectId,scope.spaceId,adapterId,externalObjectId,externalVersion,sent.expectedSourceHead,principal.id])).rows[0];
-  if(!row||sent.existingObjectId&&sent.existingObjectId!==row.object_id)return null;
-  if(row.version_id!==sent.expectedSourceHead||!sameSource(row.payload,sent))
+    WHERE h.project_id=$1 AND h.space_id=$2 AND h.adapter_id=$3 AND h.external_id=$4 AND h.owner_id=$6 AND NOT h.revoked
+      AND (v.version_id=h.head_version OR v.external_version=$5)`,[scope.projectId,scope.spaceId,adapterId,externalObjectId,externalVersion,principal.id])).rows;
+  const newest=rows.find(row=>row.newest),refOf=(row:{object_id:string;version_id:string;payload:SourceUpsert}):KnowledgeRef=>
+    ({...scope,domain:'source',objectId:row.object_id,versionId:row.version_id,contentDigest:row.payload.contentDigest});
+  if(!newest||sent.existingObjectId&&sent.existingObjectId!==newest.object_id)return null;
+  if(seen===null&&sameWithoutVersion(newest.payload,sent))return refOf(newest);
+  if(seen!==newest.version_id)
+    throw new KnowledgeError('SOURCE_HEAD_CONFLICT',`This source is stored already and differs from what was sent. Its version now is ${newest.version_id}; to hand in a newer one, name that in expectedSourceHead`,409);
+  const named=rows.find(row=>row.external_version===externalVersion);
+  if(!named)return null;
+  if(named!==newest||!sameSource(named.payload,sent))
     throw new KnowledgeError('SOURCE_VERSION_CONFLICT','This version of the source is already stored and differs from what was sent',409);
-  return {...scope,domain:'source',objectId:row.object_id,versionId:row.version_id,contentDigest:row.payload.contentDigest};
+  return refOf(named);
 }
-export function createPgLibrarySources(pool:Pool,options:{writerGrant:KnowledgeWriterGrant;readerIds?:readonly string[];now?:()=>Date}):LibrarySourcePort{return{
+export function createPgLibrarySources(pool:Pool,options:{writerGrant:KnowledgeWriterGrant;readerIds?:readonly string[];realNow?:()=>number}):LibrarySourcePort{return{
   put:(context,input,key)=>capabilityTransaction(pool,context,'sources:put-back',key,input,options.writerGrant,async(client,id)=>{
-    await assertQuestion(client,context,input,options.now?.()??new Date());
-    const ref=await storedVersion(client,context,input.source)??(await upsertSourceInTransaction(client,context,input.source,id,options)).ref;
+    await assertQuestion(client,context,input,new Date(options.realNow?.()??Date.now()));
+    const there=await storedVersion(client,context,input.source),ref=there??(await upsertSourceInTransaction(client,context,input.source,id,options)).ref;
+    // Who names no version has not seen what is there by now, so what somebody put right stays.
+    const held=await storedFeatures(client,ref),seen=there===null||input.source.expectedSourceHead!==null;
     const {payload,text}=await readableSource(client,context,ref);
-    const {features,kept}=fillKnown(await storedFeatures(client,ref)??{features:programFeatures(payload,text),proposedBy:{}},input.features,context.principal);
-    const filled=Object.keys(input.features).filter(name=>!kept.includes(name));
-    await storeSourceFeatures(client,ref,features,Object.fromEntries(filled.map(name=>[name,context.principal.id])),input.title);
+    const known={...reportedFeatures(input.source),...input.features};
+    const {features,kept}=fillKnown(held??{features:firstFeatures(payload,text,UNDECLARED),proposedBy:{}},known,context.principal,seen);
+    const filled=Object.keys(known).filter(name=>!kept.includes(name));
+    await storeSourceFeatures(client,ref,features,Object.fromEntries(filled.map(name=>[name,context.principal.id])),seen?input.title:held?.title??input.title);
     return ref;
   },async(ref,client)=>{await readableSource(client,context,ref);}),
 };}

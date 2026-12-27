@@ -65,6 +65,10 @@ export const SourceFeaturesSchema = z.strictObject({
   /** What the publisher stands to gain. */
   side: Text(500).nullable(),
   mentions: List(EndpointSchema, 100),
+  /**
+   * Who filled each cell. A person has no entry: a cell that is missing here was settled by one, and nobody else touches it. The model name
+   * `undeclared` is no model: the cell came from someone whose kind or model was never written down.
+   */
   by: z.partialRecord(FeatureNameSchema, FilledBySchema),
 });
 export type SourceFeatures = z.infer<typeof SourceFeaturesSchema>;
@@ -113,9 +117,10 @@ export const ViewSchema = z.strictObject({ saidBy: Text(300), saidIn: CiteSchema
 /**
  * `was_wrong`: the old one never held. `has_changed`: it held until the world moved on. `more_support`: it says the same with more behind it,
  * so whatever leans on the old one is judged by the new one, see `claimsToReview`. `more_opposition`: it says the same with more against it,
- * and whatever leans on it has to be looked at again.
+ * also when more speaks for it as well. `less_support`: it says the same, some of what supported it was taken back, and what is left still carries it.
+ * After either of the two, whatever leans on it has to be looked at again. Less against it is `has_changed`.
  */
-export const ReplacedWhySchema = z.enum(['was_wrong', 'has_changed', 'more_support', 'more_opposition']);
+export const ReplacedWhySchema = z.enum(['was_wrong', 'has_changed', 'more_support', 'more_opposition', 'less_support']);
 
 const claimBody = {
   text: Text(),
@@ -164,12 +169,13 @@ const wordsAndCells = ({ text, kind, drives, forecast, number, view, times, angl
     drives && [end(drives.from), end(drives.to), drives.direction, drives.weight, drives.statedIn?.map(citeKey)],
     forecast && [forecast.lookAt, forecast.where, forecast.countsAsTrue, forecast.countsAsFalse, forecast.saidBy, forecast.saidOdds, forecast.ourOdds?.value, forecast.ourOdds?.model, proposedBy.principalId, proposedBy.kind, proposedBy.model],
     number && [number.value, number.unit, number.of, number.period?.from, number.period?.to, number.howCounted], view && [view.saidBy, citeKey(view.saidIn)],
-    times.happened?.from, times.happened?.to, times.due, angles.map(item => item.objectId).sort(), scope, because.map(claimKey).sort()]);
+    times.happened?.from, times.happened?.to, times.due, angles.map(item => item.objectId).sort(), scope, because.map(item => item.id).sort()]);
 };
 const holdsAll = (cites: readonly Cite[], of: readonly Cite[]) => { const held = new Set(cites.map(citeKey)); return of.every(item => held.has(citeKey(item))); };
 /**
  * For the gate only. `more_support` spares every claim above it another look, so it is refused unless three things hold: the words and
- * every cell are the same, each passage that supported the old one still does, and neither the opposition nor the claims leaned on moved.
+ * every cell are the same, each passage that supported the old one still does, and neither the opposition nor the claims leaned on moved. A claim
+ * leaned on may stand there in a newer version, also one that says something else: whoever looks again looks at that one. The gate takes no other.
  * What may differ is when it was learned, the newest day of its sources, which version of a page it points at and, except for a forecast, who
  * proposed it. A forecast keeps its proposer and their model: otherwise the first proposer could judge their own words, and the record of who
  * was right would name the wrong one.
@@ -179,6 +185,11 @@ export const saysTheSame = (before: ClaimDraft, after: ClaimDraft): boolean => w
 /** For the gate only. What `more_opposition` needs: as `saysTheSame`, but with all the old opposition and at least one passage more. */
 export const saysTheSameAgainstMore = (before: ClaimDraft, after: ClaimDraft): boolean => wordsAndCells(before) === wordsAndCells(after)
   && holdsAll(after.supports, before.supports) && holdsAll(after.opposes, before.opposes) && !holdsAll(before.opposes, after.opposes);
+/** For the gate only. What `less_support` needs: the same words and cells, at least one passage fewer behind them, none new, and the same opposition.
+ * A claim that needs a passage has one left, or its draft is refused; an explanation or a forecast may be left with the claims it leans on. */
+export const saysTheSameWithLess = (before: ClaimDraft, after: ClaimDraft): boolean => wordsAndCells(before) === wordsAndCells(after)
+  && holdsAll(before.supports, after.supports) && !holdsAll(after.supports, before.supports)
+  && holdsAll(after.opposes, before.opposes) && holdsAll(before.opposes, after.opposes);
 
 export const ConfidenceSchema = z.enum(['low', 'medium', 'high']);
 /**
@@ -188,18 +199,19 @@ export const ConfidenceSchema = z.enum(['low', 'medium', 'high']);
 export const ClaimStateSchema = z.enum(['standing', 'contested', 'needs_review', 'replaced', 'withdrawn', 'came_true', 'came_false']);
 /**
  * For the gate only. `pushes` and `holds_back` need a passage that says so, or two independent sources that each do; anything less can
- * only be `moves_together`. A published claim that later loses a source becomes `needs_review` and still reads.
+ * only be `moves_together`. Pass `traced` of `countIndependent`, never the `independent` of a claim: that may include one that nobody could trace.
+ * A published claim that later loses a source becomes `needs_review` and still reads.
  */
-export const driveIsBacked = (claim: Pick<ClaimDraft, 'drives'>, independent: number): boolean =>
-  !claim.drives || (claim.drives.direction !== 'pushes' && claim.drives.direction !== 'holds_back') || claim.drives.statedIn !== null || independent >= 2;
+export const driveIsBacked = (claim: Pick<ClaimDraft, 'drives'>, traced: number): boolean =>
+  !claim.drives || (claim.drives.direction !== 'pushes' && claim.drives.direction !== 'holds_back') || claim.drives.statedIn !== null || traced >= 2;
 /** What a reader gets: the frozen words plus everything a program worked out about them today. */
 export const ClaimSchema = z.strictObject({
   id: IdSchema, version: IdSchema, ...claimBody,
   /**
    * Independent originals behind `supports`; for an explanation or a forecast, also behind every claim in `because`, all the way down.
-   * Each passage is followed from hand to hand to whoever said it first: when A has it from B, and B has it from C, both count as C.
-   * One fingerprint, or one speaker, counts once; two names of one thing are one. A cited report counts through the originals it
-   * cites, never as itself. Sources that cannot be traced count as one together. `countIndependent` is the one way to count.
+   * Each passage is followed from hand to hand to everyone who may have said it first; two passages are two only if nobody is in both.
+   * One text, one source in all its versions, or one speaker counts once; two names of one thing are one. A cited report counts through the
+   * originals it cites, never as itself. Whatever cannot be traced for certain adds one at most, all together. `countIndependent` is the one way to count.
    */
   independent: Int(1000),
   /** The search for the opposite: what was asked, which passages were read, and when. Without it nothing is `high`. */
@@ -286,8 +298,8 @@ export const QuestionSchema = z.strictObject({
   id: IdSchema, text: Text(), parent: IdSchema.nullable(), pageRef: PageRefSchema.nullable(),
   /** The things this question is about; the driver map hangs an unanswered question next to the first one it shows. */
   about: List(EndpointSchema, 10),
-  /** The claim a person pointed at and called wrong. */
-  wrongClaim: ClaimRefSchema.nullable(),
+  /** The claim a person pointed at and called wrong. Left out in questions stored before this cell existed. */
+  wrongClaim: ClaimRefSchema.nullable().default(null),
   from: QuestionOriginSchema, lane: LaneSchema,
   /** Proposed by a model. */
   impact: WeightSchema,
@@ -451,7 +463,7 @@ export const PutBackResultSchema = z.discriminatedUnion('what', [
 ]);
 export type PutBackResult = z.infer<typeof PutBackResultSchema>;
 
-/** `merged` means the library already had this question, and `question` is that one. */
+/** `merged` means the library already had this question, and `question` is that one. The words are the same but for full or half width, spaces, and `?`, `.` or `!` at the end. */
 export const PutQuestionResultSchema = z.strictObject({ question: QuestionSchema, merged: z.boolean() });
 export const TakeQuestionRequestSchema = z.strictObject({ taker: Text(200), can: z.array(z.enum(['find_sources', 'write_report', 'try_it'])).min(1).max(3), leaseSeconds: z.int().min(60).max(86_400) });
 export const AssignmentSchema = z.strictObject({
@@ -484,13 +496,16 @@ export const MapRequestSchema = z.strictObject({ questionId: IdSchema, asOf: Tim
 export const RoundsRequestSchema = z.strictObject({ questionId: IdSchema, limit: z.int().min(1).max(100) });
 /**
  * The latest `limit` rounds, oldest first. Rounds are numbered for the whole space, one open at a time; `questionId` picks which `changes` are told, never which rounds.
- * The library has nothing in hand exactly when the latest round has ended, or there is none: no source left to judge, and no question it may
- * take now. What a stored source sets off belongs to a round like everything else, and that round is open before `put_back` answers. A round
- * that stops at a limit ends as well and leaves the rest in line; its `spent` beside `limits` shows that.
+ * The library has nothing in hand when the latest round has ended, or there is none, and no question is left that it may take now. A round that
+ * stops at a limit ends as well, but what it leaves in line is still work in hand; its `spent` beside `limits` shows that. What a stored source
+ * sets off belongs to a round like everything else, and that round is open before `put_back` answers.
  */
 export const RoundsResultSchema = z.strictObject({ rounds: List(RoundSchema, 100), limits: RulesSchema.shape.limits });
 
-/** Everything in the space that the caller may read, a part at a time. */
+/**
+ * Everything in the space that the caller may read, a part at a time: whatever came in first is listed first. Claims are listed
+ * version by version; for pages, sources and questions there is one line, and a newer version keeps the place of the first.
+ */
 export const ListRequestSchema = z.strictObject({ purpose: Purpose, asOf: TimestampSchema.optional(), cursor: Text(500).optional(), limit: z.int().min(1).max(200) });
 const nextCursor = Text(500).nullable();
 export const ClaimsResultSchema = z.strictObject({ claims: List(ClaimSchema, 200), nextCursor });

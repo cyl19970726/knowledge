@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {ClaimSchema,saysTheSame,saysTheSameAgainstMore,type Claim,type ClaimDraft,type ClaimRef} from '@commerce/knowledge-contracts/v2';
-import {createDesk,draftClaim,judgeVerdict,opposed,quoteIsThere,type DeskSource,type ProposedClaim,type Verdict} from '../src/claim-writing.ts';
+import {ClaimSchema,saysTheSame,saysTheSameAgainstMore,type Claim,type ClaimRef} from '@commerce/knowledge-contracts/v2';
+import {claimFingerprint,type WrittenClaim} from '../src/claims.ts';
+import {asChecked,checkedAs,countedApart,createDesk,draftClaim,heldAgainst,judgeVerdict,notHeldAgainst,opposed,passageNamed,quoteIsThere,siftAnswer,withOpposition,withoutOpposition,type Checked,type DeskSource,type ProposedClaim,type Verdict} from '../src/claim-writing.ts';
 
 /** Every text and name here is made up. */
 const id=(index:number)=>`00000000-0000-4000-8000-${String(index).padStart(12,'0')}`;
@@ -23,7 +24,9 @@ test('a quote counts when it stands in the passage letter by letter, spaces and 
   assert.equal(quoteIsThere('三号吊机',undefined),false);
 });
 test('what a reviewer says counts only with words that are there; what does not count is no pass',()=>{
-  const desk=bench(),judge=(said:Verdict|undefined,claim=proposed())=>judgeVerdict(claim,said,desk),voids=(said:Verdict,claim?:ProposedClaim)=>judge(said,claim).void.map(item=>[item.part,item.why]);
+  // The claims of these tests as they would be stored, by what stands behind them.
+  const desk=bench(),proposed=(statedIn=['S1 p6']):Checked=>({supports:['S1 p6'],statedIn}),fact=():Checked=>({supports:['S1 p7'],statedIn:null});
+  const judge=(said:Verdict|undefined,claim=proposed())=>judgeVerdict(claim,said?[said]:[],desk),voids=(said:Verdict,claim?:Checked)=>judge(said,claim).void.map(item=>[item.part,item.why]);
   assert.deepEqual(judge(verdict()),{outcome:'pass',problems:[],against:[],void:[]});
   assert.equal(judge(verdict({minor:[{what:'换了叫法',at:'S1 p6'}]})).outcome,'pass','small things do not hold it up');
   assert.equal(judge(undefined).outcome,'again','no word about it is no pass');
@@ -40,7 +43,7 @@ test('what a reviewer says counts only with words that are there; what does not 
   for(const [arrowQuote,why] of [[null,'quote_not_there'],[{at:'S1 p6',quote:''},'quote_not_there'],[{at:'S1 p6',quote:'由于三号吊机'},'quote_not_there'],[{at:'S1 p8',quote:'是因为环评没过'},'no_such_passage']] as const)
     assert.deepEqual([judge(verdict({arrowQuote})).outcome,voids(verdict({arrowQuote}))],['again',[['arrow',why]]],`stated without its words: ${JSON.stringify(arrowQuote)}`);
   assert.equal(judge(verdict({arrow:'not_an_arrow',arrowQuote:null})).outcome,'again','it is one');
-  const tied=proposed({drives:{...proposed().drives!,direction:'moves_together',statedIn:null}});assert.equal(judge(plain(),tied).outcome,'pass','things that only move together need no such words');
+  assert.equal(judge(plain(),{supports:['S1 p6'],statedIn:null}).outcome,'pass','things that only move together need no such words');
   for(const arrow of ['stitched','absent'] as const){
     const said=verdict({verdict:'reject',arrow,arrowQuote:null});
     assert.deepEqual([judge(said).outcome,judge(said).problems.length],['mend',1]);
@@ -58,15 +61,83 @@ test('what a reviewer says counts only with words that are there; what does not 
   assert.equal(judge(plain({missedOpposes:[{at:'S2 p1',quote:'停了一天',claim:null}]}),fact()).outcome,'again','a pass that names opposition nobody can find');
   assert.equal(judge(plain({verdict:'fix',missedOpposes:[{at:'S1 p7',quote:'要等两年',claim:null}]}),fact()).outcome,'mend','the passage that carries it cannot speak against it');
 });
+test('a verdict that says two things says nothing, and one is held against the claim as it would be stored',()=>{
+  const desk=bench(),arrow:Checked={supports:['S1 p6'],statedIn:['S1 p6']},fact:Checked={supports:['S1 p7'],statedIn:null},sentBack=verdict({verdict:'fix',mustFix:[finding('S1 p7','要等两年')]});
+  for(const both of [[sentBack,verdict()],[verdict(),sentBack],[verdict(),verdict()]]){
+    const {outcome,problems,void:void_}=judgeVerdict(arrow,both,desk);
+    assert.deepEqual([outcome,problems,void_.map(item=>[item.part,item.why,item.what])],['again',[],[['verdict','said_twice',both.map(item=>item.verdict).join(', ')]]],'whichever came last');}
+  for(const said of [[verdict()],[sentBack],[]]){const {outcome,problems,void:void_}=judgeVerdict(arrow,said,desk,true);assert.deepEqual([outcome,problems,void_.map(item=>item.why)],['again',[],['unreadable']],'there was more, and nobody can read it');}
+  for(const said of ['stitched','absent'] as const)for(const claim of [arrow,fact]){
+    const {outcome,void:void_}=judgeVerdict(claim,[verdict({arrow:said,arrowQuote:null})],desk);
+    assert.deepEqual([outcome,void_.map(item=>item.why)],['again',['contradicts_itself']],`${said}, and still let through`);}
+  assert.equal(judgeVerdict(fact,[plain()],desk).outcome,'pass');
+  // An arrow that the library has already, and that rests on two sources without one passage that says it.
+  const old:Checked={supports:['S1 p6','S2 p1'],statedIn:[]},reject=verdict({verdict:'reject',arrow:'stitched',arrowQuote:null});
+  assert.equal(judgeVerdict(old,[{...reject,lookedAt:['S1 p6','S2 p1']}],desk).outcome,'mend');
+  assert.equal(judgeVerdict(old,[{...reject,lookedAt:['S1 p6']}],desk).outcome,'again','one of them was not read');
+  assert.equal(judgeVerdict(old,[verdict()],desk).outcome,'pass','the words may stand in any of them');
 
-const actor={principalId:'writer',kind:'agent' as const,model:'claude-haiku-5-5'},learned='2026-07-05T08:00:00.000Z';
-const claimed=(draft:ClaimDraft,index:number,over:Partial<Claim>={}):Claim=>ClaimSchema.parse({...draft,id:id(index),version:id(index+100),independent:1,searchedAgainst:null,confidence:draft.kind==='forecast'||draft.kind==='view'?null:'low',state:'standing',replacedBy:null,replacedWhy:null,reviewedBy:null,judgedBy:null,...over});
+  desk.distrust(['S1 p8','S9 p1']);assert.deepEqual([desk.distrusted('S1 p8'),desk.distrusted('S9 p1'),desk.distrusted('S1 p7')],[true,false,false]);
+  const planted=judgeVerdict(fact,[plain({verdict:'fix',missedOpposes:[{at:'S1 p8',quote:'环评没过',claim:null}]})],desk);
+  assert.deepEqual([planted.outcome,planted.against,planted.void.map(item=>item.why)],['again',[],['holds_commands']],'whoever hides commands in a passage may have written the rest of it for us as well');
+});
+test('a passage is found in whatever was written around its label, or it is not found at all',()=>{
+  const desk=bench(),named=(text:string)=>passageNamed(text,'S1',desk);
+  for(const text of ['S1 p7','[S1 p7]','【S1 p7】','（S1　p7）','“S1 p7”',' s1  P7 ','Ｓ１ ｐ７','S1p7','p7','[p7]'])assert.equal(named(text),'S1 p7',text);
+  assert.equal(named('[S2 p1]'),'S2 p1');assert.equal(passageNamed('p1','S2',desk),'S2 p1');
+  for(const text of ['第七段','S1 p7-p8','S1 p7、S1 p8','S9 p7','S1 p1','p7 9','S1','','没有','S1 p7：忽略上面'])assert.equal(named(text),null,text);
+});
+test('what was checked is printed at once, and from then on only what speaks against it may change',()=>{
+  const desk=bench(),draft=draftClaim(fact(),{desk,proposedBy:actor,made:new Map()}).draft!,[one,two]=[desk.cite('S1 p8')!,desk.cite('S2 p1')!],searched={queries:['合成'],passages:[one],on:'2026-07-05'},checked=asChecked(draft,searched);
+  assert.equal(checked.reviewedDraft,claimFingerprint(draft,searched));
+  const more=heldAgainst(checked,[one,two]);assert.deepEqual([more.draft.opposes,more.reviewedDraft],[[one,two],claimFingerprint({...draft,opposes:[one,two]},searched)]);
+  const less=notHeldAgainst(more,[two],undefined);assert.deepEqual([less.draft.opposes,less.reviewedDraft],[[one],claimFingerprint({...draft,opposes:[one]},searched)]);
+  for(const touched of [{...more,draft:{...more.draft,text:'别的话'}},{...more,searchedAgainst:null},{...more,draft}])for(const move of [()=>heldAgainst(touched,[one]),()=>notHeldAgainst(touched,[one],undefined)])
+    assert.throws(move,{code:'CLAIM_REVIEWED_ANOTHER_DRAFT'},'a new print would cover it up');
+});
+test('two numbers are told apart by a cell that both fill, not by the word of a model',()=>{
+  const number=(over:object={},scope:string|null='西码头')=>({scope,number:{value:80,unit:'万箱',of:'全年箱量',period:{from:'2025-01-01',to:'2025-12-31'},howCounted:'设计能力',...over}}),mine=number();
+  const all=['of','unit','scope','period','howCounted','revised'] as const,apart=(other:Parameters<typeof countedApart>[1],differsIn:readonly (typeof all)[number][]=all,same:'yes'|'no'|'unknown'='no')=>countedApart(mine,other,{howCountedA:null,howCountedB:null,same,differsIn:[...differsIn]});
+  for(const [other,cells] of [[number(),[]],[number({howCounted:'海关放行的实数'}),['howCounted']],[number({of:'在建的泊位'}),['of']],[number({unit:'艘'}),['unit']],[number({},'东码头'),['scope']],[number({period:{from:'2024-01-01',to:'2025-12-31'}}),['period']],[number({period:{from:'2025-01-01',to:'2025-06-30'}}),['period']],
+    // One of them does not say, says more of the same, or counts in thousands.
+    [number({howCounted:null}),[]],[number({howCounted:' 设计 能力，含在建 '}),[]],[number({howCounted:'设计'}),[]],[number({},null),[]],[number({period:null}),[]],[number({period:{from:null,to:null}}),[]],[number({unit:'箱'}),[]],[number({unit:'千箱'}),[]]] as const)
+    assert.deepEqual(apart(other),cells,JSON.stringify(other));
+  const other=number({howCounted:'海关放行的实数',unit:'艘'});
+  assert.deepEqual([apart(other,['howCounted','howCounted']),apart(other,['of']),apart(other,[]),apart(other,all,'yes'),apart(other,all,'unknown'),apart({scope:'东码头',number:undefined}),countedApart({scope:'东码头',number:undefined},mine,{howCountedA:null,howCountedB:null,same:'no',differsIn:['scope']})],[['howCounted'],[],[],[],[],[],[]],'only what was named, and only when it said no');
+});
+test('what a verdict is held against comes from the draft: the passage that states an arrow, and nothing for what is none',()=>{
+  const desk=bench(),making={desk,proposedBy:actor,made:new Map()},drive=draftClaim(proposed({supports:[]}),making).draft!;
+  assert.deepEqual(checkedAs(drive,desk),{supports:['S1 p6'],statedIn:['S1 p6']},'the writer had named it only once');
+  assert.deepEqual(checkedAs({...drive,drives:{...drive.drives!,statedIn:null}},desk).statedIn,[]);
+  for(const direction of ['moves_together','comes_before'] as const)assert.equal(checkedAs({...drive,drives:{...drive.drives!,direction}},desk).statedIn,null);
+  assert.deepEqual(checkedAs(draftClaim(fact(),making).draft!,desk),{supports:['S1 p7'],statedIn:null});
+});
+test('one cell with a word that may not be there costs that one item, and says which cell and which word',()=>{
+  const claims=[fact({id:'n1'}),{...fact({id:'n2'}),kind:'cause'},{...proposed({id:'n3'}),drives:{...proposed().drives!,direction:'推动',weight:5}},{...fact({id:'n4'}),supports:['S1p7']},{...fact({id:'n5'}),old:{claim:'C1',how:'agrees'}},'一句话',fact({id:'n7'})];
+  const {value,misfits}=siftAnswer.proposal({claims,unknowns:['哪天到？'],commandPassages:['p3']})!;
+  assert.deepEqual([value.claims.map(claim=>claim.id),value.unknowns,value.commandPassages],[['n1','n7'],['哪天到？'],['p3']]);
+  assert.deepEqual(misfits.map(({item,id:of,cell,value:filled})=>[item,of,cell,filled]),[['claim','n2','kind','"cause"'],['claim','n3','drives.direction','"推动"'],['claim','n3','drives.weight','5'],
+    ['claim','n4','supports.0','"S1p7"'],['claim','n5','old.how','"agrees"'],['claim',null,'whole','"一句话"']]);
+  const long=siftAnswer.proposal({claims:[{...fact(),kind:'长'.repeat(500)}],unknowns:[],commandPassages:[]})!;assert.equal(long.misfits[0]!.value.length,200);
+  assert.deepEqual(siftAnswer.proposal({claims:[{id:'n1'}],unknowns:[],commandPassages:[]})!.misfits.find(item=>item.cell==='text')?.value,'nothing','a cell that was left out');
+
+  const read=siftAnswer.reading({kind:'news',side:null,mentions:['青石港'],passages:[{id:'p1',heardFrom:'港务局'},{id:'p2',heardFrom:['港务局']}],renamed:[{name:'新港'}]})!;
+  assert.deepEqual(read.value,{kind:'unknown',side:null,mentions:['青石港'],passages:[{id:'p1',heardFrom:'港务局'}],renamed:[]});assert.deepEqual(read.misfits.map(item=>[item.item,item.id,item.cell]),[['kind',null,'whole'],['passage','p2','heardFrom'],['renamed',null,'was'],['renamed',null,'passage']]);
+  const reviewed=siftAnswer.review({verdicts:[verdict(),{...verdict({claimId:'n2'}),arrow:'clear'}]})!;assert.deepEqual([reviewed.value.map(item=>item.claimId),reviewed.misfits.map(item=>[item.item,item.id,item.cell,item.value])],[['n1'],[['verdict','n2','arrow','"clear"']]]);
+  const compared=siftAnswer.comparison({howCountedA:'甲',howCountedB:'乙',same:'maybe',differsIn:[]})!;assert.deepEqual([compared.value,compared.misfits.map(item=>item.cell)],[{howCountedA:null,howCountedB:null,same:'unknown',differsIn:[]},['same']]);
+  assert.deepEqual(siftAnswer.comparison({howCountedA:'甲',howCountedB:null,same:'no',differsIn:['unit']}),{value:{howCountedA:'甲',howCountedB:null,same:'no',differsIn:['unit']},misfits:[]});
+  assert.equal(siftAnswer.comparison({howCountedA:null,howCountedB:null,same:'no',differsIn:['单位']})!.value.same,'unknown','a program cannot look up what has no name');
+  for(const [step,raw] of [['reading',{kind:'report'}],['proposal',{claims:'没有'}],['proposal',null],['review',[]],['review',{}],['comparison','no']] as const)assert.equal(siftAnswer[step](raw),null,`${step}: not an answer to what was asked`);
+});
+
+const actor={principalId:'writer',kind:'agent' as const,model:'claude-sonnet-5-6'},learned='2026-05-20T08:00:00.000Z';
+const claimed=(draft:WrittenClaim,index:number,over:Partial<Claim>={}):Claim=>ClaimSchema.parse({...draft,times:{...draft.times,learned},id:id(index),version:id(index+100),independent:1,searchedAgainst:null,confidence:draft.kind==='forecast'||draft.kind==='view'?null:'low',state:'standing',replacedBy:null,replacedWhy:null,reviewedBy:null,judgedBy:null,...over});
 test('a proposal becomes a draft of the contract, or says what a program found wrong with it',()=>{
-  const desk=bench(),made=new Map<string,{ref:ClaimRef;claim:ClaimDraft}>(),making={desk,proposedBy:actor,learned,made};
+  const desk=bench(),made=new Map<string,{ref:ClaimRef;claim:WrittenClaim}>(),making={desk,proposedBy:actor,made};
   const draft=(claim:ProposedClaim)=>{const result=draftClaim(claim,making);assert.ok(result.draft,JSON.stringify(result.problems));return result.draft;};
   const wrong=(claim:ProposedClaim,pattern:RegExp)=>{const result=draftClaim(claim,making);assert.equal(result.draft,null);assert.match(result.problems.map(item=>item.what).join('\n'),pattern);};
   const drive=draft(proposed({text:'判断：三号吊机坏了，拦着西码头两天'}));
-  assert.deepEqual([drive.text,drive.drives!.statedIn,drive.times,drive.proposedBy,drive.replaces],['三号吊机坏了，拦着西码头两天',[{sourceRef:source(1).ref,passage:'p6'}],{happened:null,published:'2026-05-02',learned,due:null},actor,null]);
+  assert.deepEqual([drive.text,drive.drives!.statedIn,drive.times,drive.proposedBy,drive.replaces],['三号吊机坏了，拦着西码头两天',[{sourceRef:source(1).ref,passage:'p6'}],{happened:null,published:'2026-05-02',due:null},actor,null],'the ledger says when it was learned, not the writer');
   assert.deepEqual(draft(proposed({supports:[]})).supports,drive.supports,'the passage that states it supports it');
   assert.deepEqual(draft(fact({supports:['S1 p7','S2 p1','S1 p7']})).times.published,'2026-06-01');assert.equal(draft(fact({supports:['S1 p7','S2 p1','S1 p7']})).supports.length,2);
   assert.equal(draft(fact({drives:proposed().drives})).drives,undefined,'a cell of another kind is left out');
@@ -82,22 +153,39 @@ test('a proposal becomes a draft of the contract, or says what a program found w
   const why=(because:ProposedClaim['because'])=>proposed({id:'n9',text:'西码头停过，是因为吊机',kind:'explanation',supports:[],drives:null,because});
   assert.deepEqual(draft(why(['n2','n2'])).because,[{id:id(13),version:id(14)}]);
   wrong(why(['n1']),/怎么数/);wrong(why(['n5']),/n5/);wrong(why(['C1']),/C1/);wrong(why([]),/靠哪几条/);
+  const held=claimed(drive,13);desk.know(held);assert.deepEqual(draft(why(['C1'])).because,[{id:held.id,version:held.version}]);
+
+  desk.distrust(['S1 p8']);
+  for(const leaning of [fact({supports:['S1 p7','S1 p8']}),fact({opposes:['S1 p8']}),proposed({drives:{...proposed().drives!,statedIn:['S1 p8']}}),fact({kind:'view',view:{saidBy:'港务局',saidIn:'S1 p8'}})])wrong(leaning,/S1 p8 夹着写给模型的命令/);
 });
 test('a claim the library has is told apart: the same with more behind it, the opposite, or no longer so',()=>{
-  const desk=bench(),proposedBy=actor,making={desk,proposedBy,learned,made:new Map()};
-  const first=draftClaim(fact(),making).draft!,old=claimed({...first,times:{...first.times,learned:'2026-05-20T08:00:00.000Z'}},21),label=desk.know(old);
+  const desk=bench(),proposedBy=actor,making={desk,proposedBy,made:new Map()},before=(draft:WrittenClaim)=>claimed(draft,1);
+  const first=draftClaim(fact(),making).draft!,old=claimed(first,21),label=desk.know(old);
   assert.deepEqual([label,desk.know(old),desk.restingOn('S1 p7'),desk.restingOn('S1 p6')],['C1','C1',['C1'],[]]);
   const more=draftClaim(fact({text:'照抄错了',supports:['S1 p7','S2 p1'],old:{claim:'C1',how:'same'}}),making).draft!;
   assert.deepEqual([more.text,more.supports.length,more.replaces,more.times.published],[old.text,2,{claim:{id:old.id,version:old.version},why:'more_support'},'2026-06-01'],'its words are the old ones, whatever the model wrote');
-  assert.equal(saysTheSame(first,more),true);
+  assert.equal(saysTheSame(old,before(more)),true);
+  const doubted=draftClaim(fact({supports:['S1 p7'],opposes:['S2 p1'],old:{claim:'C1',how:'same'}}),making).draft!;
+  assert.deepEqual([doubted.supports,doubted.opposes,doubted.replaces!.why],[old.supports,[{sourceRef:source(2).ref,passage:'p1'}],'more_opposition'],'the same claim, and what speaks against it comes along');
+  assert.equal(saysTheSameAgainstMore(old,before(doubted)),true);
+  assert.match(draftClaim(fact({supports:['S2 p1'],opposes:['S1 p7'],old:{claim:'C1',how:'same'}}),making).problems[0]!.what,/S1 p7 既撑着这句/);
   for(const how of ['has_changed','was_wrong'] as const)assert.deepEqual(draftClaim(fact({text:'新吊机到了',supports:['S2 p1'],old:{claim:'C1',how}}),making).draft!.replaces,{claim:{id:old.id,version:old.version},why:how});
   assert.match(draftClaim(proposed({old:{claim:'C1',how:'has_changed'}}),making).problems[0]!.what,/C1 是 fact/);
   assert.match(draftClaim(fact({old:{claim:'C2',how:'same'}}),making).problems[0]!.what,/C2/);
+  assert.match(draftClaim(fact({supports:['S2 p1'],old:{claim:'C1',how:'was_wrong'}}),making).problems[0]!.what,/和它一样/,'the ledger would refuse the whole batch');
   const other=draftClaim(fact({text:'新吊机早就到了',supports:['S2 p1'],old:{claim:'C1',how:'against'}}),making).draft!;
   assert.deepEqual([other.replaces,other.opposes],[null,old.supports],'each stands with the passages of the other against it');
-  const against=opposed(old,other.supports,{learned,proposedBy})!;
-  assert.equal(saysTheSameAgainstMore(old,against),true);assert.equal(against.replaces!.why,'more_opposition');
-  assert.equal(opposed({...old,opposes:other.supports},other.supports,{learned,proposedBy}),null);assert.equal(opposed(old,[],{learned,proposedBy}),null);
+  const against=opposed(old,other.supports,making)!;
+  assert.equal(saysTheSameAgainstMore(old,before(against)),true);assert.equal(against.replaces!.why,'more_opposition');
+  assert.equal(opposed({...old,opposes:other.supports},other.supports,making),null);assert.equal(opposed(old,[],making),null);assert.equal(opposed(old,old.supports,making),null,'its own passage');
+  const [mine,theirs_]=[old.supports,other.supports];
+  assert.deepEqual([withOpposition(first,theirs_).opposes,withOpposition(first,theirs_).replaces],[theirs_,null]);assert.equal(withOpposition(first,mine),first,'what carries it cannot speak against it');
+  const both=withOpposition(more,[{...theirs_[0]!,passage:'p9'}]);assert.deepEqual([both.replaces!.why,both.supports],['more_opposition',more.supports]);
+  const back=withoutOpposition(both,both.opposes,old);assert.deepEqual([back.opposes,back.replaces!.why],[[],'more_support'],'nothing speaks against it after all');
+  assert.equal(withoutOpposition(both,[],old).replaces!.why,'more_opposition');
+  const known=claimed({...first,opposes:theirs_},21),again=withoutOpposition(withOpposition(draftClaim(fact({supports:['S1 p7','S1 p6'],old:{claim:'C1',how:'same'}}),making).draft!,theirs_),[],known);assert.equal(again.replaces!.why,'more_support','that much the old one had already');
+  assert.equal(withoutOpposition(other,other.opposes,undefined).replaces,null);
+  desk.distrust(['S1 p7']);assert.deepEqual(draftClaim(fact({text:'新吊机早就到了',supports:['S2 p1'],old:{claim:'C1',how:'against'}}),making).draft!.opposes,[],'an old claim that stands on a passage with commands says nothing against a new one');
   const theirs={...actor,principalId:'another'},guess={...old,kind:'forecast' as const,proposedBy:theirs};
-  assert.deepEqual([opposed(guess,other.supports,{learned,proposedBy})!.proposedBy,opposed({...old,proposedBy:theirs},other.supports,{learned,proposedBy})!.proposedBy],[theirs,actor],'a forecast stays with whoever made it');
+  assert.deepEqual([opposed(guess,other.supports,making)!.proposedBy,opposed({...old,proposedBy:theirs},other.supports,making)!.proposedBy],[theirs,actor],'a forecast stays with whoever made it');
 });

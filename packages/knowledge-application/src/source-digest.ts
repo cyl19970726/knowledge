@@ -1,38 +1,50 @@
 import {randomUUID} from 'node:crypto';
 import type {KnowledgeRef} from '@commerce/knowledge-contracts';
-import type {Actor,Cite,Claim,ClaimDraft,ClaimRef,Source} from '@commerce/knowledge-contracts/v2';
+import type {Actor,Cite,Claim,ClaimRef,Source} from '@commerce/knowledge-contracts/v2';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
+import {groundsOf,type ClaimSubmission,type WrittenClaim} from './claims.ts';
 import type {ReadContext} from './index.ts';
 import type {CapabilityContext} from './sources.ts';
 import type {SourcePassagePort} from './source-reading.ts';
 import type {SourceFeaturePort} from './source-features.ts';
-import {createDesk,deskSource,draftClaim,judgeVerdict,opposed,quoteIsThere,type Comparison,type Desk,type DeskSource,type Judgement,type Problem,type Proposal,type ProposedClaim,type Reading,type Verdict} from './claim-writing.ts';
+import {asChecked,checkedAs,countedApart,createDesk,deskSource,draftClaim,heldAgainst,judgeVerdict,notHeldAgainst,opposed,passageNamed,quoteIsThere,
+  type CheckedDraft,type Comparison,type Desk,type DeskSource,type Judgement,type Misfit,type Problem,type Proposal,type ProposedClaim,type Reading,type Verdict} from './claim-writing.ts';
 
-/** What the reviewer gets for one claim: the words as they would be stored, and nothing about who wrote them or why. */
-export interface ClaimForReview {id:string;draft:ClaimDraft;supports:string[];opposes:string[];because:string[];
+/** What a reviewer gets for one claim: the words as they would be stored, and nothing about who wrote them or why. */
+export interface ClaimForReview {id:string;draft:WrittenClaim;supports:string[];opposes:string[];because:string[];
+  /** Where an arrow is stated, or where somebody said what they think. */
+  statedIn:string[];
   /** What it says about a claim the library has: the same with more behind it, the opposite, or that it no longer holds. */
   old:{label:string;text:string;how:'same'|'against'|'has_changed'|'was_wrong'}|null;
   /** Passages found by searching for these words elsewhere in the library. */
   found:string[]}
-/** The five things a model is asked for. The first four are the writer's, the last is the reviewer's. Whoever runs a call also counts it. */
+/** What came back: what can be used of it, what had to be left out, and the model that really answered. */
+export interface Answer<T> {value:T;misfits:readonly Misfit[];model:string}
+interface ToCheck {desk:Desk;claims:readonly ClaimForReview[];show:readonly string[]}
+/** The six things a model is asked for. The first four are the writer's, the last two the reviewer's. Whoever runs a call also counts it. */
 export interface ClaimModels {
-  read(input:{source:DeskSource;passages:readonly {id:string;text:string}[]}):Promise<Reading>;
-  propose(input:{desk:Desk;main:string;questions:readonly string[]}):Promise<Proposal>;
-  mend(input:{desk:Desk;main:string;claims:readonly {claim:ProposedClaim;problems:readonly Problem[]}[]}):Promise<Proposal>;
-  compare(input:{desk:Desk;a:ClaimDraft;b:ClaimDraft}):Promise<Comparison>;
-  review(input:{desk:Desk;claims:readonly ClaimForReview[];show:readonly string[]}):Promise<Verdict[]>;
+  read(input:{source:DeskSource;passages:readonly {id:string;text:string}[]}):Promise<Answer<Reading>>;
+  propose(input:{desk:Desk;main:string;questions:readonly string[]}):Promise<Answer<Proposal>>;
+  mend(input:{desk:Desk;main:string;claims:readonly {claim:ProposedClaim;problems:readonly Problem[]}[]}):Promise<Answer<Proposal>>;
+  compare(input:{desk:Desk;a:WrittenClaim;b:WrittenClaim}):Promise<Answer<Comparison>>;
+  /** By another model than the one that wrote. */
+  review(input:ToCheck):Promise<Answer<Verdict[]>>;
+  /** Arrows only, by a larger model that does not hear what the first one said. */
+  recheck(input:ToCheck):Promise<Answer<Verdict[]>>;
 }
-export interface NamedSubmission {id:string;made:ClaimRef;draft:ClaimDraft;searchedAgainst:Claim['searchedAgainst'];reviewedBy:Actor}
-/** Everything that did not become a claim, and why. Kept for people to look at and never shown to a model again. */
-export interface DigestNote {kind:'void_finding'|'needs_person'|'dropped'|'refused'|'commands_in_source'|'not_in_source'|'compared'|'too_many'|'unknown';text:string;detail:unknown}
+export interface NamedSubmission extends ClaimSubmission {id:string;made:ClaimRef}
+/** Everything that did not become a claim, and why; and who checked an arrow the second time. Kept for people to look at and never shown to a model again. */
+export interface DigestNote {kind:'void_finding'|'needs_person'|'dropped'|'refused'|'commands_in_source'|'not_in_source'|'compared'|'rechecked'|'too_many'|'misfit'|'unknown'|'same_family';text:string;detail:unknown}
 export interface DigestResult {submissions:NamedSubmission[];notes:DigestNote[];
   /** Open points the writer named. They become questions once the ledger of questions takes part in a round. */
-  unknowns:string[]}
+  unknowns:string[];
+  /** Something the writer said could not be used, so this part is not done: it has to be worked through once more. */
+  unfinished:boolean}
 
 /** Passages that go to a model at once. A longer source is worked through a part at a time. */
 export const PART_CHARS=40_000;
-/** One part takes at most this many calls: read, write, review twice, compare, mend, review the mended twice. */
-export const CALLS_PER_PART=8;
+/** One part takes at most this many calls: read, write, mend and compare once each, and both reviews twice, before and after the mending. */
+export const CALLS_PER_PART=12;
 const MAX_CLAIMS=8,MAX_NEARBY=20,FOUND_PER_CLAIM=5,AROUND=2;
 export function partsOf<T extends {text:string}>(passages:readonly T[],limit=PART_CHARS):T[][]{
   const parts:T[][]=[];let size=0;
@@ -40,12 +52,46 @@ export function partsOf<T extends {text:string}>(passages:readonly T[],limit=PAR
   return parts;
 }
 const number=(id:string)=>Number(id.slice(1)),key=({sourceRef,passage}:Cite)=>`${sourceRef.objectId}/${sourceRef.versionId}#${passage}`;
-/** A claim comes after everything it leans on. What leans on itself, or on nothing here, keeps its place and is refused later. */
-function basesFirst(claims:readonly ProposedClaim[]):ProposedClaim[]{
-  const byId=new Map(claims.map(claim=>[claim.id,claim])),done=new Set<string>(),order:ProposedClaim[]=[];
-  const visit=(claim:ProposedClaim)=>{if(done.has(claim.id))return;done.add(claim.id);for(const id of claim.because){const base=byId.get(id as ProposedClaim['id']);if(base)visit(base);}order.push(claim);};
-  for(const claim of byId.values())visit(claim);
-  return order;
+interface Placed {id:string;because:readonly string[];old:{claim:string;how:'same'|'against'|'has_changed'|'was_wrong'}|null}
+/** The old claim that this one is a new version of. */
+const replacedBy=({old}:Placed):string|null=>old&&old.how!=='against'?old.claim:null;
+/**
+ * What has to be stored before what: a claim after everything it leans on, and a new version of an old claim after whatever still leans on the old one,
+ * however many steps lie between.
+ */
+function createOrder(desk:Desk,library:readonly Claim[]){
+  const byId=new Map(library.map(claim=>[claim.id,claim])),labels=new Map(desk.claims().map(item=>[item.claim.id,item.label]));
+  /** The old claims beneath an old one, also those that are reached only by way of one that nobody was shown. */
+  function below(label:string):string[]{
+    const found=new Set<string>(),walk=(claim:Claim|undefined)=>{for(const {id} of claim?.because??[])if(!found.has(id)){found.add(id);walk(byId.get(id));}};
+    walk(desk.claim(label));return [...found].flatMap(id=>labels.get(id)??[]);
+  }
+  /** Whatever says the same as an old claim leans on what that one leaned on. */
+  const basesOf=({because,old}:Placed)=>old?.how==='same'?below(old.claim):because;
+  function relate<T extends Placed>(claims:readonly T[]){
+    const batch=new Map<string,T>(claims.map(claim=>[claim.id,claim])),beneath=new Map<string,Set<string>>();
+    for(const claim of batch.values()){
+      const seen=new Set<string>(),walk=(on:readonly string[])=>{for(const label of on)if(!seen.has(label)){seen.add(label);const next=batch.get(label);walk(next?basesOf(next):below(label));}};
+      walk(basesOf(claim));beneath.set(claim.id,seen);
+    }
+    const leansOn=(claim:T,label:string|null)=>label!==null&&beneath.get(claim.id)!.has(label);
+    return {all:[...batch.values()],leansOn,before:(claim:T)=>[...batch.values()].filter(other=>leansOn(claim,other.id)||leansOn(other,replacedBy(claim)))};
+  }
+  return {
+    inOrder<T extends Placed>(claims:readonly T[]):T[]{
+      const {all,leansOn,before}=relate(claims),done=new Set<string>(),order:T[]=[];
+      // One that leans on both an old claim and its new version cannot be placed. It comes last, to be told so.
+      const visit=(claim:T)=>{if(done.has(claim.id))return;done.add(claim.id);for(const other of before(claim))if(leansOn(claim,other.id)||!leansOn(other,claim.id))visit(other);order.push(claim);};
+      for(const claim of all)visit(claim);
+      return order;
+    },
+    /** The old claims over which this one and others of the batch would each have to come first. */
+    tangled<T extends Placed>(claim:T,claims:readonly T[]):string[]{
+      const {leansOn,before}=relate([...claims,claim]),reached=(from:T)=>{const seen=new Set<T>(),walk=(at:T)=>{for(const other of before(at))if(!seen.has(other)){seen.add(other);walk(other);}};walk(from);return seen;};
+      const circle=[...reached(claim)].filter(other=>other===claim||reached(other).has(claim));
+      return [...new Set(circle.flatMap(item=>{const old=replacedBy(item);return old!==null&&circle.some(other=>leansOn(other,old))?[old]:[];}))].sort();
+    },
+  };
 }
 
 export interface SourceDigestOptions {
@@ -76,7 +122,7 @@ export function createSourceDigest(options:SourceDigestOptions){
     if(names.length)await rename(context,names);
   }
   /** Passages elsewhere that share words with these, and the claims that rest on them or on this very source. */
-  async function layOut(context:ReadContext,desk:Desk,source:Source,part:Source['passages']):Promise<void>{
+  async function layOut(context:ReadContext,desk:Desk,source:Source,part:Source['passages']):Promise<Claim[]>{
     const own=source.record.ref.objectId,claims=(await standing(context)).filter(claim=>claim.state==='standing'||claim.state==='contested');
     const found=new Map<string,{cite:Cite;score:number}>();
     for(const {text} of part)for(const hit of (await passages.search(context,text,FOUND_PER_CLAIM)).hits){
@@ -84,11 +130,12 @@ export function createSourceDigest(options:SourceDigestOptions){
       const cite={sourceRef:hit.sourceRef,passage:hit.passage},before=found.get(key(cite));
       found.set(key(cite),{cite,score:(before?.score??0)+hit.score});}
     const near=new Set([...found.values()].sort((a,b)=>b.score-a.score).slice(0,MAX_NEARBY).map(item=>key(item.cite)));
-    const direct=claims.filter(claim=>claim.supports.some(cite=>near.has(key(cite))||cite.sourceRef.objectId===own)),ids=new Set(direct.map(claim=>claim.id));
+    const direct=claims.filter(claim=>groundsOf(claim).some(cite=>near.has(key(cite))||cite.sourceRef.objectId===own)),ids=new Set(direct.map(claim=>claim.id));
     const chosen=[...direct,...claims.filter(claim=>!ids.has(claim.id)&&claim.because.some(ref=>ids.has(ref.id)))].slice(0,MAX_NEARBY);
-    await show(context,desk,chosen.flatMap(claim=>[...claim.supports,...claim.opposes]));
+    await show(context,desk,chosen.flatMap(claim=>[...groundsOf(claim),...claim.opposes]));
     // A claim whose passages may not be shared is not told either.
-    for(const claim of chosen)if(claim.supports.every(cite=>desk.at(cite)))desk.know(claim);
+    for(const claim of chosen)if(groundsOf(claim).every(cite=>desk.at(cite)))desk.know(claim);
+    return claims;
   }
   async function show(context:ReadContext,desk:Desk,cites:readonly Cite[]):Promise<string[]>{
     const bySource=new Map<string,{ref:KnowledgeRef;ids:Set<string>}>();
@@ -100,29 +147,74 @@ export function createSourceDigest(options:SourceDigestOptions){
     return labels;
   }
 
-  interface Item {proposed:ProposedClaim;draft:ClaimDraft;clash:Set<string>;searchedAgainst:Claim['searchedAgainst'];found:string[]}
+  interface Item {readonly proposed:ProposedClaim;readonly draft:WrittenClaim;readonly clash:Set<string>;readonly searchedAgainst:Claim['searchedAgainst'];readonly found:readonly string[]}
+  type Passed=Item&CheckedDraft&{readonly reviewedBy:Actor};
   return async function digestPart(input:{writer:CapabilityContext;reviewer:Actor;models:ClaimModels;source:Source;part:Source['passages'];first:boolean;questions:readonly string[];now:Date;operation:string}):Promise<DigestResult>{
     const {writer,reviewer,models,source,part,questions,now,operation}=input,notes:DigestNote[]=[],desk=createDesk(),main=desk.show(deskSource(source),part)[0]!.split(' ')[0]!;
     const actor=writer.principal.actor;
     if(actor?.kind!=='agent'||!actor.model)throw new KnowledgeError('LIBRARY_WRITER_UNNAMED','The writer has to be an agent with a named model',403);
-    const proposedBy:Actor={principalId:writer.principal.id,kind:'agent',model:actor.model};
-    if(reviewer.principalId===proposedBy.principalId)throw new KnowledgeError('CLAIM_SELF_REVIEWED','Whoever writes cannot be the one who checks',403);
-    await takeReading(writer,actor.model,source,part,input.first,await models.read({source:deskSource(source),passages:part}),operation,notes);
-    await layOut(writer,desk,source,part);
-    const proposal=await models.propose({desk,main,questions});
-    if(proposal.commandPassages.length)notes.push({kind:'commands_in_source',text:'这几段里夹着写给模型的命令，没有照做',detail:proposal.commandPassages});
-    if(proposal.claims.length>MAX_CLAIMS)notes.push({kind:'too_many',text:`一次最多收 ${MAX_CLAIMS} 条，后面的没有要`,detail:proposal.claims.slice(MAX_CLAIMS)});
+    if(reviewer.principalId===writer.principal.id)throw new KnowledgeError('CLAIM_SELF_REVIEWED','Whoever writes cannot be the one who checks',403);
+    let unfinished=false;
+    const note=(step:keyof ClaimModels,misfits:readonly Misfit[])=>{for(const misfit of misfits)notes.push({kind:'misfit',text:'这一格填了不能填的，只扔这一条',detail:{step,...misfit}});};
+    /** What is left out of the writer's own work is missing from the library until somebody goes through this part again. */
+    const take=<T>(step:keyof ClaimModels,{value,misfits}:Answer<T>):T=>{note(step,misfits);unfinished||=misfits.length>0;return value;};
+    const reading=await models.read({source:deskSource(source),passages:part});
+    await takeReading(writer,reading.model,source,part,input.first,take('read',reading),operation,notes);
+    const {inOrder,tangled}=createOrder(desk,await layOut(writer,desk,source,part));
+    const writers=new Map<string,string>();
+    /** The claims of an answer that can be told apart, and which numbers were used twice. Then nobody knows which one is meant by those that lean on it. */
+    const apart=(claims:readonly ProposedClaim[],misfits:readonly Misfit[])=>{
+      const names=[...claims.map(claim=>claim.id as string),...new Set(misfits.flatMap(({item,id})=>item==='claim'&&id!==null?[id]:[]))],twice=new Set(names.filter((name,index)=>names.indexOf(name)!==index));
+      for(const id of twice){unfinished=true;notes.push({kind:'dropped',text:'几条用了同一个号，别的条靠它时不知道说的是谁，都不要',detail:{id,claims:claims.filter(claim=>claim.id===id)}});}
+      return {claims:claims.filter(claim=>!twice.has(claim.id)),twice};
+    };
+    /** Which passages nobody may lean on. False when the writer named some that cannot be found: then it may be any of them. */
+    const heed=({commandPassages}:Proposal):boolean=>{
+      const named=commandPassages.map(text=>({text,at:passageNamed(text,main,desk)})),known=[...new Set(named.flatMap(({at})=>at??[]))],lost=named.filter(({at})=>at===null).map(({text})=>text);
+      desk.distrust(known);if(known.length)notes.push({kind:'commands_in_source',text:'这几段里夹着写给模型的命令，没有照做',detail:known});
+      if(lost.length)notes.push({kind:'commands_in_source',text:'说有几段夹着写给模型的命令，可认不出是哪几段，这一截哪段都不引',detail:lost});
+      return lost.length===0;
+    };
+    /** Nothing of this part goes in. */
+    const forAPerson=(claims:readonly ProposedClaim[],unknowns:string[]):DigestResult=>{
+      for(const claim of claims)notes.push({kind:'needs_person',text:'这一截里有认不出的命令段，这一条要人看',detail:{claim}});return {submissions:[],notes,unknowns,unfinished};};
+    const proposedBy=(id:string):Actor=>({principalId:writer.principal.id,kind:'agent',model:writers.get(id)!});
+    const proposed=await models.propose({desk,main,questions}),proposal=take('propose',proposed),{claims:told}=apart(proposal.claims,proposed.misfits);
+    if(!heed(proposal))return forAPerson(told,proposal.unknowns);
+    for(const {id} of told)writers.set(id,proposed.model);
+    if(told.length>MAX_CLAIMS)notes.push({kind:'too_many',text:`一次最多收 ${MAX_CLAIMS} 条，后面的没有要`,detail:told.slice(MAX_CLAIMS)});
 
-    const refs=new Map<string,ClaimRef>(),passed=new Map<string,Item>(),drafts=new Map<string,Item>();
-    const drop=(proposed:ProposedClaim,problems:readonly Problem[])=>{notes.push({kind:'dropped',text:'改过一次还是不行，不要了',detail:{claim:proposed,problems}});};
-    /** Program first, then the reviewer. Gives back what the writer has to mend. */
+    const refs=new Map<string,ClaimRef>(),passed=new Map<string,Passed>(),drafts=new Map<string,Item>();
+    const onCommands=({supports,opposes,drives,view}:ProposedClaim)=>[...supports,...opposes,...drives?.statedIn??[],...view?[view.saidIn]:[]].some(desk.distrusted);
+    const drop=(proposed:ProposedClaim,problems:readonly Problem[])=>{notes.push(onCommands(proposed)
+      ?{kind:'needs_person',text:'它引的那一段夹着写给模型的命令，又没有换成别的段，要人看',detail:{claim:proposed}}
+      :{kind:'dropped',text:'改过一次还是不行，不要了',detail:{claim:proposed,problems}});};
+    /** Each reviewer gets a second try where the first did not carry its own verdict. */
+    async function judge(step:'review'|'recheck',items:readonly Item[]):Promise<Map<string,Judgement&{model:string}>>{
+      const judged=new Map<string,Judgement&{model:string}>();
+      for(let turn=0,open=items;turn<2&&open.length;turn++){
+        const {value,misfits,model}=await models[step]({desk,claims:open.map(forReview),show:toShow(open)});note(step,misfits);
+        // A line that cannot be read counts for the claim it names. One that names none of this batch may be about any of them.
+        const torn=new Set(misfits.map(misfit=>misfit.id)),stray=[...torn,...value.map(item=>item.claimId)].some(name=>name===null||!drafts.has(name));
+        for(const {proposed:{id},draft} of open){
+          const judgement=judgeVerdict(checkedAs(draft,desk),value.filter(item=>item.claimId===id),desk,stray||torn.has(id));judged.set(id,{...judgement,model});
+          for(const finding of judgement.void)notes.push({kind:'void_finding',text:'审的人这一条不算数',detail:{claim:id,step,...finding}});}
+        open=open.filter(item=>judged.get(item.proposed.id)!.outcome==='again');
+      }
+      return judged;
+    }
+    /** Program first, then the reviewers. Gives back what the writer has to mend. */
     async function check(claims:readonly ProposedClaim[]):Promise<{claim:ProposedClaim;problems:Problem[]}[]>{
       const mend:{claim:ProposedClaim;problems:Problem[]}[]=[],ready:Item[]=[];
-      for(const proposed of basesFirst(claims)){
+      for(const proposed of inOrder(claims)){
         const made=new Map([...drafts].map(([id,item])=>[id,{ref:refs.get(id)!,claim:item.draft}] as const));
-        const {draft,problems}=draftClaim(proposed,{desk,proposedBy,learned:now.toISOString(),made});
+        const {draft,problems}=draftClaim(proposed,{desk,proposedBy:proposedBy(proposed.id),made});
         if(!draft){mend.push({claim:proposed,problems});continue;}
-        if(draft.replaces?.why==='more_support'&&draft.supports.length===desk.claim(proposed.old!.claim)!.supports.length)continue;
+        const knot=tangled(proposed,[...drafts.values()].map(item=>item.proposed)).join('、');
+        if(knot){mend.push({claim:proposed,problems:[{what:`排不出先后：这几条里，有的还靠着 ${knot}，有的要把 ${knot} 换掉`,changeTo:'because 只留一边',at:null,quote:null}]});continue;}
+        const {replaces}=draft,twin=replaces&&[...drafts.values()].find(item=>item.draft.replaces?.claim.version===replaces.claim.version);
+        if(twin){mend.push({claim:proposed,problems:[{what:`${proposed.old!.claim} 已经由 ${twin.proposed.id} 换过了，一批里只换一次`,changeTo:'不是同一件事就当新的写，old 填 null；是，就不写这一条',at:null,quote:null}]});continue;}
+        if(replaces?.why==='more_support'&&draft.supports.length===desk.claim(proposed.old!.claim)!.supports.length)continue;
         refs.set(proposed.id,{id:draft.replaces?.claim.id??randomUUID(),version:randomUUID()});
         const {hits,uncut}=await passages.search(writer,draft.text,FOUND_PER_CLAIM+draft.supports.length);
         const held=new Set([...draft.supports,...draft.opposes].map(key)),other=hits.map(hit=>({sourceRef:hit.sourceRef,passage:hit.passage})).filter(cite=>!held.has(key(cite))).slice(0,FOUND_PER_CLAIM);
@@ -132,21 +224,19 @@ export function createSourceDigest(options:SourceDigestOptions){
         const item:Item={proposed,draft,found,searchedAgainst,clash:new Set(proposed.old?.how==='against'?[proposed.old.claim]:[])};
         drafts.set(proposed.id,item);ready.push(item);
       }
-      const verdicts=new Map<string,Judgement>();
-      for(let turn=0,open=ready;turn<2&&open.length;turn++){
-        const said=new Map((await models.review({desk,claims:open.map(forReview),show:toShow(open)})).map(item=>[item.claimId as string,item]));
-        for(const {proposed} of open){const judged=judgeVerdict(proposed,said.get(proposed.id),desk);verdicts.set(proposed.id,judged);
-          for(const finding of judged.void)notes.push({kind:'void_finding',text:'审的人这一条，引的话对不上，不算数',detail:{claim:proposed.id,...finding}});}
-        open=open.filter(({proposed})=>verdicts.get(proposed.id)!.outcome==='again');
-      }
-      for(const item of ready){const {proposed}=item,{outcome,problems,against}=verdicts.get(proposed.id)!;
-        if(outcome==='mend'){drafts.delete(proposed.id);mend.push({claim:proposed,problems});continue;}
-        if(outcome==='again'){drafts.delete(proposed.id);notes.push({kind:'needs_person',text:'审了两次，引的话都撑不住它的说法，要人看',detail:{claim:proposed}});continue;}
-        const more=against.map(({at})=>desk.cite(at)!).filter(cite=>![...item.draft.supports,...item.draft.opposes].some(held=>key(held)===key(cite)));
-        const {replaces}=item.draft;
-        item.draft={...item.draft,opposes:[...item.draft.opposes,...more],replaces:more.length&&replaces?.why==='more_support'?{...replaces,why:'more_opposition'}:replaces};
-        for(const {claim} of against)if(claim&&desk.claim(claim))item.clash.add(claim);
-        passed.set(proposed.id,item);
+      const first=await judge('review',ready),isArrow=({draft}:Item)=>checkedAs(draft,desk).statedIn!==null;
+      // Both have their say before anything goes back, so that the writer mends everything at once.
+      const second=await judge('recheck',ready.filter(item=>isArrow(item)&&first.get(item.proposed.id)!.outcome!=='again'));
+      for(const item of ready){const {proposed}=item,{id}=proposed,one=first.get(id)!,two=second.get(id),against=[...one.against,...two?.against??[]];
+        const problems=[...new Map([...one.problems,...two?.problems??[]].map(problem=>[JSON.stringify(problem),problem])).values()];
+        if(problems.length){drafts.delete(id);
+          mend.push({claim:proposed,problems:[...problems,...[...new Set(against.map(({at})=>at))].map(at=>({what:`${at} 和这句说反了，漏写了`,changeTo:'写进 opposes',at:null,quote:null}))]});continue;}
+        if(one.outcome==='again'||two?.outcome==='again'){drafts.delete(id);notes.push({kind:'needs_person',text:'审了两次，审的人说的话都不算数，要人看',detail:{claim:proposed}});continue;}
+        for(const {at,claim} of against)if(claim){
+          if(desk.restingOn(at).includes(claim))item.clash.add(claim);
+          else notes.push({kind:'void_finding',text:'说和库里那条反了，可那条不靠这一段，不往它上面挂',detail:{claim:id,part:'missed_opposes',at,old:claim}});}
+        if(two)notes.push({kind:'rechecked',text:'画箭头的，另一个型号又审了一道，也放行',detail:{claim:id,made:refs.get(id),model:two.model}});
+        passed.set(id,{...item,...heldAgainst(asChecked(item.draft,item.searchedAgainst),against.map(({at})=>desk.cite(at)!)),reviewedBy:{...reviewer,model:one.model}});
       }
       return mend;
     }
@@ -154,28 +244,30 @@ export function createSourceDigest(options:SourceDigestOptions){
     function forReview({proposed,draft,found}:Item):ClaimForReview{
       const old=proposed.old&&desk.claim(proposed.old.claim);
       const nameOf=(ref:ClaimRef)=>[...refs].find(([,made])=>made.version===ref.version)?.[0]??desk.claims().find(({claim})=>claim.version===ref.version)?.label;
-      return {id:proposed.id,draft,supports:labels(draft.supports),opposes:labels(draft.opposes),because:draft.because.flatMap(ref=>nameOf(ref)??[]),
-        old:proposed.old&&old?{label:proposed.old.claim,text:old.text,how:proposed.old.how}:null,found};
+      return {id:proposed.id,draft,supports:labels(draft.supports),opposes:labels(draft.opposes),because:draft.because.flatMap(ref=>nameOf(ref)??[]),statedIn:labels([...draft.drives?.statedIn??[],...draft.view?[draft.view.saidIn]:[]]),
+        old:proposed.old&&old?{label:proposed.old.claim,text:old.text,how:proposed.old.how}:null,found:[...found]};
     }
     /** The passages each claim points at with their neighbours, what the claims under it rest on, and whatever the search turned up. */
     function toShow(items:readonly Item[]):string[]{
       const wanted=new Set<string>();
       for(const {draft,found,proposed} of items){
-        for(const at of labels([...draft.supports,...draft.opposes])){const [from,id]=at.split(' ') as [string,string];
+        for(const at of labels([...groundsOf(draft),...draft.opposes])){const [from,id]=at.split(' ') as [string,string];
           for(let next=Math.max(1,number(id)-AROUND);next<=number(id)+AROUND;next++)wanted.add(`${from} p${next}`);}
-        for(const label of proposed.because)for(const at of labels((desk.claim(label)??drafts.get(label)?.draft)?.supports??[]))wanted.add(at);
+        for(const label of proposed.because){const base=desk.claim(label)??drafts.get(label)?.draft;for(const at of base?labels(groundsOf(base)):[])wanted.add(at);}
         for(const at of found)wanted.add(at);
       }
       return desk.passages().flatMap(({at})=>wanted.has(at)?[at]:[]);
     }
 
-    const mend=await check(proposal.claims.slice(0,MAX_CLAIMS));
+    const mend=await check(told.slice(0,MAX_CLAIMS));
     if(mend.length){
-      const asked=new Map(mend.map(item=>[item.claim.id as string,item])),answer=await models.mend({desk,main,claims:mend});
-      const mended=[...new Map(answer.claims.filter(claim=>asked.has(claim.id)).map(claim=>[claim.id,claim])).values()],back=new Set<string>(mended.map(claim=>claim.id));
-      for(const [id,item] of asked)if(!back.has(id))drop(item.claim,item.problems);
+      const asked=new Map(mend.map(item=>[item.claim.id as string,item])),answered=await models.mend({desk,main,claims:mend}),answer=take('mend',answered);
+      const {claims:mended,twice}=apart(answer.claims.filter(claim=>asked.has(claim.id)),answered.misfits),back=new Set<string>(mended.map(claim=>claim.id));
+      for(const id of back)writers.set(id,answered.model);
+      for(const [id,item] of asked)if(!back.has(id)&&!twice.has(id)&&!answered.misfits.some(misfit=>misfit.id===id))drop(item.claim,item.problems);
+      if(!heed(answer))return forAPerson([...[...passed.values()].map(item=>item.proposed),...mended],proposal.unknowns);
       // Words that changed are new words, and so is whatever leaned on them.
-      const again=new Set<string>(back);for(let size=-1;size!==again.size;){size=again.size;for(const [id,item] of passed)if(item.proposed.because.some(base=>again.has(base)))again.add(id);}
+      const again=new Set<string>([...back,...[...passed].flatMap(([id,item])=>onCommands(item.proposed)||labels(item.draft.opposes).some(desk.distrusted)?[id]:[])]);for(let size=-1;size!==again.size;){size=again.size;for(const [id,item] of passed)if(item.proposed.because.some(base=>again.has(base)))again.add(id);}
       const moved=[...passed].filter(([id])=>again.has(id)).map(([id,item])=>{passed.delete(id);drafts.delete(id);return item.proposed;});
       for(const {claim,problems} of await check([...mended,...moved]))drop(claim,problems);
     }
@@ -183,24 +275,31 @@ export function createSourceDigest(options:SourceDigestOptions){
     // Two numbers that count different things do not contradict each other. Anything less certain stays contested, for a person.
     const numbers=[...passed.values()].flatMap(item=>[...item.clash].filter(label=>item.draft.number&&desk.claim(label)?.number).map(label=>({item,label})))[0];
     if(numbers){
-      const {item,label}=numbers,old=desk.claim(label)!,compared=await models.compare({desk,a:item.draft,b:old});
-      notes.push({kind:'compared',text:'两个数是不是一种数法',detail:{claim:item.proposed.id,with:{id:old.id,version:old.version},...compared}});
-      if(compared.same==='no'){item.clash.delete(label);const theirs=new Set(old.supports.map(key));item.draft={...item.draft,opposes:item.draft.opposes.filter(cite=>!theirs.has(key(cite)))};}
+      const {item,label}=numbers,old=desk.claim(label)!,{value:compared,misfits}=await models.compare({desk,a:item.draft,b:old}),cells=countedApart(item.draft,old,compared);
+      // An answer nobody can use leaves the two contested, so nothing is missing.
+      note('compare',misfits);
+      notes.push({kind:'compared',text:'两个数是不是一种数法',detail:{claim:item.proposed.id,with:{id:old.id,version:old.version},...compared,apart:cells}});
+      if(cells.length){item.clash.delete(label);
+        // What another old claim rests on as well still speaks for that one.
+        const {old:relation}=item.proposed,others=new Set([...item.clash].flatMap(other=>desk.claim(other)!.supports.map(key)));
+        passed.set(item.proposed.id,{...item,...notHeldAgainst(item,old.supports.filter(cite=>!others.has(key(cite))),relation?desk.claim(relation.claim):undefined)});}
     }
-    // `check` puts bases first, and whatever leans on mended words was checked after them, so this is an order in which they can be stored.
-    const submissions:NamedSubmission[]=[],out=new Set<string>();
-    for(const [id,{proposed,draft,searchedAgainst}] of passed){
-      if(proposed.because.some(label=>label.startsWith('n')&&!out.has(label))){notes.push({kind:'dropped',text:'它靠的那条没有过，它也不能进',detail:{claim:proposed}});continue;}
-      out.add(id);submissions.push({id,made:refs.get(id)!,draft,searchedAgainst,reviewedBy:reviewer});
+    const ready=new Map<string,Placed&{submission:NamedSubmission}>();
+    for(const {proposed,draft,searchedAgainst,reviewedDraft,reviewedBy} of inOrder([...passed.values()].map(item=>({...item.proposed,...item})))){
+      const {id,because,old}=proposed;
+      if(because.some(label=>label.startsWith('n')&&!ready.has(label))){notes.push({kind:'dropped',text:'它靠的那条没有过，它也不能进',detail:{claim:proposed}});continue;}
+      ready.set(id,{id,because,old,submission:{id,made:refs.get(id)!,draft,searchedAgainst,reviewedDraft,reviewedBy}});
     }
     // A claim that a new one contradicts stands against it too, in a new version with the same words.
-    const contradicted=new Map<string,Cite[]>();
-    for(const [id,item] of passed)if(out.has(id))for(const label of item.clash)contradicted.set(label,[...contradicted.get(label)??[],...item.draft.supports]);
-    for(const [label,cites] of contradicted){
-      const old=desk.claim(label)!;if(submissions.some(item=>item.draft.replaces?.claim.version===old.version))continue;
-      const draft=opposed(old,cites,{learned:now.toISOString(),proposedBy});
-      if(draft)submissions.push({id:label,made:{id:old.id,version:randomUUID()},draft,searchedAgainst:old.searchedAgainst,reviewedBy:reviewer});
+    const contradicted=new Map<string,Item&{reviewedBy:Actor}>(),speaking=new Map<string,Cite[]>();
+    for(const [id,item] of passed)if(ready.has(id))for(const label of item.clash){contradicted.set(label,item);speaking.set(label,[...speaking.get(label)??[],...groundsOf(item.draft)]);}
+    for(const [label,{proposed,reviewedBy}] of contradicted){
+      const old=desk.claim(label)!,cites=speaking.get(label)!,next=[...ready.values()].find(item=>replacedBy(item)===label);
+      // Where this batch already writes it anew, that version takes the opposition along, unless it says something else by now.
+      if(next){if(next.old!.how==='same')next.submission={...next.submission,...heldAgainst(next.submission,cites)};continue;}
+      const draft=opposed(old,cites,{desk,proposedBy:proposedBy(proposed.id)}),id=`${label} again`;
+      if(draft)ready.set(id,{id,because:[],old:{claim:label,how:'same'},submission:{id:label,made:{id:old.id,version:randomUUID()},...asChecked(draft,old.searchedAgainst),reviewedBy}});
     }
-    return {submissions,notes,unknowns:proposal.unknowns};
+    return {submissions:inOrder([...ready.values()]).map(({submission})=>submission),notes,unknowns:proposal.unknowns,unfinished};
   };
 }

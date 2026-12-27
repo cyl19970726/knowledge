@@ -115,7 +115,7 @@ dbTest('a person, an agent and a service each fill cells under their own name, a
   const cells=async(who:string)=>{const {features}=await readBack(send,who,await stored(send,who,handIn({features:known})));return [features.kind,features.by.kind,features.publisher,features.by.publisher];};
   assert.deepEqual(await cells('person'),['report',undefined,'合成别家',undefined]);
   assert.deepEqual(await cells('feeder'),['report','program','合成别家','program']);
-  assert.deepEqual(await cells('finder'),['report',{model:'synthetic-finder-model'},'合成船务','program']);
+  assert.deepEqual(await cells('finder'),['report',{model:'synthetic-finder-model'},'合成别家',{model:'synthetic-finder-model'}]);
 
   const features=createPgSourceFeatures(pool,{writerGrant:config.writerGrant,sources:createPgSourceRegistry(pool,{writerGrant:config.writerGrant}),passages:createPgSourcePassages(pool)});
   const byPerson=await stored(send,'person',handIn({features:known})),late=await features.propose(contextOf('judge'),byPerson,{model:'synthetic-model',features:{kind:'data',side:'合成的新立场'},heardFrom:[]},randomUUID());
@@ -135,6 +135,39 @@ dbTest('a person, an agent and a service each fill cells under their own name, a
   assert.deepEqual(await everything(pool),before,'no version, epoch, event or invalidity');
 }));
 
+dbTest('publisher and day can be put right by sending again, but not over what somebody else found',{timeout:90_000},async()=>withLibrary(async({pool,config,send,contextOf})=>{
+  const features=createPgSourceFeatures(pool,{writerGrant:config.writerGrant,sources:createPgSourceRegistry(pool,{writerGrant:config.writerGrant}),passages:createPgSourcePassages(pool)});
+  const source=sourceOf(),ref=await stored(send,'finder',handIn({source})),same={...source,expectedSourceHead:ref.versionId},before=await everything(pool);
+  const cells=async()=>{const {publisher,publishedAt,by}=(await readBack(send,'reader',ref)).features;return [publisher,publishedAt,by.publisher,by.publishedAt];},mine={model:'synthetic-finder-model'};
+  assert.deepEqual(await cells(),['合成船务','2026-04-30',mine,mine]);
+  assert.deepEqual(await stored(send,'finder',handIn({source:{...same,publisher:'合成船务局',publishedAt:'2026-05-02T00:00:00+08:00'}})),ref);
+  assert.deepEqual(await cells(),['合成船务局','2026-05-02',mine,mine]);
+  await stored(send,'finder',handIn({source:{...same,publisher:null,publishedAt:null}}));assert.deepEqual(await cells(),['合成船务局','2026-05-02',mine,mine],'leaving it out takes nothing back');
+  await features.propose(contextOf('person',['sources:features']),ref,{model:null,features:{publisher:'合成总社'},heardFrom:[]},randomUUID());
+  await features.propose(contextOf('judge'),ref,{model:'synthetic-model',features:{publishedAt:'2026-05-03'},heardFrom:[]},randomUUID());
+  await stored(send,'finder',handIn({source:same}));
+  assert.deepEqual(await cells(),['合成总社','2026-05-03',undefined,{model:'synthetic-model'}]);
+  assert.deepEqual(await everything(pool),before,'no version, epoch, event or invalidity');
+}));
+
+dbTest('a passage heard from a source the reader cannot read says so and does not name it',{timeout:90_000},async()=>withLibrary(async({pool,config,send,contextOf})=>{
+  const registry=createPgSourceRegistry(pool,{writerGrant:config.writerGrant}),features=createPgSourceFeatures(pool,{writerGrant:config.writerGrant,sources:registry,passages:createPgSourcePassages(pool)});
+  const heardOf=async(from:KnowledgeRef)=>{const ref=await stored(send,'finder',handIn({source:sourceOf(`${TEXT}\n\n${randomUUID()}`)}));
+    await features.propose(contextOf('judge'),ref,{model:'synthetic-model',features:{},heardFrom:[{passage:'p1',heardFrom:{sourceRef:from}},{passage:'p2',heardFrom:{name:'合成船员'}}]},randomUUID());return ref;};
+  const look=async(who:string,ref:KnowledgeRef)=>{const source=await readBack(send,who,ref);return [source.passages[0].heardFrom,source.record.limitations];};
+  const open=await stored(send,'finder',handIn()),fromOpen=await heardOf(open);
+  assert.deepEqual(await look('reader',fromOpen),[{sourceRef:open},['Synthetic test']]);
+  const hidden=[null,['Synthetic test','p1另有出处，你看不到。']];
+  // Handed in while only its sender may read it.
+  const closed=(await registry.upsert(contextOf('finder'),sourceOf(),randomUUID())).ref;
+  const fromClosed=await heardOf(closed);
+  assert.deepEqual(await look('finder',fromClosed),[{sourceRef:closed},['Synthetic test']]);assert.deepEqual(await look('reader',fromClosed),hidden);
+  assert.deepEqual(await look('finder',await heardOf({...closed,versionId:randomUUID()})),hidden,'not there at all');
+  await registry.revoke(contextOf('finder',['sources:revoke']),open,1,randomUUID());
+  assert.deepEqual(await look('finder',fromOpen),hidden,'taken back');
+  assert.deepEqual((await features.readSource(contextOf('finder'),fromOpen))!.passages[0].heardFrom,{sourceRef:open},'the library itself still counts by it');
+}));
+
 dbTest('the same key answers the same and stores once; another version, another owner and a changed text are told apart',{timeout:90_000},async()=>withLibrary(async({pool,send})=>{
   const key=randomUUID(),source=sourceOf(),body=handIn({source,features:{kind:'report'}}),first=await send('finder','putBack',body,{key});assert.equal(first.status,200);
   const ref=first.body.data.sourceRef as KnowledgeRef,before=await everything(pool);
@@ -146,8 +179,16 @@ dbTest('the same key answers the same and stores once; another version, another 
   await stored(send,'finder',{...body,source:same,title:'合成的另一个标题'});assert.deepEqual((await send('finder','putBack',body,{key})).body.data,first.body.data);
   assert.equal((await readBack(send,'finder',ref)).title,'合成的另一个标题','a late repeat does not bring the old title back');
 
-  assert.deepEqual(await refusal(send('finder','putBack',body)),[409,'SOURCE_HEAD_CONFLICT'],'a new key has to name the head it saw');
+  const now=await everything(pool),blind=(over:object={},version='合成的另一个叫法')=>send('finder','putBack',{...body,source:{...source,externalIdentity:{...source.externalIdentity,externalVersion:version},...over}});
+  for(const again of [blind({},source.externalIdentity.externalVersion),blind()])assert.deepEqual((await again).body.data.sourceRef,ref,'the same words again need not say which version is there');
+  assert.deepEqual(await everything(pool),now,'and make no new one');
+  const kept=await readBack(send,'finder',ref);await blind({publisher:'合成的新发布者'});
+  assert.deepEqual([kept.title,await readBack(send,'finder',ref)],['合成的另一个标题',kept],'whoever has not seen what is there does not undo what was put right');
+  const other=await blind({custody:{mode:'managed_copy',text:`${TEXT}。`},contentDigest:sourceOf(`${TEXT}。`).contentDigest});
+  assert.deepEqual([other.status,other.body.code,other.body.retryable,other.body.message.includes(ref.versionId)],[409,'SOURCE_HEAD_CONFLICT',false,true],'other words do, and hear which one it is');
+  assert.deepEqual(await refusal(blind({expectedSourceHead:randomUUID()})),[409,'SOURCE_HEAD_CONFLICT'],'a version that is not the one there');
   assert.deepEqual(await refusal(send('rival','putBack',{...body,source:same})),[403,'SOURCE_OWNER_FORBIDDEN']);
+  const nosy=await send('rival','putBack',body);assert.deepEqual([nosy.status,nosy.body.code,nosy.body.message.includes(ref.versionId)],[409,'SOURCE_HEAD_CONFLICT',false],'nobody else hears it');
   const changed=`${TEXT}\n\n合成的补充。`,next=sourceOf(changed,{externalIdentity:source.externalIdentity,expectedSourceHead:ref.versionId});
   assert.deepEqual(await refusal(send('finder','putBack',{...body,source:next})),[409,'SOURCE_VERSION_CONFLICT']);
   const newer=await stored(send,'finder',{...body,title:'合成的第二版',source:{...next,externalIdentity:{...source.externalIdentity,externalVersion:'2'}}});
@@ -157,7 +198,7 @@ dbTest('the same key answers the same and stores once; another version, another 
   assert.deepEqual((await send('finder','putBack',body,{key})).body.data,first.body.data,'and the first key still answers the same');
 }));
 
-dbTest('a source handed in for a question needs that question here, and a lease that still holds it',{timeout:90_000},async()=>withLibrary(async({pool,clock,send})=>{
+dbTest('a source handed in for a question needs that question here, and a lease that still holds it',{timeout:90_000},async()=>withLibrary(async({pool,clock,send,config,contextOf})=>{
   const ask=async(text:string,space?:string)=>(await send('finder','putQuestion',{text,parent:null,about:[],from:'unknown',why:'synthetic',wrongClaim:null},{space})).body.data.question as Question;
   const elsewhere=await ask('合成：别处的题',OTHER),first=await ask('合成：第一道'),second=await ask('合成：第二道');
   const take=async()=>(await send('finder','takeQuestion',{taker:'synthetic-finder',can:['find_sources'],leaseSeconds:60})).body.data.assignment as {question:Question;lease:{id:string}};
@@ -171,9 +212,11 @@ dbTest('a source handed in for a question needs that question here, and a lease 
   await stored(send,'finder',handIn({questionId:one.question.id}));
   const key=randomUUID(),body=handIn({questionId:one.question.id,leaseId:one.lease.id}),ref=await stored(send,'finder',body,{key});
   assert.deepEqual(await rows(pool,'questions'),ledger,'the question is not moved on');
-  clock.at+=MINUTE;
-  assert.deepEqual(await refused(one.question.id,one.lease.id),[409,'QUESTION_LEASE_INVALID'],'the minute is over');
-  assert.deepEqual(await stored(send,'finder',body,{key}),ref,'a repeat is not judged by a lease that has ended since');
+  clock.at+=1000*MINUTE;assert.deepEqual(await stored(send,'finder',body,{key}),ref);
+  await stored(send,'finder',handIn({questionId:one.question.id,leaseId:one.lease.id}));
+  const port=(later:number)=>createPgLibrarySources(pool,{writerGrant:config.writerGrant!,realNow:()=>Date.now()+later}),given=()=>({title:'合成的标题',source:sourceOf(),features:{},questionId:one.question.id,leaseId:one.lease.id}),mine=given(),finder=contextOf('finder'),again=randomUUID();
+  const there=await port(0).put(finder,mine,again);await assert.rejects(port(MINUTE).put(finder,given(),randomUUID()),(error:{code?:string})=>error.code==='QUESTION_LEASE_INVALID','the minute is over, by the clock on the wall');
+  assert.deepEqual(await port(MINUTE).put(finder,mine,again),there,'a repeat is not judged by a lease that has ended since');
 }));
 
 dbTest('without the right, the space, the purpose or a place among the readers there is nothing to write or read',{timeout:90_000},async()=>withLibrary(async({pool,config,send,start,contextOf})=>{
@@ -185,6 +228,9 @@ dbTest('without the right, the space, the purpose or a place among the readers t
   assert.deepEqual(await refusal(send('finder','putBack',handIn({source:sourceOf(TEXT,{rightsPolicyRef:'synthetic-unknown'})}))),[403,'SOURCE_RIGHTS_FORBIDDEN']);
   assert.deepEqual(await refusal(send('finder','putBack',handIn({source:{...sourceOf(),contentDigest:'0'.repeat(64)}}))),[422,'SOURCE_CONTENT_DIGEST']);
   assert.deepEqual(await refusal(send('finder','putBack',handIn({source:sourceOf(TEXT,{custody:{mode:'reference_only',opaqueLocator:'synthetic-locator'}})}))),[422,'PUT_BACK_TEXT_REQUIRED']);
+  assert.deepEqual(await refusal(send('finder','putBack',handIn({source:sourceOf('\u3000\n ')}))),[422,'PUT_BACK_TEXT_REQUIRED']);
+  for(const broken of ['合成\0的船','合成的\ud83d船'])assert.deepEqual(await refusal(send('finder','putBack',handIn({source:sourceOf(broken)}))),[422,'TEXT_NOT_STORABLE']);
+  assert.deepEqual(await refusal(send('finder','putBack',handIn({title:'合成\0标题'}))),[422,'TEXT_NOT_STORABLE']);
   assert.deepEqual(await everything(pool),empty);
 
   const key=randomUUID(),body=handIn(),ref=await stored(send,'finder',body,{key}),read=(who:string,over:Partial<KnowledgeRef>={},options:Parameters<Send>[3]={},asked=purpose)=>send(who,'readSource',{sourceRef:{...ref,...over},purpose:asked},options);
@@ -218,14 +264,14 @@ dbTest('what a stored source sets off sees it, may write, and catches up under t
     await questions.put(who,{text:'合成：由原件引出的题',parent:null,about:[],from:'unknown',why:'synthetic'},null);
     if(broken)throw new Error('synthetic break');return job;};
   const {question}=await questions.put(context,{text:'合成：原件要答的题',parent:null,about:[],from:'unknown',why:'synthetic'},null);
-  const putBack=createPutBack({port:createPgLibrarySources(pool,{writerGrant,now}),onStored}),request={...handIn({questionId:question.id}),what:'source'} as Parameters<typeof putBack>[1],key=randomUUID();
+  const putBack=createPutBack({port:createPgLibrarySources(pool,{writerGrant}),onStored}),request={...handIn({questionId:question.id}),what:'source'} as Parameters<typeof putBack>[1],key=randomUUID();
   await assert.rejects(putBack(context,request,key),(error:any)=>error.code==='PUT_BACK_UNFINISHED'&&error.commitStatus==='committed');
   broken=false;const answer=await putBack(context,request,key);assert.ok(answer.what==='source');assert.deepEqual(answer.job,job);
   const item={sourceRef:answer.sourceRef,questionId:question.id,leaseId:null};assert.deepEqual(seen,[[item,1],[item,1]]);
   assert.deepEqual(await putBack(context,request,key),answer);assert.equal((await rows(pool,'source_versions')).length,1);
 }));
 
-dbTest('handing in a source, and giving it another title, leaves every published page standing',{timeout:90_000},async()=>inSchema(async pool=>{
+dbTest('handing in a source, and giving it another title, leaves every published page standing; a new version does not',{timeout:90_000},async()=>inSchema(async pool=>{
   const seed=await seedKnowledgeSyntheticFixture(pool,`synthetic-${randomUUID()}`),token=`synthetic-${randomUUID()}`,servers:Server[]=[];
   const store=createKnowledgeStore(pool,{writerGrant:seed.writerGrant}),valid=async()=>(await store.get(seed.projectId,seed.root))!.validity.valid;
   try{
@@ -243,5 +289,9 @@ dbTest('handing in a source, and giving it another title, leaves every published
     await stored(send,'owner',handIn({source:{...leanedOn,expectedSourceHead:seed.source.ref.versionId},title:'合成笔记'}));
     assert.equal((await readBack(send,'owner',seed.source.ref)).title,'合成笔记');
     assert.deepEqual(await everything(pool),all);assert.equal(await valid(),true);
+    // Other words are a new version, and a page that leans on the old one is looked at again, as it always was.
+    const text=`${TEXT}\n\n合成的新版。`;
+    await stored(send,'owner',handIn({source:{...leanedOn,custody:{mode:'managed_copy',text},contentDigest:createHash('sha256').update(text).digest('hex'),externalIdentity:{...leanedOn.externalIdentity,externalVersion:'synthetic-next'},expectedSourceHead:seed.source.ref.versionId}}));
+    assert.equal(await valid(),false);
   }finally{for(const server of servers)await new Promise(resolve=>server.close(resolve));}
 }));

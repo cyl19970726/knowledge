@@ -1,5 +1,5 @@
 import type {z} from 'zod';
-import {DEFAULT_RULES,type Assignment,type ClaimRef,type Endpoint,type Lease,type Question,type QuestionDraft,type Rules,type V2_PORTS} from '@commerce/knowledge-contracts/v2';
+import {DEFAULT_RULES,nameKey,type Assignment,type ClaimRef,type Endpoint,type Lease,type Question,type QuestionDraft,type Rules,type V2_PORTS} from '@commerce/knowledge-contracts/v2';
 import type {KnowledgeRef} from '@commerce/knowledge-contracts';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import type {ReadContext} from './index.ts';
@@ -13,11 +13,12 @@ type State=Question['state'];
 type Lane=Question['lane'];
 
 /** Used until a model or a program says otherwise. */
-export const DEFAULT_IMPACT:Question['impact']=2;
 export const DEFAULT_UNCERTAINTY:Question['uncertainty']=3;
 export const DEFAULT_COST_ESTIMATE=5;
 /** After this many rounds in a row that brought nothing new, a question makes room for others. */
 export const DRY_ROUNDS=2;
+/** A question whose digesting ended without a word this many times in a row is put aside, for a person to look at. */
+export const LOST_DIGESTS=3;
 /** Lanes in the order they are served. */
 export const LANE_ORDER:readonly Lane[]=['fix','person','self'];
 const LANE_OF_ORIGIN:Readonly<Record<Origin,Lane>>={person:'person',chat:'person',disputed:'fix',expired:'fix',forecast_due:'fix',unknown:'self',empty_cell:'self'};
@@ -31,8 +32,11 @@ export const QUESTION_MOVES:Readonly<Record<State,readonly State[]>>={
 };
 const KNOWN_CHARS=2000,MISSING_CHARS=1000;
 
-/** What the library may put on the ledger itself; the public port only takes the origins of `QuestionDraft`. */
-export type QuestionSeed=Omit<QuestionDraft,'from'|'wrongClaim'>&{from:Origin}&Partial<Pick<Question,'wrongClaim'|'pageRef'|'impact'|'uncertainty'|'costEstimate'>>;
+/**
+ * What the library may put on the ledger itself; the public port only takes the origins of `QuestionDraft`. `impact` is what a model thinks of it: it
+ * moves what the program worked out by one step at most, and only with `impactWhy`.
+ */
+export type QuestionSeed=Omit<QuestionDraft,'from'|'wrongClaim'>&{from:Origin;impactWhy?:string}&Partial<Pick<Question,'wrongClaim'|'pageRef'|'impact'|'uncertainty'|'costEstimate'>>;
 export interface QuestionPort {
   /** A null key is for callers inside the service: asking the same question twice merges anyway. */
   put(context:CapabilityContext,seed:QuestionSeed,key:string|null):Promise<Result<'putQuestion'>>;
@@ -47,10 +51,18 @@ export function moveQuestion(question:Question,to:State,lease:Question['lease']=
   if(!QUESTION_MOVES[question.state].includes(to))throw new KnowledgeError('QUESTION_MOVE_FORBIDDEN',`A ${question.state} question cannot become ${to}`,409);
   return {...question,state:to,lease};
 }
-export function newQuestion(seed:QuestionSeed,made:Pick<Question,'id'|'createdAt'|'proposedBy'>):Question{
+/** Where a question stands: how many steps down from the one that was asked first, and how many claims lean, however far up, on the one it doubts. */
+export interface Standing {steps:number;leaning:number}
+/** Near the topic counts for one, and so does each of the first and the third claim that would fall with it. A model that was asked got this wrong every time. */
+export const impactOf=({steps,leaning}:Standing):Question['impact']=>Math.min(3,1+(steps<2?1:0)+(leaning>=3?2:leaning>0?1:0)) as Question['impact'];
+/** The program's own number, moved by at most one step towards what a model says, if it says why. */
+export function settleImpact(worked:Question['impact'],{impact:said,impactWhy}:Pick<QuestionSeed,'impact'|'impactWhy'>):Question['impact']{
+  return said===undefined||!impactWhy?.trim()?worked:worked+Math.sign(said-worked) as Question['impact'];
+}
+export function newQuestion(seed:QuestionSeed,made:Pick<Question,'id'|'createdAt'|'proposedBy'>,standing:Standing={steps:0,leaning:0}):Question{
   return {id:made.id,text:seed.text,parent:seed.parent,pageRef:seed.pageRef??null,about:seed.about,wrongClaim:seed.wrongClaim??null,from:seed.from,
     lane:seed.wrongClaim?'fix':LANE_OF_ORIGIN[seed.from],
-    impact:seed.impact??DEFAULT_IMPACT,uncertainty:seed.uncertainty??DEFAULT_UNCERTAINTY,costEstimate:seed.costEstimate??DEFAULT_COST_ESTIMATE,
+    impact:settleImpact(impactOf(standing),seed),uncertainty:seed.uncertainty??DEFAULT_UNCERTAINTY,costEstimate:seed.costEstimate??DEFAULT_COST_ESTIMATE,
     state:'waiting',why:seed.why,proposedBy:made.proposedBy,reviewedBy:null,lease:null,createdAt:made.createdAt};
 }
 /**
@@ -78,33 +90,23 @@ export const asksInEarnest=(from:Origin):boolean=>LANE_OF_ORIGIN[from]!=='self';
 /** All three abilities can do any question today. */
 export const canTake=(_question:Question,can:Request<'takeQuestion'>['can']):boolean=>can.length>0;
 
-// Signs that carry meaning (5% is not 5, C# is not C, a != b is not a = b) are never treated as punctuation.
-const GAP=/((?:(?![%‰#&@*/\\]|!=)[\s\p{P}])+)/u,PAUSE=/[,.;:?!。、…—–―]/u,UNSPACED=/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
-const spaced=(char:string)=>/[\p{L}\p{M}]/u.test(char)&&!UNSPACED.test(char);
-/** 16Gb is not 16GB and 5 mW is not 5 MW, so letters keep their case after a number, in digits or in words. */
-const lowered=(text:string)=>text.replace(/([\p{N}〇零一二三四五六七八九十百千万亿兆两几少][\s\p{Pd}]*)?((?:[^\P{L}\p{Script=Han}]|\p{M})+)/gu,(all,number?:string)=>number?all:all.toLowerCase());
 /**
- * Two texts with the same key are the same question: only spaces, full or half width, case and punctuation differ.
- * Where dropping a mark could turn one number, sign or sentence into another (1.5 and 15, -$5 and $5, not able and notable, 停？电够 and 停电？够), it stays.
- * The key is stored and unique, so a later change means working out every old one again. When in doubt, two questions stay two.
+ * Two texts with the same key are the same question. Only three things may differ: full or half width, spaces (several are one; none count at the
+ * ends or next to a Chinese character), and question marks, full stops and exclamation marks at the very end. Anything else, a single capital or
+ * comma included, makes another question. Two different questions taken for one lose one of them; one question asked in two ways is only looked up
+ * twice, and whoever proposes the next question can still put them together. So nothing is guessed here.
+ * The key is stored and unique, so a later change means working out every old one again.
  */
 export function questionKey(text:string):string{
-  const plain=lowered(text.replace(/[\uff01-\uffee]+/gu,run=>run.normalize('NFKC')).normalize('NFC')),parts=plain.split(GAP);
-  return parts.map((part,index)=>{
-    if(index%2===0)return part;
-    const next=parts.slice(index+1,index+4).join(''),before=[...parts[index-1]].at(-1)??'',after=[...parts[index+1]][0]??'',marks=part.replace(/\s+/gu,'');
-    if(/\p{N}/u.test(before)&&/\p{N}/u.test(after))return marks||' ';
-    const amount=/^(?:\p{N}|\p{L}{0,3}\p{Sc})/u.test(next)||!spaced(before)&&/^[a-z]{3}\s*\p{N}/iu.test(next),sign=amount&&/[\p{Pd}.]$/u.exec(marks)?.[0];
-    if(sign)return (before&&PAUSE.test(marks.slice(0,-1))?'，':'')+sign;
-    if(!before||!after)return '';
-    // One mark for every pause, a space between two Chinese characters included. It cannot be typed: the comma's full width is folded above.
-    if(PAUSE.test(marks)||!marks&&UNSPACED.test(before)&&UNSPACED.test(after))return '，';
-    return spaced(before)&&spaced(after)?' ':'';
-  }).join('')||plain;
+  // Not NFKC, which would turn 10² into 102.
+  const plain=text.replace(/[\uff01-\uff5e]/gu,char=>String.fromCharCode(char.charCodeAt(0)-0xfee0)).normalize('NFC')
+    .replace(/\s+/gu,' ').replace(/(?<=\p{Script=Han}) | (?=\p{Script=Han})/gu,'').trim();
+  // A text of nothing but marks keeps them.
+  return plain.replace(/[?!.。 ]+$/u,'')||plain;
 }
-/** What a question hangs on. When starts work, asked about one plant and asked about another, are two questions; so is "this is wrong" said of two claims. */
+/** What a question hangs on. When starts work, asked about one plant and asked about another, are two questions; so is "this is wrong" said of two claims. A name is a name here as everywhere else, whatever its case. */
 export function questionScope(seed:Pick<QuestionSeed,'parent'|'about'|'pageRef'|'wrongClaim'>):{parent:string|null;about:string[];wrongClaim?:string}{
-  const thing=({name,pageRef}:Endpoint)=>pageRef?`page:${pageRef.objectId}`:`name:${questionKey(name)}`;
+  const thing=({name,pageRef}:Endpoint)=>pageRef?`page:${pageRef.objectId}`:`name:${nameKey(name)}`;
   // Without a thing it is about, the page it was raised on is the only thing that tells it from the same words elsewhere.
   const about=seed.about.length?seed.about.map(thing):seed.pageRef?[`page:${seed.pageRef.objectId}`]:[];
   return {parent:seed.parent,about:[...new Set(about)].sort(),...seed.wrongClaim?{wrongClaim:`${seed.wrongClaim.id}/${seed.wrongClaim.version}`}:{}};
@@ -116,7 +118,9 @@ export function createQuestionApplication(options:{port:QuestionPort;rules?:Rule
   /** The page as it stands now, under the rights of a page read; null when this reader gets none. */
   readPage:(context:ReadContext,pageRef:KnowledgeRef)=>Promise<{ref:KnowledgeRef;title:string;body:string}|null>;
   /** What a claim says; null when it is not there, or not for this reader. */
-  readClaim:(context:ReadContext,claim:ClaimRef)=>Promise<{text:string}|null>}){
+  readClaim:(context:ReadContext,claim:ClaimRef)=>Promise<{text:string}|null>;
+  /** Told when one of these reads broke: the question still goes out, so nobody else would hear of it. */
+  onUnread?:(questionId:string,error:unknown)=>void}){
   const {port}=options,{selfQuestionsPerRound:perRound,modelCallsPerRound,secondsPerCall}=(options.rules??DEFAULT_RULES).limits;
   /** No round can take longer than all its calls at full length. Whoever digests longer than that has died. */
   const digestSeconds=modelCallsPerRound*secondsPerCall;
@@ -127,21 +131,29 @@ export function createQuestionApplication(options:{port:QuestionPort;rules?:Rule
     if(seed.wrongClaim&&!await options.readClaim(context,seed.wrongClaim))throw new KnowledgeError('CLAIM_UNKNOWN','There is no such claim to call wrong',404);
     return port.put(context,seed,key);
   }
-  async function take(context:CapabilityContext,request:Request<'takeQuestion'>,key:string|null,round?:number):Promise<Result<'takeQuestion'>>{
+  async function take(context:CapabilityContext,request:Request<'takeQuestion'>,key:string|null,round?:number,warn:(text:string)=>void=()=>{}):Promise<Result<'takeQuestion'>>{
     const taken=await port.take(context,request,key,round===undefined?undefined:{round,perRound});
     if(!taken)return {assignment:null};
     const {question,lease}=taken;
-    const page=question.pageRef&&await options.readPage(context,question.pageRef),wrong=question.wrongClaim&&await options.readClaim(context,question.wrongClaim);
+    // From here on the question is out under this lease, so nothing that goes wrong may keep it from whoever took it.
+    const unread=(error:unknown)=>{options.onUnread?.(question.id,error);return null;};
+    const page=question.pageRef&&await options.readPage(context,question.pageRef).catch(unread);
+    if(question.pageRef&&!page)warn('这道题挂在一张页上，这次没读到那张页，所以“已经知道的”里没有它。');
+    const wrong=question.wrongClaim&&await options.readClaim(context,question.wrongClaim).catch(unread);
+    if(question.wrongClaim&&!wrong)warn('这道题指着一句判断说不对，这次没读到那句，所以“已经知道的”里没有它。');
     const known:Assignment['known']=[...wrong?[{text:excerpt(wrong.text,KNOWN_CHARS),claim:question.wrongClaim,pageRef:null}]:[],
       ...page?[{text:excerpt(`${page.title}\n\n${page.body}`,KNOWN_CHARS),claim:null,pageRef:page.ref}]:[]];
     return {assignment:{question,lease,known,missing:[excerpt(question.text,MISSING_CHARS)],lookFor:[]}};
   }
   return {
-    async putQuestion(context:CapabilityContext,draft:QuestionDraft,key:string){authorizeCapability(context,'questions:write');
+    async putQuestion(context:CapabilityContext,draft:QuestionDraft,key:string,warn:(text:string)=>void=()=>{}){authorizeCapability(context,'questions:write');
       if(LANE_OF_ORIGIN[draft.from]==='person'&&context.principal.actor?.kind!=='human'&&!context.authorization.actions.includes('questions:ask-for-person'))
         throw new KnowledgeError('QUESTION_ORIGIN_FORBIDDEN','Only a person, or whoever may ask for one, can use the person lane',403);
-      return put(context,draft,key);},
-    async takeQuestion(context:CapabilityContext,request:Request<'takeQuestion'>,key:string){authorizeCapability(context,'questions:take');return take(context,request,key);},
+      const {question,merged}=await put(context,draft,key);
+      // Why somebody else asked is for those who may read the questions.
+      if(!merged||question.why===draft.why||context.authorization.actions.includes('questions:read'))return {question,merged};
+      warn('这道题早就有人问过。别人为什么问，你看不到，“为什么问”那一格放的是你这次写的。');return {question:{...question,why:draft.why},merged};},
+    async takeQuestion(context:CapabilityContext,request:Request<'takeQuestion'>,key:string,warn?:(text:string)=>void){authorizeCapability(context,'questions:take');return take(context,request,key,undefined,warn);},
     async questions(context:CapabilityContext,request:Request<'questions'>){authorizeCapability(context,'questions:read');
       if(request.purpose!==context.purpose)throw new KnowledgeError('PURPOSE_MISMATCH','Requested purpose differs from authenticated context',403);
       return port.list(context,request);},

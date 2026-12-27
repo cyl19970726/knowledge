@@ -8,5 +8,5 @@ import {mountV2,type V2Host} from './v2-route.ts';
 export function mountV2Sources(host:V2Host,options:{pool:Pool;writerGrant?:KnowledgeWriterGrant;sources:SourceOwnerPort;passages:SourcePassagePort;readerIds:readonly string[];onStored?:OnStored}):void{
   const {pool,writerGrant,sources,passages,readerIds,onStored}=options;
   mountV2(host,'readSource',createReadSource(createPgSourceFeatures(pool,{sources,passages,leaningOn:createPgClaimLookup(pool).leaningOn})));
-  if(writerGrant)mountV2(host,'putBack',createPutBack({port:createPgLibrarySources(pool,{writerGrant,readerIds,now:host.now}),onStored}));
+  if(writerGrant)mountV2(host,'putBack',createPutBack({port:createPgLibrarySources(pool,{writerGrant,readerIds}),onStored}));
 }

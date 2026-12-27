@@ -2,43 +2,52 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {randomUUID} from 'node:crypto';
 import {QuestionSchema,TakeQuestionResultSchema,type Question} from '@commerce/knowledge-contracts/v2';
-import {DEFAULT_COST_ESTIMATE,DEFAULT_IMPACT,DEFAULT_UNCERTAINTY,DRY_ROUNDS,QUESTION_MOVES,afterRound,askAgain,asksInEarnest,createQuestionApplication,moveQuestion,newQuestion,questionKey,questionScope,type DryCount} from '../src/questions.ts';
+import {DEFAULT_COST_ESTIMATE,DEFAULT_UNCERTAINTY,DRY_ROUNDS,QUESTION_MOVES,afterRound,askAgain,asksInEarnest,createQuestionApplication,impactOf,moveQuestion,newQuestion,questionKey,questionScope,settleImpact,type DryCount} from '../src/questions.ts';
 import type {CapabilityContext} from '../src/sources.ts';
+import {seededRandom} from '../../../scripts/runtime/test-random.ts';
 
 const same=(...texts:string[])=>assert.equal(new Set(texts.map(questionKey)).size,1,texts.join(' | '));
 const differ=(...texts:string[])=>assert.equal(new Set(texts.map(questionKey)).size,texts.length,texts.join(' | '));
 const at='2026-11-20T00:00:00.000Z',lease={takenBy:'synthetic-taker',expiresAt:'2026-11-20T01:00:00.000Z'};
 const make=(from:Question['from'])=>newQuestion({text:'合成问题',parent:null,about:[],from,why:'synthetic'},{id:randomUUID(),createdAt:at,proposedBy:{principalId:'synthetic',kind:'service',model:null}});
 
-test('spaces, width, case and punctuation do not make another question',()=>{
-  same('ABC 轻土够吗？','abc轻土够吗','ＡＢＣ　轻土够吗?','「ABC」轻土够吗……');
-  same('What holds back roof gardens?','what  holds back roof gardens','What holds back roof-gardens');
-  same('涨了5% 对吗？','涨了５％对吗');
-  same('涨了 5%，对吗','涨了5%、对吗？','涨了５％……对吗');
-  same('R 5 楼何时开园','R5楼何时开园');
-  same('在 3, 5 之间','在3,5之间');
+test('width, spaces and the marks at the end do not make another question',()=>{
+  same('ABC 轻土够吗？','ABC轻土够吗','ＡＢＣ　轻土够吗?',' ABC  轻土 够吗 ？！ ','ABC轻土够吗。','ABC 轻土够吗.');
+  same('What holds back roof gardens?','What  holds back roof\tgardens','What holds back roof gardens !');
+  same('涨了5% 对吗？','涨了５％对吗');same('增速是 －5% 吗','增速是-5%吗');same('亏了 -$5 亿吗','亏了－＄5亿吗？');same('16GB 够吗','１６ＧＢ够吗');same('3～5 年会涨吗','3~5年会涨吗');
+  same('caf\u00e9 够吗','cafe\u0301 够吗');
   assert.notEqual(questionKey('？？'),questionKey('！'),'a text of marks only keeps its marks');
 });
-test('another number or another negation is always another question',()=>{
+test('anything else makes another question',()=>{
   differ('涨了 1.5 倍吗','涨了 15 倍吗','涨了 1 5 倍吗','涨了 1,5 倍吗');
   differ('增速是 -5% 吗','增速是 5% 吗','增速是 5 吗','增速是 .5% 吗','增速是 5‰ 吗');
-  same('增速是 －5% 吗','增速是 - 5% 吗');
-  differ('3-5 年会涨吗','35 年会涨吗','3/5 年会涨吗');
-  differ('10² 够吗','102 够吗');
-  differ('轻土会不会不够','轻土会不会够','轻土会不够');
-  differ('is it notable','is it not able');
-  differ('is a != b','is a = b');
-  differ('C# 怎么样','C 怎么样');
-});
-test('a unit keeps its case, an amount keeps its sign, and a sentence keeps its pauses',()=>{
-  differ('16Gb 够吗','16GB 够吗','16gb 够吗');same('16 GB 够吗','16GB够吗？','１６ＧＢ 够吗');
-  differ('要 5 mW 吗','要 5 MW 吗');differ('要五百 mW 吗','要五百 MW 吗');differ('要几 mW 吗','要几 MW 吗');
-  same('ABC 有 5 MW 吗','abc 有5MW吗');
+  differ('3-5 年会涨吗','35 年会涨吗','3/5 年会涨吗');differ('10² 够吗','102 够吗');differ('① 够吗','1 够吗');differ('ｱ 够吗','ア 够吗');
+  differ('轻土会不会不够','轻土会不会够','轻土会不够');differ('is it notable','is it not able');differ('is a != b','is a = b');differ('C# 怎么样','C 怎么样');
+  differ('16Gb 够吗','16GB 够吗','16gb 够吗');differ('单颗16GB8层够吗','单颗16Gb8层够吗');differ('每GB10美元贵吗','每Gb10美元贵吗');differ('HBM 每 GB 多少钱','HBM 每 Gb 多少钱');
+  differ('按 MW 算吗','按 mW 算吗');differ('要多少 MWh','要多少 mWh');differ('链路是几百 Gbps','链路是几百 GBps');differ('price per MB','price per Mb');
+  for(const [one,other] of [['M','m'],['ms','Ms'],['MPa','mPa'],['mW','MW'],['Mt','MT'],['MJ','mJ'],['MΩ','mΩ'],['PJ','pJ']])for(const amount of ['5 ','五百 ','几 ','每 '])differ(`要${amount}${one} 吗`,`要${amount}${other} 吗`);
+  differ('HBM3E 够吗','hbm3e 够吗');
   differ('亏了 -$5 亿吗','亏了 $5 亿吗');differ('亏了 -US$5 亿吗','亏了 US$5 亿吗');differ('亏了 -RMB 5 亿吗','亏了 RMB 5 亿吗');differ('亏了 -¥5 亿吗','亏了 ¥5 亿吗');
-  same('亏了 -$5 亿吗','亏了－＄5亿吗？');
-  differ('能不能停？电够吗','能不能停电？够吗','能不能停电够吗');same('能不能停？电够吗','能不能停，电够吗','能不能停 电够吗？','能不能停——电够吗');
-  differ('停了，-5 度够吗','停了 -5 度够吗');
-  differ('Who saw it? Alone','Who saw it alone');same('Who saw it? Alone','who saw it, alone?');
+  differ('能不能停？电够吗','能不能停电？够吗','能不能停电够吗');differ('停了，-5 度够吗','停了 -5 度够吗');differ('Who saw it? Alone','Who saw it alone');
+  differ('轻土够吗','轻土够吗，','轻土够吗……','「轻土」够吗');
+});
+test('one letter, one mark or one capital that is changed anywhere makes another question, however it is dressed',t=>{
+  const {next,pick}=seededRandom(7),tried=new Set<string>();
+  const words=['轻土','够吗','会不会','停电','三'],plain=['GB','Gb','mW','HBM3E','roof','Is','5','1.5','-3','10²','$7','C#','MΩ','é'],marks=[...'?!.,:;-/%‰()"=。、…「」～'],signs=[...marks,...'轻不三aZmMkK059²₂ΩµÉ'];
+  const isHan=(char:string|undefined)=>!!char&&/\p{Script=Han}/u.test(char),ends=(char:string)=>'?!.。'.includes(char);
+  /** As short as it can be written: half width, no space that does not count, no mark at the end. */
+  function text():string{let made='';for(let left=2+next(6);left>0;left-=1){const word=pick([...words,...plain]),last=[...made].at(-1);made+=(made&&!isHan(last)&&!isHan([...word][0])?pick([' ',',','?','. ']):made&&!next(4)?pick([',','?']):'')+word;}return made;}
+  const dress=(bare:string)=>{const chars=[...bare];return pick(['',' ','\u3000'])+chars.map((char,at)=>(char>='!'&&char<='~'&&!next(3)?String.fromCharCode(char.charCodeAt(0)+0xfee0):char===' '?pick([' ','  ','\u3000']):char)
+    +(isHan(char)||isHan(chars[at+1])?pick(['','',' ','\u00a0']):'')).join('')+pick(['','？','?!',' 。','.','！ ']);};
+  for(let round=0;round<4000;round+=1){
+    const bare=text(),chars=[...bare],at=next(chars.length),char=chars[at]!,flipped=char===char.toLowerCase()?char.toUpperCase():char.toLowerCase();
+    const put=pick(at===chars.length-1?signs.filter(item=>!ends(item)):signs),how=next(flipped===char?3:4);
+    const other=[...chars.slice(0,at),...how===0?[put]:how===1?[char,put]:how===2?[]:[flipped],...chars.slice(at+1)].join('');
+    assert.equal(questionKey(dress(bare)),bare,'the three things that do not count are all that goes');
+    if(other===bare)continue;
+    assert.notEqual(questionKey(dress(other)),bare,`${bare} | ${other}`);tried.add(`${bare}\n${other}`);
+  }
+  t.diagnostic(`${tried.size} different pairs`);assert.ok(tried.size>3500,'the row does not repeat itself');
 });
 test('the same words about another thing, or under another question, are another question',()=>{
   const ref=(objectId:string)=>({projectId:'synthetic',spaceId:'synthetic-space',domain:'knowledge' as const,objectId,versionId:randomUUID(),contentDigest:null}),page=randomUUID(),other=randomUUID();
@@ -46,6 +55,7 @@ test('the same words about another thing, or under another question, are another
   const named=(...names:string[])=>names.map(name=>({name,pageRef:null}));
   assert.notEqual(scope(named('甲厂')),scope(named('乙厂')));assert.notEqual(scope(named('甲厂')),scope([]));
   assert.equal(scope(named('甲厂','乙厂')),scope(named('乙厂','甲厂 ','甲厂')),'in any order');
+  assert.equal(scope(named('OpenCo')),scope(named(' ＯｐｅｎＣＯ')),'a name goes by the key that names have everywhere, not by that of a question');assert.notEqual(scope(named('OpenCo')),scope(named('OpenCo Inc')));
   assert.equal(scope([{name:'甲厂',pageRef:ref(page)}]),scope([{name:'甲工厂',pageRef:ref(page)}]),'two names of one page');
   assert.notEqual(scope([{name:'甲厂',pageRef:ref(page)}]),scope([{name:'甲厂',pageRef:ref(other)}]));
   assert.notEqual(scope([],{parent:page}),scope([],{parent:other}));
@@ -56,8 +66,8 @@ test('the lane follows the origin and unset values take the named defaults',()=>
   assert.deepEqual((['person','chat','disputed','expired','forecast_due','unknown','empty_cell'] as const).map(from=>QuestionSchema.parse(make(from)).lane),
     ['person','person','fix','fix','fix','self','self']);
   const made=make('unknown');
-  assert.deepEqual([made.impact,made.uncertainty,made.costEstimate],[DEFAULT_IMPACT,DEFAULT_UNCERTAINTY,DEFAULT_COST_ESTIMATE]);
-  assert.deepEqual([DEFAULT_IMPACT,DEFAULT_UNCERTAINTY,DEFAULT_COST_ESTIMATE],[2,3,5]);
+  assert.deepEqual([made.impact,made.uncertainty,made.costEstimate],[2,DEFAULT_UNCERTAINTY,DEFAULT_COST_ESTIMATE]);
+  assert.deepEqual([DEFAULT_UNCERTAINTY,DEFAULT_COST_ESTIMATE],[3,5]);
 });
 test('a question only moves along the table',()=>{
   const states=Object.keys(QUESTION_MOVES) as Question['state'][],moved:string[]=[];
@@ -69,12 +79,12 @@ test('a question only moves along the table',()=>{
 });
 test('a claim that a person calls wrong goes first, and is not the same question as another claim called wrong',()=>{
   const wrongClaim={id:randomUUID(),version:randomUUID()},seed={text:'合成：这句不对',parent:null,about:[],from:'person' as const,why:'synthetic'};
-  const made={id:randomUUID(),createdAt:'2026-11-20T00:00:00.000Z',proposedBy:{principalId:'synthetic',kind:'human' as const,model:null}};
+  const made={id:randomUUID(),createdAt:at,proposedBy:{principalId:'synthetic',kind:'human' as const,model:null}};
   const said=QuestionSchema.parse(newQuestion({...seed,wrongClaim},made));assert.deepEqual([said.lane,said.from,said.wrongClaim],['fix','person',wrongClaim]);
   assert.deepEqual([newQuestion(seed,made).lane,newQuestion(seed,made).wrongClaim],['person',null]);
   const scope=(claim:typeof wrongClaim|null)=>JSON.stringify(questionScope({...seed,wrongClaim:claim}));
   assert.equal(scope(wrongClaim),scope({...wrongClaim}));assert.notEqual(scope(wrongClaim),scope({...wrongClaim,id:randomUUID()}));assert.notEqual(scope(wrongClaim),scope({...wrongClaim,version:randomUUID()}));
-  assert.equal(scope(null),JSON.stringify(questionScope(seed)),'the keys of all other questions stay what they were');
+  for(const other of [seed,{...seed,wrongClaim:null}])assert.deepEqual(questionScope(other),{parent:null,about:[]},'the keys of all other questions stay what they were');
   assert.deepEqual(askAgain({...said,state:'answered'},'person'),said);
 });
 test('a person asking again takes the question over and reopens it; the library only wondering again changes nothing',()=>{
@@ -99,6 +109,22 @@ test('something found wrong reopens the question and puts it in the fix lane, wh
     assert.deepEqual(askAgain({...mistake,state:'answered'},from),mistake);assert.equal(askAgain(mistake,from),mistake);
   }
 });
+test('the program says how much a question matters, and a model moves that by one step if it says why',()=>{
+  const worked=(steps:number,...leaning:number[])=>leaning.map(count=>impactOf({steps,leaning:count}));
+  assert.deepEqual([worked(0,0,1,2,3,900),worked(1,0,1),worked(2,0,1,2,3),worked(99,0,3)],[[2,3,3,3,3],[2,3],[1,2,2,3],[1,3]],'near the first question, and under how many claims');
+  const said=(impact:1|2|3|undefined,impactWhy?:string)=>([1,2,3] as const).map(base=>settleImpact(base,{impact,impactWhy}));
+  assert.deepEqual([said(3,'合成'),said(2,'合成'),said(1,'合成')],[[2,3,3],[2,2,2],[1,1,2]]);
+  for(const silent of [said(3),said(3,''),said(1,' \n'),said(undefined,'合成')])assert.deepEqual(silent,[1,2,3],'without a reason nothing moves');
+  const made=newQuestion({text:'合成',parent:null,about:[],from:'unknown',why:'synthetic',impact:3,impactWhy:'合成'},{id:randomUUID(),createdAt:at,proposedBy:{principalId:'synthetic',kind:'service',model:null}},{steps:4,leaning:0});
+  assert.deepEqual([made.impact,'impactWhy' in QuestionSchema.parse(made)],[2,false]);
+});
+test('whoever may only ask does not hear why somebody else asked the same',async()=>{
+  const unused=async()=>{throw new Error('Not part of this test');},first={...make('person'),why:'合成：别人的由头'},scope={projectId:'synthetic',spaceId:'synthetic-space'};
+  const ask=async(actions:string[],merged:boolean,why='合成：我的由头')=>{const said:string[]=[],app=createQuestionApplication({port:{put:async()=>({question:first,merged}),take:unused,settle:unused,list:unused},readPage:unused,readClaim:unused});
+    const context:CapabilityContext={scope,principal:{id:'synthetic',clientInstallationId:'synthetic',projectId:scope.projectId,spaceIds:[scope.spaceId],purposes:['exploration_reading'],actor:{kind:'human',model:null}},purpose:'exploration_reading',authorization:{actions:['questions:write',...actions],adapterIds:[],rightsPolicyIds:[]}};
+    const answer=await app.putQuestion(context,{text:first.text,parent:null,about:[],from:'person',why,wrongClaim:null},'key',text=>void said.push(text));assert.deepEqual(answer,{merged,question:{...first,why:answer.question.why}});return [answer.question.why,said.length];};
+  assert.deepEqual([await ask([],true),await ask(['questions:read'],true),await ask([],false),await ask([],true,first.why)],[['合成：我的由头',1],[first.why,0],[first.why,0],[first.why,0]]);
+});
 test('two rounds in a row without anything new lower a question by one step, never below the lowest',()=>{
   let question:Question={...make('person'),impact:3},dry:DryCount={dryRounds:0,impactWas:null};const seen:[number,number][]=[];
   const round=(foundNew:boolean)=>{const {question:next,...rest}=afterRound(question,dry,foundNew);question=next;dry=rest;return [question.impact,dry.dryRounds] as [number,number];};
@@ -114,7 +140,7 @@ test('an assignment fits the contract, with the page a question hangs on and tex
   const context:CapabilityContext={scope,principal:{id:'synthetic',clientInstallationId:'synthetic',projectId:scope.projectId,spaceIds:[scope.spaceId],purposes:['exploration_reading']},
     purpose:'exploration_reading',authorization:{actions:[],adapterIds:[],rightsPolicyIds:[]}};
   const taken:Question={...make('unknown'),text:'长'.repeat(2000),pageRef,state:'taken',lease},unused=async()=>{throw new Error('Not part of this test');};
-  let readable=true;const leaseId=randomUUID(),wrongClaim={id:randomUUID(),version:randomUUID()};
+  let readable=true;const leaseId=randomUUID(),wrongClaim={id:randomUUID(),version:randomUUID()},broken=async()=>{throw new Error('synthetic break');},none=async()=>null;
   const {internal}=createQuestionApplication({port:{put:unused,settle:unused,list:unused,take:async()=>({question:taken,lease:{id:leaseId,...lease}})},
     readPage:async(_context,ref)=>{assert.deepEqual(ref,pageRef);return readable?{ref:now,title:'合成页',body:'\u{1f33f}'.repeat(3000)}:null;},
     readClaim:async(_context,ref)=>{assert.deepEqual(ref,wrongClaim);return readable?{text:'合成：错的那句'}:null;}});
@@ -124,7 +150,15 @@ test('an assignment fits the contract, with the page a question hangs on and tex
   assert.deepEqual([known.length,known[0].pageRef,known[0].claim,missing],[1,now,null,['长'.repeat(1000)]]);
   assert.ok(known[0].text.startsWith('合成页\n\n')&&!/[\ud800-\udbff]$/.test(known[0].text));
   readable=false;assert.deepEqual((await take()).known,[]);
-  Object.assign(taken,{wrongClaim,lane:'fix',from:'person'});assert.deepEqual((await take()).known,[]);
+  const called={wrongClaim,lane:'fix' as const,from:'person' as const};
+  // The question is out under a lease by then, so whoever took it gets it whatever becomes of the page or the claim.
+  const able={...context,authorization:{...context.authorization,actions:['questions:take']}},want={taker:'synthetic',can:['find_sources' as const],leaseSeconds:60};
+  for(const [read,hangsOn,warned] of [[broken,{pageRef},1],[none,{pageRef},1],[broken,{pageRef:null},0],[broken,{pageRef,...called},2],[none,{pageRef:null,...called},1]] as const){
+    const app=createQuestionApplication({port:{put:unused,settle:unused,list:unused,take:async()=>({question:{...taken,...hangsOn},lease:{id:leaseId,...lease}})},readPage:read,readClaim:read,onUnread:id=>void unread.push(id)}),warnings:string[]=[],unread:string[]=[];
+    const {assignment}=TakeQuestionResultSchema.parse(await app.takeQuestion(able,want,'key',text=>void warnings.push(text)));
+    assert.deepEqual([assignment!.lease.id,assignment!.known,warnings.length,unread],[leaseId,[],warned,read===broken?Array(warned).fill(taken.id):[]]);
+  }
+  Object.assign(taken,called);assert.deepEqual((await take()).known,[]);
   const wrong={text:'合成：不对',parent:null,about:[],from:'person' as const,why:'synthetic',wrongClaim};
   await assert.rejects(internal.put(context,wrong),(error:{code?:string})=>error.code==='CLAIM_UNKNOWN','a claim nobody can point at');
   readable=true;await assert.rejects(internal.put(context,wrong),/Not part of this test/,'one that is there gets past the check');

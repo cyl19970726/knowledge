@@ -16,10 +16,10 @@ const failed=(code:ConstructorParameters<typeof ProviderOutputError>[0])=>new Pr
 test('part of the day stays for people, and of the rest the library\'s own wondering gets half',()=>{
   const day={...limits,modelCallsPerDay:200,personShare:0.5},open=(fix:number,person:number,self:number,amount?:number)=>lanesOpen({fix,person,self},day,amount).join(' ');
   assert.equal(open(0,0,0),'fix person self');
-  assert.deepEqual([open(0,0,42),open(0,0,43)],['fix person self','fix person'],'fifty is its part, and a part of a source takes eight');
-  assert.deepEqual([open(49,0,43),open(50,0,43)],['fix person','person'],'mending what is wrong still had room');
-  assert.deepEqual([open(92,0,0),open(92,0,1),open(93,0,0)],['fix person self','person','person']);
-  assert.deepEqual([open(0,192,0),open(0,193,0)],['fix person self',''],'people may use all of it, and then nobody gets more');
+  assert.deepEqual([open(0,0,38),open(0,0,39)],['fix person self','fix person'],'fifty is its part, and a part of a source takes twelve');
+  assert.deepEqual([open(49,0,39),open(50,0,39)],['fix person','person'],'mending what is wrong still had room');
+  assert.deepEqual([open(88,0,0),open(88,0,1),open(89,0,0)],['fix person self','person','person']);
+  assert.deepEqual([open(0,188,0),open(0,189,0)],['fix person self',''],'people may use all of it, and then nobody gets more');
   assert.equal(open(0,199,0,1),'fix person self');
   assert.equal(limitReached({used:60,usedByOthers:60,amount:1,cap:200,lane:'self',personShare:0.5}),null,'a ledger that does not count that lane apart holds it to the shared part only');
   assert.equal(limitReached({used:60,usedByOthers:60,usedBySelf:60,amount:1,cap:200,lane:'fix',personShare:0.5}),null);
@@ -40,7 +40,7 @@ test('what a failure says about the source, if anything',()=>{
 });
 
 /** A port that hands out the given parts, and a digest that does what it is told. */
-function runner(jobs:{texts?:string[];question?:string}[],digest:(input:{begin:BeginCall;part:string;first:boolean;operation:string})=>Promise<void>=async()=>undefined,over:{closed?:boolean;purposes?:string[];perRound?:number}={}){
+function runner(jobs:{texts?:string[];question?:string}[],digest:(input:{begin:BeginCall;part:string;first:boolean;operation:string})=>Promise<void>=async()=>undefined,over:{closed?:boolean;purposes?:string[];perRound?:number;unfinished?:(part:string)=>boolean}={}){
   let closing=async():Promise<void>=>undefined;const log:string[]=[],reports:string[]=[],time={at:0},state={begun:[] as string[],ended:[] as unknown[]};
   const texts=(index:number)=>jobs[index]?.texts??['合成的一段'],left=jobs.map((_,index)=>({index,part:0,attempt:0}));
   const source=(index:number)=>({passages:texts(index).map((text,at)=>({id:`p${at+1}`,text}))}) as unknown as Source;
@@ -52,7 +52,7 @@ function runner(jobs:{texts?:string[];question?:string}[],digest:(input:{begin:B
       return {round:1,job:`j${next.index}`,sourceRef:{...scope,domain:'source',objectId:String(next.index),versionId:'v',contentDigest:null},purpose,lane:'person',part:next.part,attempt:next.attempt,questions:[]} satisfies DigestTask;},
     async begin(_scope,_task,{step,model}){state.begun.push(`${step} ${model}`);return {end:async outcome=>{state.ended.push(outcome);}};},
     async rename(){},async rounds(){return [];},
-    async finish(_context,task,{last,notes}){log.push(`finish ${task.job}/${task.part}${last?' last':''}${notes.length?` ${notes.map(note=>`${note.kind}:${note.text}`)}`:''}`);if(last)left.shift();else Object.assign(left[0]!,{part:task.part+1,attempt:0});},
+    async finish(_context,task,{last,submissions,notes,unfinished}){log.push(`${unfinished?'unfinished':'finish'} ${task.job}/${task.part}${last?' last':''}${submissions.length?` claims:${submissions.length}`:''}${notes.length?` ${notes.map(note=>`${note.kind}:${note.text}`)}`:''}`);if(last||unfinished)left.shift();else Object.assign(left[0]!,{part:task.part+1,attempt:0});},
     async giveBack(_scope,task,why,reason,options){log.push(`${why} ${task.job}/${task.part}#${task.attempt}${options?.endRound?' end':''}`);if(why==='never'||why==='again'&&task.attempt>1)left.shift();assert.ok(reason);},
   };
   const purposes=over.purposes??[purpose],round=createRoundRunner({port,mayShare:()=>!over.closed,scopes:[scope],now:()=>new Date(0),realNow:()=>time.at,report:message=>{reports.push(message);},
@@ -60,7 +60,7 @@ function runner(jobs:{texts?:string[];question?:string}[],digest:(input:{begin:B
     models:{writer:'small',reviewer:'large',forRound:(name,begin)=>{assert.equal(name,'synthetic/synthetic/1');return {begin} as never;}},reviewer:{principalId:'reviewer',kind:'agent',model:'large'},
     writer:{principal:{id:'writer',clientInstallationId:'writer',projectId:'synthetic',spaceIds:['synthetic'],purposes,actor:{kind:'agent',model:'small'}},authorization:{actions:[],adapterIds:[],rightsPolicyIds:[]}},
     features:{readSource:async(_context,ref)=>source(Number(ref.objectId))},
-    digest:async({models,part,first,operation})=>{await digest({begin:(models as unknown as {begin:BeginCall}).begin,part:part.map(item=>item.text).join('|'),first,operation});return {submissions:[],notes:[],unknowns:part.some(item=>item.text.includes('？'))?['合成的问题？']:[]};}});
+    digest:async({models,part,first,operation})=>{await digest({begin:(models as unknown as {begin:BeginCall}).begin,part:part.map(item=>item.text).join('|'),first,operation});return {submissions:over.unfinished?[{id:'n1'} as never]:[],notes:[],unknowns:part.some(item=>item.text.includes('？'))?['合成的问题？']:[],unfinished:over.unfinished?.(part[0]!.text)??false};}});
   const context={scope,purpose} as CapabilityContext,hand=(index:number)=>round.onStored(context,{sourceRef:{...scope,domain:'source',objectId:String(index),versionId:'v',contentDigest:null},questionId:null,leaseId:null});
   return {round,log,reports,time,state,hand,hold:(run:()=>Promise<void>)=>{closing=run;}};
 }
@@ -69,6 +69,10 @@ test('a source is worked through part by part, one after the other, and open poi
   await round.tick();await round.idle();
   assert.deepEqual(parts,['长长 true j0/0/1','短？ false j0/1/1','合成 true j1/0/1']);
   assert.deepEqual(log,['open','alone','finish j0/0','finish j0/1 last unknown:合成的问题？','finish j1/0 last','done']);
+});
+test('a part that is not done is handed back as such, and the next source gets its turn',async()=>{
+  const {round,log,reports}=runner([{texts:['没做完？']},{}],undefined,{unfinished:part=>part.startsWith('没做完')});await round.tick();await round.idle();
+  assert.deepEqual([log.slice(2),reports],[['unfinished j0/0 last claims:1 unknown:合成的问题？','finish j1/0 last claims:1','done'],[]],'it is no failure, and what it did bring is kept');
 });
 test('each call says what it is for, and is counted before it is made',async()=>{
   const {round,state,time}=runner([{}],async({begin})=>{
@@ -113,7 +117,7 @@ test('told to stop, it gives the part back without holding it against the source
   await round.tick();await hand(1);await round.idle();assert.equal(log.length,3);
 });
 test('a round that cannot hold one part is refused at the start',()=>{
-  assert.throws(()=>runner([],undefined,{perRound:CALLS_PER_PART-1}),/at least 8 model calls/);runner([],undefined,{perRound:CALLS_PER_PART});
+  assert.throws(()=>runner([],undefined,{perRound:CALLS_PER_PART-1}),/at least 12 model calls/);runner([],undefined,{perRound:CALLS_PER_PART});
 });
 test('only whoever may read the rounds gets them, with the limits beside them',async()=>{
   const read=createRoundReader({port:{rounds:async()=>[]}}),context=(actions:string[])=>({scope,purpose,principal:{id:'a',projectId:'synthetic',spaceIds:['synthetic'],purposes:[purpose]},authorization:{actions,adapterIds:[],rightsPolicyIds:[]}}) as unknown as CapabilityContext;

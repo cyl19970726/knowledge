@@ -11,10 +11,10 @@ const TICK_MS=5*60_000;
 /** What it takes for the library to work on its own. Without it sources are only kept. */
 export interface LibraryAtWork {identities:LibraryIdentities;models:LibraryModels;disclosure:ModelDisclosurePolicy}
 /** The rounds, and whoever works them off. Mounted after the ledgers of questions and claims, whose tables both write to. */
-export async function mountV2Rounds(host:V2Host,options:{pool:Pool;writerGrant:KnowledgeWriterGrant;sources:SourceOwnerPort;passages:SourcePassagePort;atWork?:LibraryAtWork}):Promise<RoundRunner|null>{
-  const {pool,writerGrant,sources,passages,atWork}=options;
+export async function mountV2Rounds(host:V2Host,options:{pool:Pool;writerGrant:KnowledgeWriterGrant;sources:SourceOwnerPort;passages:SourcePassagePort;sameModelSpaces?:readonly string[];atWork?:LibraryAtWork}):Promise<RoundRunner|null>{
+  const {pool,writerGrant,sources,passages,sameModelSpaces,atWork}=options;
   await migrateRounds(pool);
-  const port=createPgRounds(pool,{writerGrant,now:host.now});
+  const port=createPgRounds(pool,{writerGrant,now:host.now,sameModelSpaces});
   mountV2(host,'rounds',createRoundReader({port}));
   if(!atWork)return null;
   const {identities:{writer,reviewer},models,disclosure}=atWork,actorOf=(entry:typeof writer)=>({principalId:entry.principal.id,kind:'agent' as const,model:entry.principal.actor!.model});
