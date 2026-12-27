@@ -225,7 +225,7 @@ export async function publishClaim({draft:handedIn,searchedAgainst,reviewedBy,re
   for(const ref of draft.because){
     const basis=find(ref);
     if(!basis)refuse('CLAIM_BASIS_UNKNOWN',`No claim ${keyOf(ref)} is on the ledger`);
-    if(basis.state!=='standing'&&basis.state!=='contested'&&!(basis.state==='came_true'&&leaned.has(basis.id)))refuse('CLAIM_BASIS_NOT_IN_FORCE',`Claim ${keyOf(ref)} is ${basis.state}, so nothing new may lean on it`,409);
+    if(basis.state!=='standing'&&basis.state!=='contested'&&!(basis.state==='came_true'&&!basis.replacedBy&&leaned.has(basis.id)))refuse('CLAIM_BASIS_NOT_IN_FORCE',`Claim ${keyOf(ref)} is ${basis.state}, so nothing new may lean on it`,409);
     if(fallen(basis))refuse('CLAIM_BASIS_SOURCE_WITHDRAWN',`Claim ${keyOf(ref)} rests on a source that was taken back, so nothing new may lean on it`,409);
     if(basis.number&&basis.number.howCounted===null)refuse('CLAIM_BASIS_NOT_COUNTED',`Claim ${keyOf(ref)} is a number that does not say how it was counted`);
   }
