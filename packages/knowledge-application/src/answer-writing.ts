@@ -37,8 +37,11 @@ export const SentenceVerdictSchema=z.object({
   conditionLeftOut:z.string().nullable(),
 });
 export type SentenceVerdict=z.infer<typeof SentenceVerdictSchema>;
+/** A disputed claim that has nothing to do with this point. Only what is named here is left out of the count. */
+export const ApartSchema=z.object({point:z.string(),claim:z.string()});
+export type Apart=z.infer<typeof ApartSchema>;
 const Outer={split:z.object({points:z.array(z.unknown())}),written:z.object({sentences:z.array(z.unknown())}),
-  review:z.object({verdicts:z.array(z.unknown()),missed:z.unknown()})};
+  review:z.object({verdicts:z.array(z.unknown()),missed:z.unknown().optional(),apart:z.unknown().optional()})};
 
 const clip=(text:string,max:number)=>{const chars=Array.from(text.trim());return chars.length>max?`${chars.slice(0,max-1).join('')}…`:chars.join('');};
 const tidy=(text:unknown)=>typeof text==='string'&&text.trim()||null;
@@ -116,8 +119,11 @@ function wordsIn(text:string):Set<string>{
 }
 /** How much of what the claim says is in the text, by its words. */
 function overlap(claim:Claim,text:string):number{const own=[...wordsIn(claim.text)],there=wordsIn(text);return own.length?own.filter(word=>there.has(word)).length/own.length:0;}
-/** Whether the text says what the claim says. A forecast is known by the number it would come true with: the one it starts from may be a fact. */
-const tells=(text:string,claim:Claim)=>(claim.forecast?sharesAmount(claim.forecast.countsAsTrue,text):null)??overlap(claim,text)>=0.6;
+/**
+ * Whether the text says what the claim says: by the number a forecast would come true with, or by the words and then by the number as well.
+ * The number that a forecast starts from may be a fact, and the one it says need not be the line it is judged by.
+ */
+const tells=(text:string,claim:Claim)=>!!claim.forecast&&sharesAmount(claim.forecast.countsAsTrue,text)===true||overlap(claim,text)>=0.6&&(sharesAmount(text,claim.text)??true);
 const isAt=(cites:readonly Cite[],places:ReadonlySet<string>)=>cites.some(cite=>places.has(placeOf(cite)));
 const placesOf=(at:readonly string[],shown:Shown)=>new Set(at.flatMap(item=>{const cite=shown.cite(item);return cite?[placeOf(cite)]:[];}));
 const isHeard=({kind}:Claim)=>kind==='forecast'||kind==='view';
@@ -146,8 +152,8 @@ export function flawsOf(sentence:SentenceBody,shown:Shown):string[]{
 // ---------------------------------------------------------------- what the reviewer said
 
 /** The verdict on each sentence. One that cannot be read, and two on the same sentence, leave it as if nobody had looked at it. `unread`: things the question asks for and nobody looked for, of which only the number is known. */
-export function readReview(raw:unknown):{verdicts:Map<string,SentenceVerdict>;missed:string[];unread:number}{
-  const {verdicts:items=[],missed:named}=Outer.review.safeParse(raw).data??{},verdicts=new Map<string,SentenceVerdict>(),spoilt=new Set<string>();
+export function readReview(raw:unknown):{verdicts:Map<string,SentenceVerdict>;missed:string[];unread:number;apart:Apart[]}{
+  const {verdicts:items=[],missed:named,apart}=Outer.review.safeParse(raw).data??{},verdicts=new Map<string,SentenceVerdict>(),spoilt=new Set<string>();
   for(const item of items){
     const {data}=SentenceVerdictSchema.safeParse(item),id=tidy((item as {sentence?:unknown}|null)?.sentence);
     if(id===null)continue;
@@ -156,7 +162,7 @@ export function readReview(raw:unknown):{verdicts:Map<string,SentenceVerdict>;mi
   for(const id of spoilt)verdicts.delete(id);
   const missed:string[]=[];let unread=0;
   for(const item of Array.isArray(named)?named:[named]){const text=said(item);if(text)missed.push(clip(text,500));else if(typeof item!=='string'&&item!==null)unread++;}
-  return {verdicts,missed,unread};
+  return {verdicts,missed,unread,apart:(Array.isArray(apart)?apart:[]).flatMap(item=>{const {data}=ApartSchema.safeParse(item);return data?[{point:data.point.trim(),claim:data.claim.trim()}]:[];})};
 }
 /** `mend`: not as it stands. The writer gets one more try, and what is no better then does not appear in the answer. */
 export type Ruling={outcome:'keep';full:boolean;short:string|null}|{outcome:'mend';problems:string[]};
@@ -182,9 +188,11 @@ export interface AnswerCount {question:string;points:readonly Point[];left:reado
   /** Points, and things the reviewer missed, that nobody could read. */
   unread:number;
   /** Points for which the search brought up anything at all. */
-  found:ReadonlySet<string>;kept:readonly KeptSentence[];shown:Shown;from:QuestionDraft['from']}
+  found:ReadonlySet<string>;
+  /** Disputed claims that the reviewer said have nothing to do with a point. */
+  apart:readonly Apart[];kept:readonly KeptSentence[];shown:Shown;from:QuestionDraft['from']}
 /** Answered only when each point is: by a sentence that says all of it, with nothing disputed among what was found for it. Every gap is named and comes with a question that can be put back as it is. */
-export function countAnswer({question,points,left,missed,unread,found,kept,shown,from}:AnswerCount):Pick<Answer,'state'|'statements'|'missing'|'questionDrafts'>{
+export function countAnswer({question,points,left,missed,unread,found,apart,kept,shown,from}:AnswerCount):Pick<Answer,'state'|'statements'|'missing'|'questionDrafts'>{
   const gaps:{asks:string;why:string}[]=[],statements:Answer['statements']=[];
   for(const point of points){
     const own=kept.filter(item=>item.sentence.point===point.id),named=own.flatMap(({sentence:{claim}})=>claim?shown.claim(claim)??[]:[]);
@@ -196,11 +204,12 @@ export function countAnswer({question,points,left,missed,unread,found,kept,shown
       if(!twin)statements.push({text,cites,claim:ref});
       else{twin.claim??=ref;twin.cites=[...new Map([...twin.cites,...cites].map(cite=>[placeOf(cite),cite])).values()].slice(0,MAX_CITES);}
     }
-    // The writer may well tell one side and not name the claim. The search brings up others as well, and a dispute about something else leaves this point alone.
-    const places=placesOf(own.flatMap(item=>item.sentence.at),shown),near=[point.asks,...point.words,...own.map(item=>item.sentence.text)].join('\n');
-    const contested=[...named,...shown.claimsFor(point.id).filter(claim=>isAt([...claim.supports,...claim.opposes],places)||overlap(claim,near)>=0.4)].find(claim=>claim.state==='contested'),short=own.flatMap(item=>item.short??[]);
+    // The writer may well tell one side and not name the claim. No program can tell from the words whether a dispute is about this point, so all of
+    // them count but those that the reviewer set apart. One that a sentence names is about it whatever the reviewer says.
+    const elsewhere=apart.flatMap(item=>item.point===point.id?shown.claim(item.claim)??[]:[]),same=(one:Claim)=>(other:Claim)=>one.id===other.id&&one.version===other.version;
+    const contested=[...named,...shown.claimsFor(point.id).filter(claim=>!elsewhere.some(same(claim)))].filter(claim=>claim.state==='contested').filter((claim,at,all)=>all.findIndex(same(claim))===at),short=own.flatMap(item=>item.short??[]);
     if(!own.length)gaps.push({asks:point.asks,why:found.has(point.id)?'翻到的几段都没有答到这件事':'没找到'});
-    else if(contested)gaps.push({asks:point.asks,why:`“${clip(contested.text,300)}”两边说法对不上，哪边对还没定`});
+    else if(contested.length)gaps.push({asks:point.asks,why:`翻到的判断里有${contested.length>1?` ${contested.length} 条`:'一条'}还争着：“${clip(contested[0]!.text,300)}”`});
     else if(!own.some(item=>item.full))gaps.push({asks:point.asks,why:short.length?`只答到一截，还差：${clip(short.join('；'),300)}`:'只答到一截'});
   }
   const asked=new Set([question,...points.map(point=>point.asks)].map(questionKey));

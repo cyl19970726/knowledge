@@ -19,7 +19,7 @@ const PERCENT='%|percent(?!age)|per cent|pct',TENTHS='成(?![不为本功立交�
 const FIGURE=new RegExp(`(?:(?<![a-z0-9.])(?<arabic>${NUM}(?:\\s?${HAN_SCALE}+(?:(?:${NUM}|${DIGIT})${HAN_SCALE}+)*)?)|(?<han>(?:${DIGIT}|${HAN_SCALE})+(?:点${DIGIT}+[十百千万亿]*)?))`+
   `(?:\\s?(?<western>${WESTERN})|(?<letter>${LETTER}))?(?:\\s?(?<unit>年|月|日(?![元本均])|号|季度?|‰|${PERCENT}|${TENTHS}))?`,'gu');
 /** Behind a lone character that may be a word like any other. */
-const COUNTED=/^\s?(?:[年月日号天周成倍艘人次名条元块吨座位台辆份部间所支只张套层代期季档线批轮岁股]|个(?:月|季|小时|星期|百分点|基点|点))/u;
+const COUNTED=/^\s?(?:[年月日号天周成倍艘人次名条元块吨座位台辆份部间所支只张套层代期季档线批轮岁股]|星期|个(?:多?月|季|小时|星期|百分点|基点|点|人))/u;
 const SUMS_UP=/^\s?(?:[个家种款项处类位所件样方边头]|大)/u;
 const GLUE='的了和与或及在是到至起前后初末底以比由被把对从为有';
 
@@ -34,15 +34,19 @@ const SHARED_DAY=new RegExp(String.raw`(?<![\d.])(\d{1,2})(?=\s?[-~～–—、�
 // "Rose in 2025 to $30 billion" speaks of a year.
 const SHARED=new RegExp(`(?<![\\d.,a-z])(?!(?:19|20)\\d{2}\\s?to(?![a-z]))(${NUM})(?=${SEPARATOR}\\$?${NUM}\\s?(${WESTERN}|${LETTER}|[十百千]?万亿|[十百千]?[万亿]|季度|${PERCENT}|${TENTHS}))`,'gu');
 
+/** Behind an English number word up to ten these say how long, how often or how many people, and that is no summing up. */
+const MEASURED=/^\s(?:days?|nights?|weeks?|months?|hours?|minutes?|times|people|percentage|basis)(?![a-z])/u;
 const ONES=['one','two','three','four','five','six','seven','eight','nine','ten','eleven','twelve','thirteen','fourteen','fifteen','sixteen','seventeen','eighteen','nineteen'],TENS=['twenty','thirty','forty','fifty','sixty','seventy','eighty','ninety'];
 const WORDS=new RegExp(`(?<![a-z])(?:(${TENS.join('|')})(?:[\\s-](${ONES.slice(0,9).join('|')}))?|(${ONES.join('|')}))(?![a-z])`,'gu'),QUARTER=/(?<![a-z0-9])(?:(first|1st)|(second|2nd)|(third|3rd)|(?:fourth|4th))(?:\s(?:fiscal|financial|calendar))?[\s-]quarter(?![a-z])/gu;
+const ORDINALS=['first','second','third','fourth','fifth','sixth','seventh','eighth','ninth','tenth'],ORDINAL=new RegExp(`(?<![a-z])(${ORDINALS.join('|')})(?=[\\s-](?:generation|round|phase|stage|batch|edition|floor)(?![a-z]))`,'gu');
 /** Stands before a number that was a word. */
 const SPELT='\u2060';
 function plainOf(text:string):string{
   // The full-width comma stays: it ends a clause and never groups digits.
   let plain=text.replace(/[\uff01-\uff0b\uff0d-\uff5e]/gu,char=>String.fromCharCode(char.charCodeAt(0)-0xfee0)).replace(/[\u00a0\u2060]/gu,' ').toLowerCase();
   plain=plain.replace(/(?<![a-z])(?:us\$|hk\$|nt\$|usd|rmb|cny|eur|gbp|hkd|jpy|krw|twd|sgd|aud|cad|chf|inr)\s?(?=\d)/gu,' $').replace(/(\$\s?\d[\d,.]*)\s(?=[kmbt](?![a-z0-9]))/gu,'$1')
-    .replace(QUARTER,(_,first,second,third)=>` ${first?1:second?2:third?3:4}季度 `).replace(WORDS,(_,tens,one,alone)=>SPELT+(tens?(TENS.indexOf(tens)+2)*10+ONES.indexOf(one)+1:ONES.indexOf(alone)+1))
+    .replace(QUARTER,(_,first,second,third)=>` ${first?1:second?2:third?3:4}季度 `).replace(WORDS,(_,tens,one,alone)=>SPELT+(tens?(TENS.indexOf(tens)+2)*10+ONES.indexOf(one)+1:ONES.indexOf(alone)+1)).replace(ORDINAL,(_,word)=>SPELT+(ORDINALS.indexOf(word)+1))
+    .replace(/\u2060?(?<![\d.,])(\d{1,2})\shundred(?![a-z])/gu,(_,number)=>`${Number(number)*100}`).replace(/\u2060?(?<![\d.,])(\d{1,2})\sdecades(?![a-z])/gu,(_,number)=>`${Number(number)*10}年 `).replace(/(?<![a-z])decade(?![a-z])/gu,' 10年 ')
     .replace(/(?<=\d)[\s-]years?(?![a-z]|[\s-]old)/gu,'年 ').replace(/(?<!\d)((?:19|20)\d{2})\s?(?=财年|财政年度|[上下]半年)/gu,' $1年 ')
     .replace(/(?<![a-z0-9])q([1-4])(?![a-z0-9])/gu,' $1季度 ').replace(/(?<![a-z0-9.])([1-4])q(\d{2})(?![a-z0-9])/gu,' 20$2年$1季度 ')
     .replace(/(?<![a-z0-9])(?:[fc]y\s?(?:20)?|[12]h(?:20)?)(\d{2})e?(?![a-z0-9])/gu,' 20$1年 ');
@@ -86,7 +90,7 @@ export function figuresIn(text:string):Figure[]{
     const values=(open?[value,scaled]:[scaled]).map(one=>unit==='成'?one*10:unit==='‰'?one/10:one);
     const next=/^\s?(\p{Script=Han})/u.exec(plain.slice(end))?.[1];
     figures.push({shown:found[0].trim(),values,unit:kind??(/百分之\s?$/u.test(plain.slice(0,start))?'%':null),counts:next!==undefined&&!GLUE.includes(next),
-      soft:sort==='soft'||plain[start-1]===SPELT&&unit===undefined&&!western});
+      soft:sort==='soft'||plain[start-1]===SPELT&&unit===undefined&&!western&&(value===1||value<=10&&!MEASURED.test(plain.slice(end)))});
   }
   return figures;
 }
