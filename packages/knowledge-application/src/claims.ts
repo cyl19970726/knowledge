@@ -5,6 +5,7 @@ import type {KnowledgeRef,Scope} from '@commerce/knowledge-contracts';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {digest} from '@commerce/knowledge-core/utils';
 import type {ReadContext} from './index.ts';
+import {areTwoFamilies} from './reviews.ts';
 import {authorizeCapability,type CapabilityContext} from './sources.ts';
 
 type PortTypes=typeof V2_PORTS;
@@ -66,7 +67,7 @@ const sourceKey=({objectId,versionId}:SourceKey)=>`${objectId}/${versionId}`;
 const citeKey=({sourceRef,passage}:Cite)=>`${sourceKey(sourceRef)}/${passage}`;
 const inForce=({state}:Pick<Claim,'state'>)=>state==='standing'||state==='contested'||state==='needs_review';
 /** What a claim falls with: the passages that support it and, for a view, the one where it was said. */
-const groundsOf=(claim:ClaimDraft):Cite[]=>[...claim.supports,...claim.view?[claim.view.saidIn]:[]];
+export const groundsOf=(claim:Pick<ClaimDraft,'supports'|'view'>):Cite[]=>[...claim.supports,...claim.view?[claim.view.saidIn]:[]];
 const learnedAt=({times,...rest}:WrittenClaim,learned:string):ClaimDraft=>({...rest,times:{...times,learned}});
 /** The draft as it will be kept. A cell that is left out and one set to undefined come out the same, and so do spaces around the words. */
 function parseWritten(value:WrittenClaim):WrittenClaim{
@@ -206,6 +207,10 @@ export async function publishClaim({draft:handedIn,searchedAgainst,reviewedBy,re
   const written=parseWritten(handedIn);
   if(reviewedBy.principalId===written.proposedBy.principalId)refuse('CLAIM_SELF_REVIEWED','Whoever wrote a claim cannot be the one who checks it',403);
   if(reviewedDraft!==claimFingerprint(handedIn,searchedAgainst))refuse('CLAIM_REVIEWED_ANOTHER_DRAFT','What was checked is not this draft, so it has to be checked again',409);
+  const {proposedBy,replaces}=written,wordsKept=replaces&&replaces.why!=='was_wrong'&&replaces.why!=='has_changed';
+  // A forecast that keeps its words keeps whoever made it, who need not be the one that found more on it.
+  if(ledger.rules.reviewerModel==='must_differ'&&proposedBy.kind!=='human'&&reviewedBy.kind!=='human'&&!(written.kind==='forecast'&&wordsKept)&&!areTwoFamilies(proposedBy.model??'',reviewedBy.model??''))
+    refuse('CLAIM_SAME_MODEL','A claim has to be checked by another model than the one that wrote it, and by one this service knows',403);
   const draft=learnedAt(written,ledger.now.toISOString()),cites=[...groundsOf(draft),...draft.opposes,...searchedAgainst?.passages??[]];
   for(const ref of [...cites.map(cite=>cite.sourceRef),...draft.angles,draft.drives?.from.pageRef,draft.drives?.to.pageRef])
     if(ref&&(ref.projectId!==scope.projectId||ref.spaceId!==scope.spaceId))refuse('REF_SCOPE_MISMATCH','A claim can only point at sources and pages of its own space',403);
@@ -305,8 +310,11 @@ export function hiddenClaims(claims:readonly (ClaimRef&{sources:readonly string[
 }
 
 /** One ledger per space: every version of every claim, frozen, with what a program works out about it beside it. */
-export function createClaimApplication(options:{port:ClaimPort;rules?:Rules}){
-  const {port,rules=DEFAULT_RULES}=options;
+export function createClaimApplication(options:{port:ClaimPort;rules?:Rules;
+  /** Spaces whose owner lets a model check what its own kind wrote. Two principals it takes there as well. */
+  sameModelSpaces?:readonly string[]}){
+  const {port,rules=DEFAULT_RULES,sameModelSpaces=[]}=options;
+  const rulesOf=({scope}:ReadContext):Rules=>sameModelSpaces.includes(scope.spaceId)?{...rules,reviewerModel:'may_match'}:rules;
   function mayRead(context:CapabilityContext,purpose:string){authorizeCapability(context,'claims:read');
     if(purpose!==context.purpose)throw new KnowledgeError('PURPOSE_MISMATCH','Requested purpose differs from authenticated context',403);}
   return {
@@ -316,8 +324,8 @@ export function createClaimApplication(options:{port:ClaimPort;rules?:Rules}){
     internal:{
       async publish(context:ReadContext,submissions:readonly ClaimSubmission[],key:string){
         if(!submissions.length||submissions.length>MAX_AT_ONCE)refuse('CLAIM_BATCH_SIZE',`Between one and ${MAX_AT_ONCE} claims go in at once`);
-        return port.publish(context,submissions.map(parseSubmission),rules,key);},
-      restate:(context:ReadContext)=>port.restate(context,rules),
+        return port.publish(context,submissions.map(parseSubmission),rulesOf(context),key);},
+      restate:(context:ReadContext)=>port.restate(context,rulesOf(context)),
       settle:async(context:ReadContext,claim:ClaimRef,to:ClaimOutcome,by:Actor,key:string)=>port.settle(context,claim,to,ActorSchema.parse(by),key),
     },
   };
