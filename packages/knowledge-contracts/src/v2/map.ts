@@ -9,6 +9,8 @@ export interface DriverMapInput {
   questions: readonly Question[];
   /** Where these claims land, those of other topics too. */
   placements?: readonly Placement[];
+  /** By `id/version`, the claims that came in for a question which is not under this topic. */
+  elsewhere?: ReadonlySet<string>;
   /** What the round before saw. Without it nothing is marked as changed. */
   previous?: { claims: readonly Claim[]; questions: readonly Question[]; placements?: readonly Placement[] } | null;
   asOf: string;
@@ -22,6 +24,8 @@ export interface DriverMapInput {
 const order = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 /** One name, however it is spaced, cased or set in full width. */
 export const nameKey = (name: string) => name.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLowerCase();
+/** One place, or several named together, whichever comes first and however they are joined. Every single name has to be the very same: 青石 may be the province or the city of that name, and no program can say which. */
+export const placeKey = (where: string) => [...new Set(nameKey(where).split(/[、,;]|(?<=..)(?:以及|[和及与])(?=..)/u).map(name => name.trim()).filter(Boolean))].sort(order).join('、');
 const version = (claim: Claim) => `${claim.id}/${claim.version}`;
 type Drive = Claim & { drives: NonNullable<Claim['drives']> };
 
@@ -81,32 +85,38 @@ export const placementHolds = ({ lands, sure, wrong, by, reviewedBy }: Placement
 
 /**
  * Every line with its two ends, the topic under its own id, and how far each thing is from the topic. An arrow that was placed points at its place and no longer at what its source calls it; the place is a part of the topic, one step
- * from it. What the topic itself drives is never placed: it does not happen to the topic.
+ * from it. But whatever leads to the topic by its names goes on doing so: only an arrow whose right end is the topic itself, or hangs nowhere, moves to its place. What the topic itself drives is never placed: it does not happen to the topic.
  */
 function trace(topic: Question, topicId: string, claims: readonly Drive[], idOf: (endpoint: Endpoint) => string, placed: (claim: Claim) => Placement | null) {
   const aliases = new Set(topic.about.map(idOf));
   if (topic.pageRef) aliases.add(`page:${topic.pageRef.objectId}`);
   const nodeId = (endpoint: Endpoint) => { const id = idOf(endpoint); return aliases.has(id) ? topicId : id; };
-  const placeId = (where: string) => where === PLACE_WHOLE || nodeId({ name: where, pageRef: null }) === topicId ? topicId : `place:${nameKey(where)}`;
-  const endsOf = (claim: Drive, find: (claim: Claim) => Placement | null) => {
-    const from = nodeId(claim.drives.from), found = from === topicId ? null : find(claim), row = found && placementHolds(found) ? found : null;
-    return { from, to: row ? placeId(row.where!) : nodeId(claim.drives.to), row };
+  // No name holds a full-width sign once it is a key, so the parts of an id cannot run into each other. A spot without a name is known only by its claim, whatever version of it.
+  const placeId = ({ where, spot, called }: Placement, { id }: Claim) => spot ? `spot:${placeKey(where!)}${called === null ? `＃${id}` : `｜${nameKey(called)}`}` : where === PLACE_WHOLE || nodeId({ name: where!, pageRef: null }) === topicId ? topicId : `place:${placeKey(where!)}`;
+  const named = claims.map(claim => ({ claim, from: nodeId(claim.drives.from), to: nodeId(claim.drives.to), row: null as Placement | null }));
+  type Link = typeof named[number];
+  const walk = (links: readonly Link[]) => {
+    const towards = new Map<string, { id: string; weight: number }[]>();
+    const connect = (near: string, far: string, weight: number) => { const list = towards.get(near) ?? []; list.push({ id: far, weight }); towards.set(near, list); };
+    for (const { claim, from, to, row } of links) {
+      if (row && to !== topicId) connect(topicId, to, claim.drives.weight);
+      connect(to, from, claim.drives.weight);
+      if (claim.drives.direction === 'moves_together') connect(from, to, claim.drives.weight);
+    }
+    const distance = new Map([[topicId, 0]]);
+    for (let ring = [topicId]; ring.length;) {
+      const next: string[] = [];
+      for (const near of ring) for (const far of towards.get(near) ?? []) if (!distance.has(far.id)) { distance.set(far.id, distance.get(near)! + 1); next.push(far.id); }
+      ring = next;
+    }
+    return { towards, distance };
   };
-  const links = claims.map(claim => ({ claim, ...endsOf(claim, placed) })).filter(item => item.from !== item.to);
-  const towards = new Map<string, { id: string; weight: number }[]>();
-  const connect = (near: string, far: string, weight: number) => { const list = towards.get(near) ?? []; list.push({ id: far, weight }); towards.set(near, list); };
-  for (const { claim, from, to, row } of links) {
-    if (row && to !== topicId) connect(topicId, to, claim.drives.weight);
-    connect(to, from, claim.drives.weight);
-    if (claim.drives.direction === 'moves_together') connect(from, to, claim.drives.weight);
-  }
-  const distance = new Map([[topicId, 0]]);
-  for (let ring = [topicId]; ring.length;) {
-    const next: string[] = [];
-    for (const near of ring) for (const far of towards.get(near) ?? []) if (!distance.has(far.id)) { distance.set(far.id, distance.get(near)! + 1); next.push(far.id); }
-    ring = next;
-  }
-  return { nodeId, placeId, endsOf, links, towards, distance };
+  const byName = walk(named).distance;
+  const links = named.map((link): Link => {
+    const found = link.from === topicId || link.to !== topicId && byName.has(link.to) ? null : placed(link.claim);
+    return found && placementHolds(found) ? { ...link, to: placeId(found, link.claim), row: found } : link;
+  }).filter(({ from, to }) => from !== to);
+  return { nodeId, links, ...walk(links) };
 }
 
 /** Under which ids this round would show what the round before saw. A thing that has gained or lost its page since is not a new thing. */
@@ -132,7 +142,7 @@ export function buildDriverMap(input: DriverMapInput): DriverMap {
   const states = drawnStates(input.staleBasis), questions = [input.question, ...input.questions];
   const claims = driveClaims(input.claims, states);
   const placements = input.placements ?? [], placed = placementFinder(input.question.id, placements, input.claims);
-  const { nodeId, placeId, endsOf, links, towards, distance } = trace(input.question, topicId, claims, naming(claims, questions), placed);
+  const idOf = naming(claims, questions), { nodeId, links, towards, distance } = trace(input.question, topicId, claims, idOf, placed);
 
   // Claims that are being looked at again and would lead to the topic if they were drawn.
   const waiting = states.includes('needs_review') ? [] : driveClaims(input.claims, ['needs_review']), all = [...claims, ...waiting];
@@ -150,7 +160,10 @@ export function buildDriverMap(input: DriverMapInput): DriverMap {
   const candidates = [...things.values()];
   // Where the arrows that say this name have landed, so that a question about it still finds its place.
   const landed = new Map<string, string>();
-  for (const { claim, to, row } of links) if (row) for (const name of [nodeId(claim.drives.to), nodeId({ name: row.where!, pageRef: null })]) if (!landed.has(name)) landed.set(name, to);
+  for (const { claim, to, row } of links) if (row) {
+    const its = row.spot ? row.called : row.where;
+    for (const name of [nodeId(claim.drives.to), ...its === null ? [] : [nodeId({ name: its, pageRef: null })]]) if (!landed.has(name)) landed.set(name, to);
+  }
   for (const question of new Map(input.questions.filter(isOpenGap).map(item => [item.id, item])).values()) {
     const near = question.about.map(nodeId).map(id => distance.has(id) ? id : landed.get(id)).find(id => id !== undefined);
     if (question.id === input.question.id || near === undefined) continue;
@@ -186,34 +199,39 @@ export function buildDriverMap(input: DriverMapInput): DriverMap {
     if (!last || (Date.parse(claim.times.learned) - Date.parse(last.claim.times.learned) || order(version(claim), version(last.claim))) > 0) short.set(from, { claim, name: row.cause! });
   }
   const before = input.previous ? driveClaims(input.previous.claims, states) : null;
-  const placedBefore = before && placementFinder(input.question.id, input.previous!.placements ?? [], input.previous!.claims);
   const nodesBefore = before && idsSeen(before, input.previous!.questions, nodeId), linesBefore = before && new Set<string>();
   // An arrow that hangs somewhere else than it did is as new to whoever looks as one that was not there.
-  const lineOf = (claim: Drive, row: Placement | null) => `${version(claim)} ${row ? placeId(row.where!) : ''}`;
-  for (const claim of before ?? []) { const { to, row } = endsOf(claim, placedBefore!); if (row) nodesBefore!.add(to); linesBefore!.add(lineOf(claim, row)); }
+  const lineOf = ({ claim, to, row }: typeof links[number]) => `${version(claim)} ${row ? to : ''}`;
+  if (before) for (const link of trace(input.question, topicId, before, idOf, placementFinder(input.question.id, input.previous!.placements ?? [], input.previous!.claims)).links) {
+    if (link.row) nodesBefore!.add(link.to);
+    linesBefore!.add(lineOf(link));
+  }
 
   const nodes = [...kept].map(([id, item]): MapNode => {
-    if (!item) return { id, name: input.question.text, pageRef: input.question.pageRef, layer: 0, kind: 'topic', questionId: null, near: null, partOf: null, short: null, changed: false };
+    if (!item) return { id, name: input.question.text, pageRef: input.question.pageRef, layer: 0, kind: 'topic', questionId: null, near: null, partOf: null, spot: null, short: null, changed: false };
     const changed = nodesBefore ? !nodesBefore.has(id) : false;
-    if (item.question) return { id, name: item.question.text, pageRef: null, layer: item.layer, kind: 'unknown', questionId: item.question.id, near: item.anchors[0]!, partOf: null, short: null, changed };
-    if (causes.has(id)) return { id, name: spelled.get(id)!.where!, pageRef: null, layer: item.layer, kind: 'place', questionId: null, near: null, partOf: topicId, short: null, changed };
+    if (item.question) return { id, name: item.question.text, pageRef: null, layer: item.layer, kind: 'unknown', questionId: item.question.id, near: item.anchors[0]!, partOf: null, spot: null, short: null, changed };
+    if (causes.has(id)) {
+      const { where, spot, called } = spelled.get(id)!;
+      return { id, name: where!, pageRef: null, layer: item.layer, kind: 'place', questionId: null, near: null, partOf: topicId, spot: spot ? { called } : null, short: null, changed };
+    }
     const { endpoint } = labels.get(id)!;
-    return { id, name: endpoint.name, pageRef: endpoint.pageRef, layer: item.layer, kind: 'thing', questionId: null, near: null, partOf: null, short: short.get(id)?.name ?? null, changed };
+    return { id, name: endpoint.name, pageRef: endpoint.pageRef, layer: item.layer, kind: 'thing', questionId: null, near: null, partOf: null, spot: null, short: short.get(id)?.name ?? null, changed };
   }).sort((a, b) => a.layer - b.layer || (kept.get(b.id)?.impact ?? 0) - (kept.get(a.id)?.impact ?? 0) || order(a.id, b.id));
-  const edges = links.filter(item => kept.has(item.from) && kept.has(item.to)).map(({ claim, from, to, row }): MapEdge => ({
-    claim: { id: claim.id, version: claim.version }, from, to, direction: claim.drives.direction, weight: claim.drives.weight,
-    solid: claim.state !== 'needs_review' && (claim.confidence === 'medium' || claim.confidence === 'high'),
-    what: row?.what ?? null, changed: linesBefore ? !linesBefore.has(lineOf(claim, row)) : false,
+  const edges = links.filter(item => kept.has(item.from) && kept.has(item.to)).map((link): MapEdge => ({
+    claim: { id: link.claim.id, version: link.claim.version }, from: link.from, to: link.to, direction: link.claim.drives.direction, weight: link.claim.drives.weight,
+    solid: link.claim.state !== 'needs_review' && (link.claim.confidence === 'medium' || link.claim.confidence === 'high'),
+    what: link.row?.what ?? null, changed: linesBefore ? !linesBefore.has(lineOf(link)) : false,
   })).sort((a, b) => order(a.from, b.from) || order(a.to, b.to) || order(a.claim.id, b.claim.id));
 
-  // An arrow with a row for another topic and none for this one belongs to that other topic.
-  const elsewhere = new Set(placements.filter(row => row.questionId !== input.question.id).map(row => row.claim.id));
-  const notOurs = (claim: Drive, row: Placement | null) => row ? !row.lands && row.sure && row.wrong === null : elsewhere.has(claim.id);
-  const unplaced = links.filter(({ claim, from, to }) => from !== topicId && !distance.has(to) && !notOurs(claim, placed(claim)));
+  // A claim says for which question it first came in, and more support that is found for another does not take it away from there.
+  const sameWords = sameWordsFinder(input.claims), cameForAnother = (claim: Drive) => input.elsewhere !== undefined && sameWords(claim).every(key => input.elsewhere!.has(key));
+  const landsNot = (row: Placement | null) => row !== null && !row.lands && row.sure && row.wrong === null;
+  const unplaced = links.filter(({ claim, from, to }) => from !== topicId && !distance.has(to) && !cameForAnother(claim) && !landsNot(placed(claim)));
 
   return DriverMapSchema.parse({
     question: { id: input.question.id, text: input.question.text }, asOf: input.asOf, round: input.round,
-    nodes, edges, loops: shortestLoops(edges), hidden: candidates.length - (kept.size - 1), underReview, unplaced: unplaced.map(({ claim }) => ({ id: claim.id, version: claim.version })), goBackTo: [...input.goBackTo],
+    nodes, edges, loops: shortestLoops([...edges.filter(edge => edge.direction === 'pushes'), ...nodes.flatMap(({ id, partOf }) => partOf === null ? [] : [{ from: id, to: partOf }])]), hidden: candidates.length - (kept.size - 1), underReview, unplaced: unplaced.map(({ claim }) => ({ id: claim.id, version: claim.version })), goBackTo: [...input.goBackTo],
   });
 }
 
@@ -223,10 +241,10 @@ export function momentsOfChange(maps: readonly DriverMap[]): DriverMap['goBackTo
   return maps.filter((map, index) => index === 0 || shown(map) !== shown(maps[index - 1]!)).map(({ asOf, round }) => ({ asOf, round })).slice(-MAP_MAX_MOMENTS);
 }
 
-/** Rings where each thing pushes the next, shortest first. Each is listed once, starting from its smallest id. */
-function shortestLoops(edges: readonly MapEdge[]): string[][] {
+/** Rings of these steps, shortest first. Each is listed once, starting from its smallest id. */
+function shortestLoops(steps: readonly Pick<MapEdge, 'from' | 'to'>[]): string[][] {
   const next = new Map<string, string[]>();
-  for (const edge of edges) if (edge.direction === 'pushes') next.set(edge.from, [...new Set([...(next.get(edge.from) ?? []), edge.to])].sort(order));
+  for (const { from, to } of steps) next.set(from, [...new Set([...(next.get(from) ?? []), to])].sort(order));
   const starts = [...next.keys()].sort(order), loops: string[][] = [];
   const walk = (path: string[], length: number): void => {
     for (const id of next.get(path[path.length - 1]!) ?? []) {

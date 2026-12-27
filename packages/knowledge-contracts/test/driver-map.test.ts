@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ClaimSchema, DriverMapSchema, MAP_MAX_NODES, PageSchema, PlacementSchema, buildDriverMap, driveIsBacked, momentsOfChange, type Claim, type DriverMapInput, type Endpoint, type Placement, type Question } from '../src/v2/index.js';
+import { ClaimSchema, DriverMapSchema, MAP_MAX_NODES, PageSchema, PlacementSchema, buildDriverMap, driveIsBacked, momentsOfChange, placeKey, type Claim, type DriverMapInput, type Endpoint, type Placement, type Question } from '../src/v2/index.js';
 import { DEMO_SCOPE, createDemo } from '../src/v2/demo.js';
 
 const demo = createDemo();
@@ -28,15 +28,15 @@ test('the synthetic home map has the layers, lines, loop and changes it was desi
   const { map } = demo, name = names(map);
   const layer = (at: number) => map.nodes.filter(node => node.layer === at).map(node => node.name).sort();
   assert.deepEqual(layer(0), ['城市屋顶菜园往哪走']);
-  assert.deepEqual(layer(1), ['收成', '种菜的人', '能用的屋顶', '物业的顾虑', '两个街区'].sort());
-  assert.deepEqual(layer(2), ['改造的钱', '共享的种植箱', '楼板承重', '漏水的官司', '防水层', '楼顶的水'].sort());
-  assert.deepEqual(layer(3), ['园艺达人的动向', '楼顶的水谁来接？'].sort());
+  assert.deepEqual(layer(1), ['收成', '能用的屋顶', '物业的顾虑', '受访的楼'].sort());
+  assert.deepEqual(layer(2), ['种菜的人', '改造的钱', '楼板承重', '漏水的官司', '防水层', '楼顶的水'].sort());
+  assert.deepEqual(layer(3), ['共享的种植箱', '园艺达人的动向', '楼顶的水谁来接？'].sort());
   assert.deepEqual([map.nodes.length, map.edges.length, map.hidden, map.underReview], [14, 14, 1, 1], 'the place took the seat of what mattered least');
-  assert.deepEqual(map.edges.filter(edge => edge.what).map(edge => [name.get(edge.from), name.get(edge.to), edge.what, map.nodes.find(node => node.id === edge.from)!.short]).sort(), [['楼顶的水', '两个街区', '屋顶用不起来', '水接不上'], ['物业的顾虑', '城市屋顶菜园往哪走', '更多楼开不了', '物业怕出事']].sort());
+  assert.deepEqual(map.edges.filter(edge => edge.what).map(edge => [name.get(edge.from), name.get(edge.to), edge.what, map.nodes.find(node => node.id === edge.from)!.short]).sort(), [['种菜的人', '受访的楼', '更多楼也开起来', '种的人多了'], ['物业的顾虑', '城市屋顶菜园往哪走', '更多楼开不了', '物业怕出事']].sort());
   assert.deepEqual(map.loops.map(loop => loop.map(id => name.get(id))), [['收成', '种菜的人', '改造的钱', '能用的屋顶']]);
-  assert.deepEqual(map.edges.filter(edge => edge.changed).map(edge => name.get(edge.from)).sort(), ['防水层', '楼顶的水'].sort());
+  assert.deepEqual(map.edges.filter(edge => edge.changed).map(edge => name.get(edge.from)).sort(), ['防水层', '楼顶的水', '种菜的人'].sort());
   assert.deepEqual(map.edges.filter(edge => !edge.solid).map(edge => name.get(edge.from)), ['园艺达人的动向']);
-  assert.deepEqual(map.nodes.filter(node => node.changed).map(node => node.name).sort(), ['两个街区', '楼顶的水', '楼顶的水谁来接？'].sort());
+  assert.deepEqual(map.nodes.filter(node => node.changed).map(node => node.name).sort(), ['受访的楼', '楼顶的水', '楼顶的水谁来接？'].sort());
   const gap = map.nodes.find(node => node.kind === 'unknown')!;
   assert.equal(name.get(gap.near!), '楼顶的水');
   assert.equal(map.edges.some(edge => edge.from === gap.id || edge.to === gap.id), false, 'no line without a passage behind it');
@@ -196,10 +196,61 @@ test('two arrows with no name in common meet where both of them land, and the na
 
 test('an arrow hangs by its place only when it lands, whoever wrote so was sure, and the reviewer let it through', () => {
   const a = drive(named('a'), named('b')), direct = drive(named('c'), named('topic')), ref = { id: a.id, version: a.version };
-  for (const [row, unplaced] of [[place(a, null), []], [place(a, '青石省', { sure: false }), [ref]], [place(a, '青石省', { wrong: '原文说的是另一个省' }), [ref]], [place(a, '青石省', { reviewedBy: null }), [ref]], [place(a, null, { wrong: '说的就是它' }), [ref]], [place(a, '青石省', { questionId: uuid(9, 1) }), []]] as const) {
+  for (const [row, unplaced] of [[place(a, null), []], [place(a, '青石省', { sure: false }), [ref]], [place(a, '青石省', { wrong: '原文说的是另一个省' }), [ref]], [place(a, '青石省', { reviewedBy: null }), [ref]], [place(a, null, { wrong: '说的就是它' }), [ref]], [place(a, '青石省', { questionId: uuid(9, 1) }), [ref]]] as const) {
     const map = build([a, direct], { placements: [row] }); assert.deepEqual([shown(map), map.unplaced], [[['c', 'thing', 1]], unplaced], JSON.stringify(row)); }
   const off = build([a, direct], { placements: [place(a, null), place(direct, null)] }); assert.deepEqual(shown(off), [['c', 'thing', 1]], 'whoever hangs by name goes on hanging');
   const effect = drive(named('topic'), named('steel')); assert.deepEqual([shown(build([effect], { placements: [place(effect, '青石省')] })), build([effect]).unplaced], [[], []], 'what the topic drives is not a driver, wherever it is placed');
+});
+
+test('an arrow that came in for another topic is no loose end of this one, and more support from elsewhere does not take one away', () => {
+  const a = drive(named('a'), named('b')), b = drive(named('c'), named('d')), key = ({ id, version }: Claim) => `${id}/${version}`, loose = (claims: Claim[], elsewhere: Claim[]) => build(claims, { elsewhere: new Set(elsewhere.map(key)) }).unplaced.map(({ version }) => version);
+  assert.deepEqual([loose([a, b], [b]), loose([a, b], [a, b]), loose([a, b], [])], [[a.version], [], [a.version, b.version]]);
+  const next: Claim = { ...a, version: uuid(5, ++serial), replaces: { claim: { id: a.id, version: a.version }, why: 'more_support' } }, old: Claim = { ...a, state: 'replaced' };
+  assert.deepEqual([loose([old, next], [next]), loose([old, next], [a, next]), loose([old, { ...next, replaces: { ...next.replaces!, why: 'has_changed' } }], [next])], [[next.version], [], []]);
+  assert.deepEqual(shown(build([drive(named('c'), named('topic'))], { elsewhere: new Set(['any']) })).length, 1); const hung = drive(named('c'), named('topic')); assert.equal(build([hung], { elsewhere: new Set([key(hung)]) }).edges.length, 1, 'whoever hangs here hangs here, whatever it was looked up for');
+});
+
+test('two spots in one province are two, unless they have one name of their own, and neither is the province', () => {
+  const [a, b, c] = ['a', 'b', 'c'].map(name => drive(named(name), named(`${name} yard`), {}, 'holds_back')) as [Claim, Claim, Claim], spot = (claim: Claim, called: string | null = null, where = '临海省一处') => place(claim, where, { spot: true, called });
+  const places = (map: ReturnType<typeof build>) => map.nodes.filter(node => node.kind === 'place').map(node => [node.name, node.spot, map.edges.filter(edge => edge.to === node.id).length]);
+  assert.deepEqual(places(build([a, b, c], { placements: [spot(a), spot(b), place(c, '临海省')] })), [['临海省', null, 1], ['临海省一处', { called: null }, 1], ['临海省一处', { called: null }, 1]]);
+  assert.deepEqual(places(build([a, b, c], { placements: [spot(a, '海风码头'), spot(b, ' 海风码头'), spot(c, '白沙码头')] })).map(([, its, lines]) => [its, lines]), [[{ called: '海风码头' }, 2], [{ called: '白沙码头' }, 1]]);
+  assert.equal(places(build([a, b], { placements: [spot(a, '海风码头'), spot(b, '海风码头', '白沙省一处')] })).length, 2, 'a name that two provinces have is not one spot'); assert.equal(places(build([a, b], { placements: [spot(a, '海风码头'), spot(b)] })).length, 2);
+  // Said of the topic by its own name, one spot is still not all of it, and no spelling of a name runs into another part of the id.
+  assert.deepEqual(places(build([a, b], { placements: [spot(a, null, 'topic'), place(b, 'topic')] })), [['topic', { called: null }, 1]]); assert.equal(places(build([a, b], { placements: [spot(a, 'x', '临海省'), spot(b, null, '临海省｜x')] })).length, 2);
+  // The same claim with more behind it lies on the same spot, so nothing there is new but the line.
+  const old: Claim = { ...a, state: 'replaced' }, next: Claim = { ...a, version: uuid(5, ++serial), replaces: { claim: { id: a.id, version: a.version }, why: 'more_support' } };
+  for (const claims of [[old, next, b], [next, b]]) { const map = build(claims, { placements: [spot(a), spot(b)], previous: { claims: [a, b], questions: [], placements: [spot(a), spot(b)] } }); assert.deepEqual([map.nodes.filter(node => node.changed).length, map.edges.filter(edge => edge.changed).length, places(map).length], [0, 1, 2]); }
+  const gap = { ...demo.questions[1]!, about: [named('海风码头')] }, map = build([a, b], { placements: [spot(a, '海风码头'), spot(b)], questions: [gap] }); assert.deepEqual(map.nodes.find(node => node.id === map.nodes.find(({ kind }) => kind === 'unknown')!.near)!.spot, { called: '海风码头' });
+});
+
+test('places are one only where every name is the very same, and several named together whichever way they are joined', () => {
+  const same = (...names: string[]) => new Set(names.map(placeKey)).size === 1;
+  for (const names of [['青石省、白沙省和东湾省', '东湾省，青石省,白沙省', '白沙省与青石省以及东湾省', '青石省；东湾省；白沙省'], [' ＡＢ 省', 'ab 省'], ['青石省、青石省', '青石省']]) assert.ok(same(...names), names.join(' | '));
+  for (const names of [['青石', '青石省'], ['青石省', '青石市'], ['青石省一处', '青石省'], ['青石、白沙', '青石省、白沙省'], ['青石省、白沙省', '青石省、白沙省、东湾省'], ['和平县', '平县'], ['青石省、白沙省等三省', '青石省、白沙省']]) assert.ok(!same(...names), names.join(' | '));
+  const [a, b, c] = ['a', 'b', 'c'].map(name => drive(named(name), named(`${name} yard`))) as [Claim, Claim, Claim], map = build([a, b, c], { placements: [place(a, '青石省、白沙省'), place(b, '白沙省和青石省', { at: '2026-12-02T00:00:00Z' }), place(c, '青石、白沙')] });
+  assert.deepEqual(shown(map).filter(([, kind]) => kind === 'place').map(([name]) => name).sort(), ['青石、白沙', '青石省、白沙省'], 'called as whoever wrote of it first called it');
+});
+
+test('what leads to the topic by its names goes on doing so when it is placed, and only what points at the topic itself moves', () => {
+  const a = drive(named('a'), named('m')), m = drive(named('m'), named('topic')), n = drive(named('n'), named('a')), rows = [place(a, '青石省'), place(m, '白沙省'), place(n, '赤岭省')];
+  const map = build([a, m, n], { placements: rows }), name = names(map);
+  assert.deepEqual([shown(map), map.edges.map(edge => [name.get(edge.from), name.get(edge.to), edge.what]).sort()], [[['白沙省', 'place', 1], ['m', 'thing', 2], ['a', 'thing', 3]], [['a', 'm', null], ['m', '白沙省', '停工']]], 'n is one step too far, as it would be by name');
+  assert.equal(map.hidden, 1);
+  // Once somebody finds what the middle thing does to the topic, the arrow into it leaves its place, and that is new.
+  const then = { claims: [a], questions: [], placements: rows }, now = build([a, m], { placements: rows, previous: then }); assert.deepEqual([shown(build([a], { placements: rows })).map(([it]) => it), now.edges.filter(edge => edge.changed).length], [['青石省', 'a'], 2]);
+  assert.equal(build([a, m], { placements: rows, previous: { ...then, claims: [a, m] } }).edges.filter(edge => edge.changed).length, 0);
+});
+
+test('a ring that runs through a place runs on to the topic', () => {
+  const out = drive(named('topic'), named('a')), back = drive(named('a'), named('topic')), ring = (map: ReturnType<typeof build>) => map.loops.map(loop => loop.map(id => names(map).get(id)));
+  assert.deepEqual([ring(build([out, back])), ring(build([out, back], { placements: [place(back, '青石省')] }))], [[['a', 'topic']], [['a', '青石省', 'topic']]].map(loops => loops.map(loop => loop.map(id => id === 'topic' ? topic.text : id))));
+  assert.deepEqual(build([out, { ...back, drives: { ...back.drives!, direction: 'holds_back' } }], { placements: [place(back, '青石省')] }).loops, []);
+});
+
+test('a place that is chosen brings one of its causes along, before anything else has a seat', () => {
+  const near = Array.from({ length: 13 }, (_, index) => drive(named(`near${index}`), named('topic'), {}, 'pushes', 2)), a = drive(named('a'), named('x'), {}, 'pushes', 3), map = build([...near, a], { placements: [place(a, '青石省')] });
+  assert.deepEqual([map.nodes.length, shown(map).filter(([name]) => name === 'a' || name === '青石省')], [14, [['青石省', 'place', 1], ['a', 'thing', 2]]]);
 });
 
 test('of several rows a person’s counts, then the last one, and a version with the same words lies where the one before it lay', () => {
@@ -234,7 +285,9 @@ test('a placement says where and what of an arrow that lands, and neither of one
   assert.deepEqual([fits({}), fits({}, off), fits({ cause: null }, off)], [true, true, true]);
   for (const change of [{ where: null }, { what: null }, { cause: null }, { where: '' }, { where: '省'.repeat(41) }, { what: '停'.repeat(61) }, { cause: '缺'.repeat(41) }]) assert.equal(fits(change), false, JSON.stringify(change));
   for (const change of [{ where: '青石省' }, { what: '停工' }]) assert.equal(fits(change, off), false, JSON.stringify(change));
+  assert.deepEqual([{ spot: true }, { spot: true, called: '海风码头' }, { called: '海风码头' }, { spot: true, called: '海'.repeat(41) }, { spot: true, where: '全部' }].map(change => fits(change)), [true, true, false, false, false]); assert.equal(fits({ spot: true }, off), false);
+  const { spot: _spot, called: _called, ...before } = row; assert.deepEqual(PlacementSchema.parse(before), row, 'a row from before these cells still reads');
   const map = build([a], { placements: [row] }); for (const [kind, partOf] of [['place', null], ['thing', map.nodes[0]!.id], ['place', 'nowhere']] as const) assert.equal(DriverMapSchema.safeParse({ ...map, nodes: map.nodes.map((node, index) => index === 1 ? { ...node, kind, partOf } : node) }).success, false);
-  const { unplaced: _unplaced, ...old } = build([drive(named('a'), named('topic'))]), without = { ...old, nodes: old.nodes.map(({ partOf: _partOf, short: _short, ...node }) => node), edges: old.edges.map(({ what: _what, ...edge }) => edge) };
+  const { unplaced: _unplaced, ...old } = build([drive(named('a'), named('topic'))]), without = { ...old, nodes: old.nodes.map(({ partOf: _partOf, spot: _spot, short: _short, ...node }) => node), edges: old.edges.map(({ what: _what, ...edge }) => edge) };
   assert.deepEqual(DriverMapSchema.parse(without), { ...old, unplaced: [] }, 'a map from before these cells still reads');
 });

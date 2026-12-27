@@ -1,5 +1,6 @@
 import {z} from 'zod';
-import {PLACEMENT_MAX,PLACE_WHOLE,nameKey,placementFinder,placementHolds,sameWordsFinder,type Actor,type Claim,type ClaimRef,type Placement,type Question,type Source} from '@commerce/knowledge-contracts/v2';
+import type {KnowledgeRef} from '@commerce/knowledge-contracts';
+import {PLACEMENT_MAX,PLACE_WHOLE,nameKey,placeKey,placementFinder,placementHolds,sameWordsFinder,type Actor,type Claim,type ClaimRef,type Placement,type Question,type Source} from '@commerce/knowledge-contracts/v2';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {sift,type Misfit} from './claim-writing.ts';
 import {groundsOf} from './claims.ts';
@@ -13,19 +14,23 @@ export interface Tried {said:Omit<PlaceLine,'n'>|null;why:string|null}
 /** One arrow as it is asked about: by a number of its own, since no model copies an id, and with the sources that carry it. */
 export interface ArrowToPlace {n:number;claim:Claim;from:readonly {title:string|null;publisher:string|null}[];tried:Tried|null}
 export interface PlacesAsked {topic:{text:string;about:readonly string[]};arrows:readonly ArrowToPlace[];
-  /** The places this topic has already, as they are spelled. */
+  /** The places this topic has already, as they are spelled: whole parts of it, never one spot, or whoever writes next would take it for its own. */
   known:readonly string[]}
-export const PlacingSchema=z.object({arrows:z.array(z.object({n:z.int(),lands:z.boolean(),where:z.string().nullable(),what:z.string().nullable(),cause:z.string(),sure:z.boolean()}))});
+export const PlacingSchema=z.object({arrows:z.array(z.object({n:z.int(),lands:z.boolean(),where:z.string().nullable(),spot:z.boolean(),called:z.string().nullable(),what:z.string().nullable(),cause:z.string(),sure:z.boolean()}))});
 export type PlaceLine=z.infer<typeof PlacingSchema>['arrows'][number];
-export const PlaceCheckSchema=z.object({arrows:z.array(z.object({n:z.int(),ok:z.boolean(),wrong:z.string().nullable()}))});
+/** `called` is about the name alone: an arrow is not lost over it, it only lies on a spot without one. */
+export const PlaceCheckSchema=z.object({arrows:z.array(z.object({n:z.int(),ok:z.boolean(),called:z.boolean(),wrong:z.string().nullable()}))});
 export type PlaceVerdict=z.infer<typeof PlaceCheckSchema>['arrows'][number];
 const Lines=z.object({arrows:z.array(z.unknown())});
 const siftLines=<T>(schema:z.ZodType<T>)=>(raw:unknown):{value:T[];misfits:Misfit[]}|null=>{const outer=Lines.safeParse(raw).data,misfits:Misfit[]=[];return outer?{value:sift('arrow',outer.arrows,schema,misfits),misfits}:null;};
 /** What either step gives back, line by line. Null when the answer as a whole has another shape. */
 export const siftPlaces={place:siftLines(PlacingSchema.shape.arrows.element),checkPlaces:siftLines(PlaceCheckSchema.shape.arrows.element)};
 
-/** What is still to be placed under one topic: the arrows, those never asked about first and the newest of them leading, and what lands there already, the first one written leading. */
-export interface PlacesToFill {topic:Question;arrows:readonly {claim:Claim;tried:Tried|null}[];known:readonly {where:string;claim:Claim}[]}
+/**
+ * What is still to be placed under one topic: the arrows, those never asked about first and the newest of them leading, and the whole places where something lands already, the first one written leading. `readers`: who hears of the claim.
+ * `again`: an answer about these came back a moment ago and could not be used at all, and this is the last time that the source at hand asks. `own`: whether the claim rests on that source.
+ */
+export interface PlacesToFill {topic:Question;arrows:readonly {claim:Claim;tried:Tried|null;readers:readonly string[];own:boolean}[];known:readonly {where:string;claim:Claim;readers:readonly string[]}[];again:boolean}
 /** A row without the moment it is written, which is the ledger's to say. */
 export type PlacedRow=Omit<Placement,'at'>;
 
@@ -38,12 +43,16 @@ export function faultedIn({text,detail}:DigestNote):Faulted|null{
 }
 /** Nobody asks about one arrow under one topic more often than this, whatever came of it. */
 const TIMES_ASKED=2;
+/** What is said of every arrow of an answer that could not be used as a whole. */
+const UNUSABLE='整份答话不能用';
+const keyOf=({id,version}:ClaimRef)=>`${id}/${version}`;
 /**
  * The arrows in force that are still to be placed under this topic: those nobody has asked about, and after them those whose first answer was turned down, faulted, or unsure of itself. Where a person said something, nobody asks.
- * `claims`: every version of every arrow, oldest first, with the question it came in for. What came in for none may belong to any topic. `faulted`: of this topic.
+ * `claims`: every version of every arrow, oldest first. `elsewhere`: as for the map. `faulted`: of this topic. `source`: the one at hand.
  */
-export function placesToFill({topic,claims,placements,faulted,isUnder}:{topic:Question;claims:readonly {claim:Claim;questionId:string|null}[];placements:readonly Placement[];faulted:readonly Faulted[];isUnder:(questionId:string)=>boolean}):PlacesToFill|null{
-  const all=claims.map(({claim})=>claim),find=placementFinder(topic.id,placements,all),sameWords=sameWordsFinder(all),keyOf=({id,version}:ClaimRef)=>`${id}/${version}`;
+export function placesToFill({topic,claims,elsewhere,placements,faulted,readersOf,source,again}:{topic:Question;claims:readonly Claim[];elsewhere:ReadonlySet<string>;placements:readonly Placement[];faulted:readonly Faulted[];readersOf:(claim:Claim)=>readonly string[];
+  source:Pick<KnowledgeRef,'objectId'|'versionId'>;again:boolean}):PlacesToFill|null{
+  const find=placementFinder(topic.id,placements,claims),sameWords=sameWordsFinder(claims);
   const byArrow=<T extends {claim:ClaimRef}>(items:readonly T[])=>{const kept=new Map<string,T[]>();for(const item of items)kept.set(keyOf(item.claim),[...kept.get(keyOf(item.claim))??[],item]);return (claim:Claim)=>sameWords(claim).flatMap(key=>kept.get(key)??[]);};
   const rowsOf=byArrow(placements.filter(({questionId})=>questionId===topic.id)),faultsOf=byArrow(faulted);
   /** Undefined for one that is settled, or was asked about often enough. */
@@ -51,82 +60,82 @@ export function placesToFill({topic,claims,placements,faulted,isUnder}:{topic:Qu
     const row=find(claim),[fault]=faultsOf(claim),times=rowsOf(claim).length+faultsOf(claim).length;
     if(!times)return null;
     if(times>=TIMES_ASKED||row&&(row.by.kind==='human'||row.sure&&row.wrong===null))return undefined;
-    return row?{said:{lands:row.lands,where:row.where,what:row.what,cause:row.cause??'',sure:row.sure},why:row.wrong}:{said:fault!.said,why:fault!.why};};
-  const inForce=claims.filter(({claim:{kind,state}})=>kind==='drives'&&(state==='standing'||state==='contested'));
-  const left=inForce.flatMap(({claim,questionId})=>{const tried=questionId===null||isUnder(questionId)?triedOf(claim):undefined;return tried===undefined?[]:[{claim,tried}];}).reverse(),arrows=[...left.filter(({tried})=>!tried),...left.filter(({tried})=>tried)];
-  const known=inForce.flatMap(({claim})=>{const row=find(claim);return row&&placementHolds(row)&&row.where!==PLACE_WHOLE?[{where:row.where!,claim,at:Date.parse(row.at)}]:[];}).sort((a,b)=>a.at-b.at);
-  return arrows.length?{topic,arrows,known}:null;
+    return row?{said:{lands:row.lands,where:row.where,spot:row.spot,called:row.called,what:row.what,cause:row.cause??'',sure:row.sure},why:row.wrong}:{said:fault!.said,why:fault!.why};};
+  const inForce=claims.filter(({kind,state})=>kind==='drives'&&(state==='standing'||state==='contested'));
+  const isOwn=(claim:Claim)=>groundsOf(claim).some(({sourceRef})=>sourceRef.objectId===source.objectId&&sourceRef.versionId===source.versionId);
+  const left=inForce.filter(claim=>!sameWords(claim).every(key=>elsewhere.has(key))).flatMap(claim=>{const tried=triedOf(claim);return tried===undefined?[]:[{claim,tried,readers:readersOf(claim),own:isOwn(claim)}];}).reverse(),arrows=[...left.filter(({tried})=>!tried),...left.filter(({tried})=>tried)];
+  const known=inForce.flatMap(claim=>{const row=find(claim);return row&&placementHolds(row)&&row.where!==PLACE_WHOLE&&!row.spot?[{where:row.where!,claim,readers:readersOf(claim),at:Date.parse(row.at)}]:[];}).sort((a,b)=>a.at-b.at);
+  return arrows.length?{topic,arrows,known,again}:null;
 }
 
 /** One call asks about this many arrows at most, and names this many places. Whatever is left over is asked about the next time. */
 export const ARROWS_AT_ONCE=20,PLACES_NAMED=40;
-const DISTRICT=/[省市州县]$/u,ADDRESS=/:\/\/|\bwww\.|\b[a-z0-9-]+\.(?:com|net|org|io|gov|edu|cn|ai|dev|app|co)\b/iu;
-/** 青石 and 青石省 are one place, 青石省 and 青石市 are two. Of a single letter nothing is taken away: 贵州 is not 贵. */
-const oneApart=(short:string,long:string)=>[...short].length>1&&DISTRICT.test(long)&&long.slice(0,-1)===short;
-const COUNTED=['两二','三','四','五','六','七','八','九','十'];
-/** The places that one name puts together: 青石、白沙和东湾, with or without 三省 at the end. 青石、白沙等三省 leaves one out and stays as it is. */
-function placesIn(where:string):{name:string;spot:boolean}[]{
-  const names=nameKey(where).split(/[、,;]|(?<=..)[和及与](?=..)/u).map(name=>name.trim()),counted=/^(.+?)等?([两二三四五六七八九十])个?[省市州县]$/u.exec(names.at(-1)!);
-  if(counted&&COUNTED[names.length-2]?.includes(counted[2]!))names[names.length-1]=counted[1]!;
-  return names.map(name=>{const spot=/^(.+?)的?一处$/u.exec(name);return {name:spot?.[1]??name,spot:spot!==null};});
-}
-/** One spot in a province is never the province, nor are two of its places three. */
-function samePlace(one:string,other:string):boolean{
-  const rest=placesIn(other),mine=placesIn(one),without=(alike:(a:string,b:string)=>boolean)=>({name,spot}:typeof rest[number])=>{const at=rest.findIndex(place=>place.spot===spot&&alike(name,place.name));if(at>=0)rest.splice(at,1);return at<0;};
-  return mine.length===rest.length&&!mine.filter(without((a,b)=>a===b)).some(without((a,b)=>oneApart(a,b)||oneApart(b,a)));
-}
-/** The spelling that is there already, or this one. */
-export const spelledAs=(where:string,known:readonly string[]):string=>known.find(name=>nameKey(name)===nameKey(where))??known.find(name=>samePlace(where,name))??where;
+const ADDRESS=/:\/\/|\bwww\.|\b[a-z0-9-]+\.(?:com|net|org|io|gov|edu|cn|ai|dev|app|co)\b/iu,ONE=/一[处座个家片]/u;
 /** One line, and nothing in it that a ledger cannot hold. */
+const among=(some:readonly string[],all:readonly string[])=>some.every(id=>all.includes(id));
+/** As long as the ledger takes. A sign that would be cut in half goes as a whole. */
+const WRONG_MAX=500;
 const tidy=(text:string|null)=>text?.replace(/[\s\p{Cc}\p{Cs}]+/gu,' ').trim()||null;
-/** What a program can say against a line before anybody looks at it, or the line as it would be stored. */
-export function fitPlace(line:PlaceLine,claim:Claim,known:readonly string[]):{line:PlaceLine}|{why:string}{
-  const where=tidy(line.where),what=tidy(line.what),cause=tidy(line.cause),cells=[where,what,cause].flatMap(text=>text??[]);
+/** What a program can say against a line before anybody looks at it, or the line as it would be stored. The place stays as it was written: which two of them are one, only the very same words can say. */
+export function fitPlace(line:PlaceLine,claim:Claim):{line:PlaceLine}|{why:string}{
+  const where=tidy(line.where),what=tidy(line.what),cause=tidy(line.cause),own=line.lands?tidy(line.called):null;
   if(!cause)return {why:'原因没有短名'};
   if(line.lands?!where||!what:where||what)return {why:line.lands?'说落在题上，没说哪一处、怎么样了':'说不落在题上，又写了哪一处、怎么样了'};
-  if((where??'').length>PLACEMENT_MAX.where||(what??'').length>PLACEMENT_MAX.what||cause.length>PLACEMENT_MAX.cause)return {why:'写得太长'};
+  // 一座码头 is no name, and neither is the place that the spot lies in: two spots that nobody can tell apart would have it in common.
+  const {from,to}=claim.drives!,said=[claim.text,claim.scope,from.name,to.name].flatMap(text=>text??[]),spot=line.lands&&(line.spot||ONE.test(where!)),called=own&&!ONE.test(own)&&!nameKey(where!).includes(nameKey(own))?own:null,cells=[where,called,what,cause].flatMap(text=>text??[]);
+  if(spot&&where===PLACE_WHOLE)return {why:'说的是全部，又说只是其中一处'};
+  if(called&&!spot)return {why:'没说只是其中一处，又写了它自己的名字'};
+  if((where??'').length>PLACEMENT_MAX.where||(called??'').length>PLACEMENT_MAX.called||(what??'').length>PLACEMENT_MAX.what||cause.length>PLACEMENT_MAX.cause)return {why:'写得太长'};
   if(cells.some(text=>ADDRESS.test(text)))return {why:'里头有网址'};
-  const {from,to}=claim.drives!,said=[claim.text,claim.scope,from.name,to.name].flatMap(text=>text??[]),
-    lost=notFound({words:[what,cause].flatMap(text=>text??[]),amounts:[],spans:[],due:null},said.map(text=>({text,publishedAt:claim.times.published})));
+  if(called&&!said.some(text=>nameKey(text).includes(nameKey(called))))return {why:`它自己的名字，判断里没有：${called}`};
+  const lost=notFound({words:[what,cause].flatMap(text=>text??[]),amounts:[],spans:[],due:null},said.map(text=>({text,publishedAt:claim.times.published})));
   if(lost.length)return {why:`这几个数，判断里没有：${lost.join('、')}`};
-  return {line:{...line,where:where&&where!==PLACE_WHOLE?spelledAs(where,known):where,what,cause}};
+  return {line:{...line,where,spot,called,what,cause}};
 }
 
 /**
  * Says where the arrows of one topic land: one model writes a line for each, a program holds the lines against the claims, and another model looks at what is left. Nothing in a claim changes. What the reviewer
  * turns down and what the writer was unsure of is kept with that said, and hangs nowhere. For each arrow it was asked about there is a row or one note, and by these the next source knows what to ask about once more.
+ * `unusable` tells an answer that is of no use as a whole from every other failure. The first time that goes back to the caller like the others. The second time only what the source at hand brought is asked about, and whatever got no answer of use has had one
+ * of its times: otherwise a single arrow could keep a whole topic waiting.
  */
 export function createPlacer({features,mayShare}:{features:Pick<SourceFeaturePort,'readSource'>;mayShare:(source:Source)=>boolean}){
-  return async function placeArrows({writer,reviewer,models,toFill:{topic,arrows:waiting,known:there}}:{writer:CapabilityContext;reviewer:Actor;models:Pick<ClaimModels,'place'|'checkPlaces'>;toFill:PlacesToFill}):Promise<{rows:PlacedRow[];notes:DigestNote[]}>{
+  return async function placeArrows({writer,reviewer,models,toFill:{topic,arrows:waiting,known:there,again},unusable=()=>false}:{writer:CapabilityContext;reviewer:Actor;models:Pick<ClaimModels,'place'|'checkPlaces'>;toFill:PlacesToFill;unusable?:(error:unknown)=>boolean}):Promise<{rows:PlacedRow[];notes:DigestNote[]}>{
     const notes:DigestNote[]=[],rows:PlacedRow[]=[],read=new Map<string,Promise<Source|null>>();
     const sourceOf=(claim:Claim)=>groundsOf(claim).map(({sourceRef,passage})=>{const at=`${sourceRef.objectId}/${sourceRef.versionId}`,
       source=read.get(at)??features.readSource(writer,{...sourceRef,contentDigest:null},[passage]).then(found=>found&&mayShare(found)?found:null).catch((error:unknown)=>{if(error instanceof KnowledgeError&&error.status<500)return null;throw error;});
       read.set(at,source);return source;});
     /** Null where a source may not go to a model: then what was made of it may not either. */
     const sourcesOf=async(claim:Claim)=>{const all=await Promise.all(sourceOf(claim));return all.every(source=>source!==null)?[...new Set(all)].map(({title,features:{publisher}})=>({title,publisher})):null;};
-    const arrows:ArrowToPlace[]=[],known:string[]=[];
-    for(const {claim,tried} of waiting){if(arrows.length===ARROWS_AT_ONCE)break;const from=await sourcesOf(claim);if(from)arrows.push({n:arrows.length+1,claim,from,tried});}
-    if(!arrows.length)return {rows,notes};
-    for(const {where,claim} of there){if(known.length===PLACES_NAMED)break;if(!known.includes(where)&&await sourcesOf(claim))known.push(where);}
-    const asked={topic:{text:topic.text,about:topic.about.map(({name})=>name)},arrows,known},refOf=({claim:{id,version}}:ArrowToPlace)=>({id,version});
-    const note=(why:string,arrow:ArrowToPlace|null,said:unknown)=>{notes.push({kind:'not_placed',text:why,detail:{topic:topic.id,claim:arrow&&refOf(arrow),said}});};
+    // What stands in one call may turn up in any of its lines. So it is only about arrows that the very same people hear of, and names no place that one of them would not hear of. The rest wait for the next time.
+    const batch:(Omit<ArrowToPlace,'n'>&{own:boolean})[]=[],known:string[]=[];let readers:readonly string[]|null=null;
+    for(const {claim,tried,own,readers:its} of waiting){if(batch.length===ARROWS_AT_ONCE)break;if(readers&&!(among(readers,its)&&among(its,readers)))continue;const from=await sourcesOf(claim);if(from){readers??=its;batch.push({claim,from,tried,own});}}
+    if(!readers)return {rows,notes};
+    for(const {where,claim,readers:its} of there){if(known.length===PLACES_NAMED)break;if(among(readers,its)&&!known.some(name=>placeKey(name)===placeKey(where))&&await sourcesOf(claim))known.push(where);}
+    const alone=again&&batch.some(({own})=>own),arrows=batch.filter(({own})=>own||!alone).map(({own:_own,...arrow},index):ArrowToPlace=>({n:index+1,...arrow}));
+    const asked={topic:{text:topic.text,about:topic.about.map(({name})=>name)},arrows,known},refOf=({claim:{id,version}}:{claim:Claim})=>({id,version});
+    const note=(why:string,arrow:{claim:Claim}|null,said:unknown)=>{notes.push({kind:'not_placed',text:why,detail:{topic:topic.id,claim:arrow&&refOf(arrow),said}});};
+    for(const arrow of batch)if(alone&&!arrow.own)note(UNUSABLE,arrow,null);
+    const lines:{arrow:ArrowToPlace;line:PlaceLine}[]=[];
+    const ask=<T>(answer:Promise<Answer<T>>):Promise<Answer<T>|null>=>answer.catch((error:unknown)=>{if(!again||!unusable(error))throw error;
+      for(const arrow of arrows)if(!notes.some(({detail})=>(detail as {claim?:ClaimRef|null}).claim?.id===arrow.claim.id))note(UNUSABLE,arrow,lines.find(item=>item.arrow===arrow)?.line??null);
+      return null;});
     const misfits=(step:keyof ClaimModels,answer:Answer<unknown>)=>{for(const misfit of answer.misfits)notes.push({kind:'misfit',text:'这一格填了不能填的，只扔这一条',detail:{step,...misfit}});};
 
-    const placed=await models.place(asked);misfits('place',placed);
-    const lines:{arrow:ArrowToPlace;line:PlaceLine}[]=[],spelled=[...known];
+    const placed=await ask(models.place(asked));if(!placed)return {rows,notes};misfits('place',placed);
     for(const arrow of arrows){const [line,...more]=placed.value.filter(({n})=>n===arrow.n);
       if(!line){note('写的人没说这一根',arrow,null);continue;}
       if(more.length){note('同一根说了几次，不知道听哪一行',arrow,[line,...more]);continue;}
-      const fits=fitPlace(line,arrow.claim,spelled);if('why' in fits){note(fits.why,arrow,line);continue;}
-      lines.push({arrow,line:fits.line});if(fits.line.where)spelled.push(fits.line.where);}
+      const fits=fitPlace(line,arrow.claim);if('why' in fits)note(fits.why,arrow,line);else lines.push({arrow,line:fits.line});}
     for(const line of placed.value)if(!arrows.some(({n})=>n===line.n))note('没有这一号箭头',null,line);
     if(!lines.length)return {rows,notes};
 
     // Whoever checks a line is not told that there was one before it.
-    const checked=await models.checkPlaces({...asked,arrows:lines.map(({arrow})=>({...arrow,tried:null})),lines:lines.map(({line})=>line)});misfits('checkPlaces',checked);
+    const checked=await ask(models.checkPlaces({...asked,arrows:lines.map(({arrow})=>({...arrow,tried:null})),lines:lines.map(({line})=>line)}));if(!checked)return {rows,notes};misfits('checkPlaces',checked);
     for(const {arrow,line:{n,...cells}} of lines){const [verdict,...more]=checked.value.filter(item=>item.n===n);
       if(!verdict||more.length){note('审的人没说清这一行行不行',arrow,cells);continue;}
-      rows.push({claim:refOf(arrow),questionId:topic.id,...cells,by:{principalId:writer.principal.id,kind:'agent',model:placed.model},reviewedBy:{...reviewer,model:checked.model},wrong:verdict.ok?null:(tidy(verdict.wrong)??'审的人说不行，没说哪里不行').slice(0,500)});}
+      const called=verdict.called?cells.called:null;if(called!==cells.called)notes.push({kind:'dropped',text:'审的人说这不是它自己的名字，只扔这一格',detail:{claim:refOf(arrow),called:cells.called}});
+      rows.push({claim:refOf(arrow),questionId:topic.id,...cells,called,by:{principalId:writer.principal.id,kind:'agent',model:placed.model},reviewedBy:{...reviewer,model:checked.model},wrong:verdict.ok?null:(tidy(verdict.wrong)??'审的人说不行，没说哪里不行').slice(0,WRONG_MAX).replace(/[\uD800-\uDBFF]$/,'')});}
     return {rows,notes};
   };
 }

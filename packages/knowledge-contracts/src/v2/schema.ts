@@ -372,7 +372,7 @@ export const DEFAULT_RULES: Rules = Object.freeze(RulesSchema.parse({
 
 /** What `where` holds when an arrow speaks of all of the thing the topic asks about. */
 export const PLACE_WHOLE = '全部';
-export const PLACEMENT_MAX = Object.freeze({ where: 40, what: 60, cause: 40 });
+export const PLACEMENT_MAX = Object.freeze({ where: 40, called: 40, what: 60, cause: 40 });
 /**
  * Where one arrow lands in one topic. A claim keeps the names of its source, each longer than the next, so arrows about the same thing never meet by name. This says it once more, short,
  * beside the claim and without touching it. Rows are only ever added: what a person wrote counts before what a model wrote, and then the later row before the earlier.
@@ -385,6 +385,8 @@ export const PlacementSchema = z.strictObject({
   lands: z.boolean(),
   /** Which part of that thing: a place, a company, a kind, or `PLACE_WHOLE`. And what happens there. Null, both, where the arrow does not land. */
   where: Text(PLACEMENT_MAX.where).nullable(), what: Text(PLACEMENT_MAX.what).nullable(),
+  /** Whether the claim speaks of only one of the things there: one wharf, one yard, one plant. `called`: the name of its own that the claim has for it. Without one nobody can say that it is the one another claim speaks of. */
+  spot: z.boolean().default(false), called: Text(PLACEMENT_MAX.called).nullable().default(null),
   /** A short name for the cause. The long one stays in the claim. */
   cause: Text(PLACEMENT_MAX.cause).nullable(),
   sure: z.boolean(),
@@ -394,13 +396,15 @@ export const PlacementSchema = z.strictObject({
   at: TimestampSchema,
 }).superRefine((row, ctx) => {
   for (const cell of ['where', 'what'] as const) if ((row[cell] !== null) !== row.lands) issue(ctx, [cell], 'An arrow that lands says where and what, and any other neither');
+  if (row.spot && (!row.lands || row.where === PLACE_WHOLE)) issue(ctx, ['spot'], 'One spot lies in some part of the topic, and is never all of it');
+  if (row.called !== null && !row.spot) issue(ctx, ['called'], 'Only one spot has a name of its own');
   if (row.lands && row.cause === null) issue(ctx, ['cause'], 'An arrow that lands needs a short name for its cause');
 });
 export type Placement = z.infer<typeof PlacementSchema>;
 
 // ---------------------------------------------------------------- driver map
 
-/** `page:…`, `name:…`, `place:…` or `question:…`. Long enough for a name whose normalized form grows. */
+/** `page:…`, `name:…`, `place:…`, `spot:…` or `question:…`. Long enough for a name whose normalized form grows. */
 const NodeIdSchema = Text(10_000);
 export const MapNodeSchema = z.strictObject({
   id: NodeIdSchema, name: Text(2000), pageRef: PageRefSchema.nullable(), layer: z.int().min(0).max(3),
@@ -409,10 +413,13 @@ export const MapNodeSchema = z.strictObject({
   questionId: IdSchema.nullable(), near: NodeIdSchema.nullable(),
   /** Only for `place`: the node it is a part of. There is no edge here either: the library put it there, and no passage says so. */
   partOf: NodeIdSchema.nullable().default(null),
+  /** Only for a `place` that is one spot in what `name` says, such as one wharf in a province: what the claim calls it, where it has a name. Two such nodes may read the same and are not known to be one. */
+  spot: z.strictObject({ called: Text(PLACEMENT_MAX.called).nullable() }).nullable().default(null),
   /** A short name for a cause, from its placement. `name` stays as the source has it. */
   short: Text(PLACEMENT_MAX.cause).nullable().default(null),
   changed: z.boolean(),
-}).refine(node => (node.kind === 'place') === (node.partOf !== null), { path: ['partOf'], message: 'A place, and only that, is a part of something' });
+}).refine(node => (node.kind === 'place') === (node.partOf !== null), { path: ['partOf'], message: 'A place, and only that, is a part of something' })
+  .refine(node => node.spot === null || node.kind === 'place', { path: ['spot'], message: 'Only a place can be one spot' });
 export type MapNode = z.infer<typeof MapNodeSchema>;
 export const MapEdgeSchema = z.strictObject({
   claim: ClaimRefSchema, from: NodeIdSchema, to: NodeIdSchema, direction: DriveDirectionSchema, weight: WeightSchema, solid: z.boolean(),
@@ -428,6 +435,7 @@ export const MAP_MAX_MOMENTS = 1000;
 export const DriverMapSchema = z.strictObject({
   question: z.strictObject({ id: IdSchema, text: Text() }), asOf: TimestampSchema, round: Int(1_000_000),
   nodes: List(MapNodeSchema, MAP_MAX_NODES), edges: List(MapEdgeSchema, 10_000),
+  /** Things that push each other round in a ring. From a place it goes on to the topic: no line is drawn there, but what is pushed there is a part of the topic. */
   loops: List(z.array(NodeIdSchema).min(2).max(MAP_MAX_NODES), MAP_MAX_LOOPS),
   /** How many more drivers and open questions did not fit. */
   hidden: Int(100_000),
@@ -436,7 +444,7 @@ export const DriverMapSchema = z.strictObject({
    * What reaches the topic only through one of them is not shown either, and is counted in neither number.
    */
   underReview: Int(100_000),
-  /** Arrows in force that neither a placement nor a name ties to the topic, so that somebody can look at them. Not among them are those found not to land on it, and those placed under other topics only. */
+  /** Arrows in force that neither a placement nor a name ties to the topic, so that somebody can look at them. Not among them are those found not to land on it, and those that came in for a question of another topic. */
   unplaced: List(ClaimRefSchema, 10_000).default([]),
   /** The latest moments at which the map came to look different, oldest first. Ask for the map `asOf` one of them to go back. */
   goBackTo: List(z.strictObject({ asOf: TimestampSchema, round: Int(1_000_000) }), MAP_MAX_MOMENTS),

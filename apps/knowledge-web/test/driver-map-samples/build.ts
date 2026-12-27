@@ -113,11 +113,11 @@ function mapAsOf(script: Script, claims: Claim[], asOf: string): DriverMap {
   const gaps = script.questions.filter(isGap), topic = nodeId(script, script.topic), layers = new Map([[topic, 0]]);
   for (const id of layers.keys()) for (const edge of all) if (edge.to === id && !layers.has(edge.from)) layers.set(edge.from, layers.get(id)! + 1);
   const nodes = [...layers].map(([id, layer]): MapNode => layer === 0
-    ? { id, name: script.topic, pageRef: null, layer, kind: 'topic', questionId: null, near: null, partOf: null, short: null, changed: false }
-    : { id, name: id.slice(5), pageRef: pageRef(id.slice(5)), layer, kind: 'thing', questionId: null, near: null, partOf: null, short: null, changed: false });
+    ? { id, name: script.topic, pageRef: null, layer, kind: 'topic', questionId: null, near: null, partOf: null, spot: null, short: null, changed: false }
+    : { id, name: id.slice(5), pageRef: pageRef(id.slice(5)), layer, kind: 'thing', questionId: null, near: null, partOf: null, spot: null, short: null, changed: false });
   for (const question of gaps) {
     const near = nodeId(script, question.about), layer = layers.get(near);
-    if (question.learned <= asOf && layer !== undefined) nodes.push({ id: `question:${question.id}`, name: question.text, pageRef: null, layer: Math.min(3, layer + 1), kind: 'unknown', questionId: question.id, near, partOf: null, short: null, changed: isNew(question.learned) });
+    if (question.learned <= asOf && layer !== undefined) nodes.push({ id: `question:${question.id}`, name: question.text, pageRef: null, layer: Math.min(3, layer + 1), kind: 'unknown', questionId: question.id, near, partOf: null, spot: null, short: null, changed: isNew(question.learned) });
   }
   // Impact times closeness to the topic; the top fourteen stay.
   const impact = (node: MapNode) => Math.max(0, ...all.filter(edge => edge.from === node.id).map(edge => edge.weight), gaps.find(question => question.id === node.questionId)?.impact ?? 0);

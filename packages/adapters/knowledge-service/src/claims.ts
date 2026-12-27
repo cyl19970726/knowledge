@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
 import {ClaimDraftSchema,ClaimSchema,type Actor,type Claim,type ClaimDraft,type ClaimRef,type Rules,type StateChange} from '@commerce/knowledge-contracts/v2';
-import {aliasesOf,hiddenClaims,publishClaims,restateClaims,settleClaim,type ClaimLedger,type ClaimLookup,type ClaimMove,type ClaimPort,type LedgerClaim,type NamedSubmission,type ReadContext,type Stood} from '@commerce/knowledge-application';
+import {aliasesOf,claimReaders,hiddenClaims,publishClaims,restateClaims,settleClaim,type ClaimLedger,type ClaimLookup,type ClaimMove,type ClaimPort,type LedgerClaim,type NamedSubmission,type ReadContext,type Stood} from '@commerce/knowledge-application';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {digest} from '@commerce/knowledge-core/utils';
 import {assertKnowledgeWriterAuthority,type KnowledgeWriterGrant} from '@commerce/knowledge-core/writer-authority';
@@ -114,6 +114,11 @@ export async function hiddenFromSome(client:Queryable,args:readonly string[],obj
   const readable=(await client.query<{object_id:string}>(`SELECT x.object_id FROM ccl_knowledge_source_heads a JOIN ccl_knowledge_source_heads x ON x.project_id=$1 AND x.space_id=$2 AND x.readers @> a.readers
     WHERE a.project_id=$1 AND a.space_id=$2 AND a.object_id=$3`,[...args,objectId])).rows.map(row=>row.object_id);
   return hiddenClaims(await grounds(client,args),new Set(readable));
+}
+/** For the same kind of caller: who hears of each claim. */
+export async function readersOfClaims(client:Queryable,args:readonly string[]):Promise<Map<string,string[]>>{
+  const sources=(await client.query<{object_id:string;readers:string[]}>(`SELECT object_id,readers FROM ccl_knowledge_source_heads WHERE ${here}`,[...args])).rows;
+  return claimReaders(await grounds(client,args),new Map(sources.map(row=>[row.object_id,row.readers])));
 }
 /** One snapshot for the rights and the rows, so that a claim published in between cannot slip past the first and into the second. */
 export async function asReader<T>(pool:Pool,context:ReadContext,apply:(client:PoolClient,args:[string,string],readable:ReadonlySet<string>,hidden:string[])=>Promise<T>):Promise<T>{

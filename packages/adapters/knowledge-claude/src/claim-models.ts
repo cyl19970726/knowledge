@@ -33,7 +33,8 @@ const known=(desk:Desk)=>desk.claims().map(({label,claim})=>`${label}（${claim.
 
 const DIRECTION={pushes:'左推着右',holds_back:'左拦着右',moves_together:'两边一起动',comes_before:'左在前，右在后'} as const;
 /** A cell that was faulted for its length needs no more than its beginning. */
-const lineText=({lands,where,what,cause}:Pick<PlaceLine,'lands'|'where'|'what'|'cause'>)=>{const cell=(text:string|null)=>escape([...text??''].slice(0,80).join('')||'没写');return `${lands?`落；哪一处：${cell(where)}；怎么样了：${cell(what)}`:'不落'}；原因：${cell(cause)}`;};
+const lineText=({lands,where,spot,called,what,cause}:Omit<PlaceLine,'n'|'sure'>)=>{const cell=(text:string|null)=>escape([...text??''].slice(0,80).join('')||'没写');
+  return `${lands?`落；哪一处：${cell(where)}；${spot?`只说其中一处，${called===null?'判断里没有它自己的名字':`它自己的名字：${cell(called)}`}`:'说的是整个这一处'}；怎么样了：${cell(what)}`:'不落'}；原因：${cell(cause)}`;};
 const triedText=({said,why}:Tried)=>[`上次填的：${said?lineText(said):'没有能用的一行'}`,`没用上，因为：${why===null?'上次自己说拿不准':`${escape(why)}${said?.sure===false?'；上次自己也说拿不准':''}`}`];
 /** The topic is a person's words; the arrows, the places that were made of others, and what was said of an arrow before, come out of sources. */
 const placing=({topic,arrows,known}:PlacesAsked)=>({topic:`题：${escape(topic.text)}\n题里问的那样东西：${topic.about.map(escape).join('、')||'没写，照题看'}`,

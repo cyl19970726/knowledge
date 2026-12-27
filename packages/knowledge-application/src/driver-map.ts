@@ -14,6 +14,8 @@ export interface MapHistory {
   claims:readonly Stood<Claim>[];
   /** Where those arrows land in this topic. */
   places:readonly Stood<Placement>[];
+  /** By `id/version`, the arrows that came in for a question which is not under this topic. That never changes, so it has no moments. */
+  elsewhere:ReadonlySet<string>;
   /** The topic, and every question that hangs next to something. */
   questions:readonly Stood<Question>[];
 }
@@ -56,7 +58,7 @@ export function mapFrom(history:MapHistory,{questionId,asOf,now,staleBasis}:{que
   const readTo=(moment:number)=>{const moved=[claims.to(moment),questions.to(moment),places.to(moment)].filter(at=>at!==null);return moved.length?Math.max(...moved):null;};
   const look=(at:string,inRound:number,previous:typeof before)=>{
     const question=questions.get(questionId);
-    return question?buildDriverMap({question,...stood(),previous,asOf:at,round:inRound,goBackTo:[],staleBasis}):null;
+    return question?buildDriverMap({question,...stood(),elsewhere:history.elsewhere,previous,asOf:at,round:inRound,goBackTo:[],staleBasis}):null;
   };
   for(const {round:ended,endedAt} of rounds){
     if(endedAt===null||Date.parse(endedAt)>until)continue;

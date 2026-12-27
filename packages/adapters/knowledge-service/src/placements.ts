@@ -1,7 +1,8 @@
 import type {PoolClient} from 'pg';
+import type {KnowledgeRef} from '@commerce/knowledge-contracts';
 import {PlacementSchema,type Placement,type Question} from '@commerce/knowledge-contracts/v2';
 import {PERSON_ORIGINS,faultedIn,placesToFill,type DigestNote,type PlacedRow,type PlacesToFill,type ReadContext,type Stood} from '@commerce/knowledge-application';
-import {here,ledgerRows,momentOf,scoped} from './claims.ts';
+import {here,ledgerRows,momentOf,readersOfClaims,scoped} from './claims.ts';
 
 type Queryable=Pick<PoolClient,'query'>;
 /** Rows as each was written, in that order, of the claims this reader hears of. */
@@ -14,16 +15,19 @@ const topicOf=async(client:Queryable,args:readonly string[],questionId:string|nu
       WHERE ${here} AND question->>'from'=ANY($4) AND question->>'state' NOT IN('answered','parked') ORDER BY (question->>'impact')::int DESC,seq LIMIT 1)),0
     UNION ALL SELECT q.question->>'parent',up.steps+1 FROM up JOIN ccl_knowledge_questions q ON q.project_id=$1 AND q.space_id=$2 AND q.id=up.id WHERE q.question->>'parent' IS NOT NULL AND up.steps<100)
   SELECT q.question FROM up JOIN ccl_knowledge_questions q ON q.project_id=$1 AND q.space_id=$2 AND q.id=up.id WHERE q.question->>'from'=ANY($4) ORDER BY up.steps DESC LIMIT 1`,[...args,questionId,PERSON_ORIGINS])).rows[0]?.question;
-/** For a caller that holds the project's writer transaction: the arrows still to be placed under the topic of this question. Null where there are none, or no topic. */
-export async function placesLeft(client:PoolClient,context:ReadContext,questionId:string|null):Promise<PlacesToFill|null>{
+/** By `id/version`, the claims that came in for a question which is not under this one. The first row of a claim says what it came in for; whatever moves it later may do so for another question. What came in for none may belong to any topic. */
+export const elsewhereOf=async(client:Queryable,args:readonly string[],questionId:string):Promise<Set<string>>=>new Set((await client.query<{key:string}>(`WITH RECURSIVE under(id) AS (SELECT $3::text
+    UNION SELECT q.id FROM under JOIN ccl_knowledge_questions q ON q.project_id=$1 AND q.space_id=$2 AND q.question->>'parent'=under.id)
+  SELECT claim_id||'/'||claim_version AS key FROM ccl_knowledge_claim_changes WHERE ${here} AND from_state IS NULL AND question_id IS NOT NULL AND question_id NOT IN(SELECT id FROM under)`,[...args,questionId])).rows.map(row=>row.key));
+/**
+ * For a caller that holds the project's writer transaction: the arrows still to be placed under the topic of this question. Null where there are none, or no topic. `source`: the one that was just worked through; `again`: an answer about its arrows, among others, could not be used.
+ */
+export async function placesLeft(client:PoolClient,context:ReadContext,questionId:string|null,source:Pick<KnowledgeRef,'objectId'|'versionId'>,again:boolean):Promise<PlacesToFill|null>{
   const args=scoped(context),topic=await topicOf(client,args,questionId);if(!topic)return null;
-  const under=new Set((await client.query<{id:string}>(`WITH RECURSIVE under(id) AS (SELECT $3::text UNION SELECT q.id FROM under JOIN ccl_knowledge_questions q ON q.project_id=$1 AND q.space_id=$2 AND q.question->>'parent'=under.id) SELECT id FROM under`,[...args,topic.id])).rows.map(row=>row.id));
-  // The first row of a claim says what it came in for. Whatever moves it later may do so for another question.
-  const cameFor=new Map((await client.query<{key:string;question_id:string|null}>(`SELECT claim_id||'/'||claim_version AS key,question_id FROM ccl_knowledge_claim_changes WHERE ${here} AND from_state IS NULL`,args)).rows.map(row=>[row.key,row.question_id]));
-  const claims=(await ledgerRows(client,context)).filter(({claim})=>claim.kind==='drives').map(({claim})=>({claim,questionId:cameFor.get(`${claim.id}/${claim.version}`)??null}));
   // A row that was refused because both models are of one family names no topic: that is for the owner of the space to put right, and no fault of the arrow.
-  const notes=(await client.query<{note:DigestNote}>(`SELECT note FROM ccl_knowledge_digest_notes WHERE ${here} AND note->>'kind'='not_placed' AND note#>>'{detail,topic}'=$3 ORDER BY seq`,[...args,topic.id])).rows;
-  return placesToFill({topic,claims,faulted:notes.flatMap(({note})=>faultedIn(note)??[]),placements:(await placementHistory(client,args,{questionId:topic.id})).map(({value})=>value),isUnder:id=>under.has(id)});
+  const notes=(await client.query<{note:DigestNote}>(`SELECT note FROM ccl_knowledge_digest_notes WHERE ${here} AND note->>'kind'='not_placed' AND note#>>'{detail,topic}'=$3 ORDER BY seq`,[...args,topic.id])).rows,readers=await readersOfClaims(client,args);
+  return placesToFill({topic,claims:(await ledgerRows(client,context)).map(({claim})=>claim).filter(({kind})=>kind==='drives'),elsewhere:await elsewhereOf(client,args,topic.id),faulted:notes.flatMap(({note})=>faultedIn(note)??[]),
+    placements:(await placementHistory(client,args,{questionId:topic.id})).map(({value})=>value),readersOf:({id,version})=>readers.get(`${id}/${version}`)??[],source,again});
 }
 /** For the same kind of caller. Every row of one placing is written in one moment, and that is no earlier than what is on the ledger already. */
 export async function placeInto(client:PoolClient,context:ReadContext,rows:readonly PlacedRow[],clock:Date):Promise<void>{

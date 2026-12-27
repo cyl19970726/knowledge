@@ -164,12 +164,12 @@ function claimIn(item: Script, round: number): Claim {
     replacedBy: next ? claimRef(next.key) : null, replacedWhy: next?.replaces![1] ?? null, reviewedBy: reviewer, judgedBy: null,
   };
 }
-/** Where two of the lines land, said apart from what their sources call it: one in the whole of the topic, one in a part of it. */
+/** Where two of the lines that point at the topic land in it, said apart from what their sources call it: one in the whole of it, one in a part. */
 const PLACED: [key: string, round: number, where: string, what: string, cause: string][] = [
-  ['worry-topic/1', 2, PLACE_WHOLE, '更多楼开不了', '物业怕出事'], ['water-roof/1', 4, '两个街区', '屋顶用不起来', '水接不上'],
+  ['worry-topic/1', 2, PLACE_WHOLE, '更多楼开不了', '物业怕出事'], ['growers-topic/1', 4, '受访的楼', '更多楼也开起来', '种的人多了'],
 ];
 const placementsIn = (round: number) => PLACED.filter(item => item[1] <= round).map(([key, at, where, what, cause]): Placement =>
-  ({ claim: claimRef(key), questionId: uuid(6, 1), lands: true, where, what, cause, sure: true, by: writer, reviewedBy: reviewer, wrong: null, at: learnedIn(at) }));
+  ({ claim: claimRef(key), questionId: uuid(6, 1), lands: true, where, spot: false, called: null, what, cause, sure: true, by: writer, reviewedBy: reviewer, wrong: null, at: learnedIn(at) }));
 const claimsIn = (round: number) => SCRIPT.filter(item => item.round <= round).map(item => claimIn(item, round));
 /** The claims that lean on one passage now. */
 const leaningOn = (at: string): ClaimRef[] => SCRIPT.filter(item => item.supports.includes(at) && stateIn(item, NOW_ROUND) !== 'replaced').map(item => claimRef(item.key));

@@ -5,8 +5,8 @@ import type {Server} from 'node:http';
 import pg from 'pg';
 import {SourceUpsertSchema,type KnowledgeRef} from '@commerce/knowledge-contracts';
 import {ClaimDraftSchema,EnvelopeV2Schema,QuestionSchema,V2_PORTS,buildDriverMap,type Claim,type ClaimRef,type DriverMap,type Endpoint,type Question} from '@commerce/knowledge-contracts/v2';
-import {claimFingerprint,createClaimApplication,type CapabilityContext,type NamedSubmission,type PlacedRow,type WrittenClaim} from '@commerce/knowledge-application';
-import {createPgClaims,createPgLibrarySources,createPgRounds,createPgSourceRegistry} from '@commerce/knowledge-service-adapter';
+import {claimFingerprint,createClaimApplication,type CapabilityContext,type MapHistory,type NamedSubmission,type PlacedRow,type PlacesToFill,type WrittenClaim} from '@commerce/knowledge-application';
+import {createPgClaims,createPgLibrarySources,createPgMap,createPgRounds,createPgSourceRegistry} from '@commerce/knowledge-service-adapter';
 import {assertKnowledgeWriterAuthority} from '@commerce/knowledge-core/writer-authority';
 import {readTestDatabase} from '../../../scripts/runtime/test-database.mjs';
 import {openEmptyLibrary} from '../../../scripts/runtime/knowledge-empty-library.ts';
@@ -26,6 +26,12 @@ interface Library {clock:{at:number};ask:(text:string,about:string[],from?:'pers
   round:(...drafts:WrittenClaim[])=>Promise<ClaimRef[]>;
   /** What the next rounds say about where their arrows land: a place by the name of the arrow's left end, or null for one that does not land. */
   places:Record<string,string|null|Partial<PlacedRow>>;
+  /** The question that the sources of the next rounds are handed in for, and what was left to place after each of them so far. */
+  under:{questionId:string|null};asked:(PlacesToFill|null)[];
+  /** What the map of this reader is made of. */
+  history:(who:string,questionId:string)=>Promise<MapHistory>;
+  /** One more row on what became of this claim, for the sake of another question, and nothing else changed. */
+  touch:(claim:ClaimRef,questionId:string)=>Promise<void>;
   /** Takes a source back and works everything out again, outside of any round. */
   withdraw:(sourceRef:KnowledgeRef)=>Promise<Claim[]>;
   send:(who:string,name:'map'|'claims'|'questions'|'putQuestion',body:object,options?:{base?:string;space?:string})=>Promise<{status:number;code?:string;data:any}>;
@@ -56,7 +62,7 @@ async function withLibrary(run:(library:Library)=>Promise<void>){
       source:SourceUpsertSchema.parse({externalIdentity:{adapterId:'manual',externalObjectId:createHash('sha256').update(name).digest('hex'),externalVersion:'1'},expectedSourceHead:null,sourceSchemaVersion:'document-text@1',
         contentDigest:createHash('sha256').update(`${name}里的一段。`).digest('hex'),custody:{mode:'managed_copy',text:`${name}里的一段。`},sourceKind:'document',author:null,publisher:name,acquirer:'v2-map-test',publishedAt:hour(-24),obtainedAt:hour(0),
         assertionKind:'source_claim',sourceGroups:[],anchors:[],actualCoverage:[],limitations:['Synthetic test'],rightsPolicyRef:'synthetic-local-only'})},randomUUID(),()=>undefined);
-    let rounds=0;const places:Library['places']={};
+    let rounds=0;const places:Library['places']={},under:Library['under']={questionId:null},asked:Library['asked']=[];
     const fill:Library['fill']=async(sourceRef,count,ended)=>{
       const thing=(index:number)=>index?`合成的东西 ${index}`:'合成的收成',at=(index:number)=>new Date(clock.at+(Math.floor(index*ended/count)+.5)*HOUR).toISOString(),round=(index:number)=>Math.floor(index*ended/count)+1;
       const standing={independent:1,confidence:'low',state:'standing',replacedBy:null,replacedWhy:null,judgedBy:null},reviewed={principalId:'library-reviewer',kind:'agent',model:'claude-haiku-5-5'};
@@ -71,17 +77,21 @@ async function withLibrary(run:(library:Library)=>Promise<void>){
         await client.query('COMMIT');clock.at+=ended*HOUR;
       }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
     };
-    await run({clock,keep,send,fill,places,readOnly:()=>start(false),
+    await run({clock,keep,send,fill,places,under,asked,readOnly:()=>start(false),history:(who,questionId)=>createPgMap(pool).history(context(who),{questionId}),
+      async touch({id,version},questionId){const client=await pool.connect();
+        try{await client.query('BEGIN');await assertKnowledgeWriterAuthority(client,projectId,writerGrant);
+          await client.query(`INSERT INTO ccl_knowledge_claim_changes(project_id,space_id,claim_id,claim_version,at,from_state,standing,question_id) SELECT project_id,space_id,claim_id,claim_version,$3,'standing',standing,$4 FROM ccl_knowledge_claim_changes WHERE claim_id=$1 AND claim_version=$2`,[id,version,now(),questionId]);
+          await client.query('COMMIT');}catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}},
       withdraw:async sourceRef=>{await createPgSourceRegistry(pool,{writerGrant}).revoke(person,sourceRef,1,randomUUID());return createClaimApplication({port:createPgClaims(pool,{writerGrant,now})}).internal.restate(writer);},
       ask:async(text,about,from='person')=>(await good(send('person','putQuestion',{text,parent:null,about:about.map(named),from,why:'synthetic',wrongClaim:null}))).question.id,
       map:async(who,questionId,asOf)=>good(send(who,'map',{questionId,...asOf?{asOf}:{}})),
       async round(...drafts){
-        await store.enqueue(person,{sourceRef:await keep(`合成的由头 ${++rounds}`),questionId:null,leaseId:null});const task=(await store.next(writer))!;assert.equal(task.round,rounds);clock.at+=HOUR;
+        await store.enqueue(person,{sourceRef:await keep(`合成的由头 ${++rounds}`),questionId:under.questionId,leaseId:null});const task=(await store.next(writer))!;assert.equal(task.round,rounds);clock.at+=HOUR;
         const submissions=drafts.map((draft,index):NamedSubmission=>({id:`n${index+1}`,made:{id:draft.replaces?.claim.id??randomUUID(),version:randomUUID()},draft,searchedAgainst:null,reviewedDraft:claimFingerprint(draft,null),
           reviewedBy:{principalId:'library-reviewer',kind:'agent',model:'claude-haiku-5-5'}}));
-        const left=await store.finish(writer,task,{last:true,submissions,notes:[],unfinished:false}),agent=(model:string)=>({principalId:'library-writer',kind:'agent' as const,model});
+        const left=await store.finish(writer,task,{last:true,submissions,notes:[],unfinished:false}),agent=(model:string)=>({principalId:'library-writer',kind:'agent' as const,model});asked.push(left);
         if(left)await store.place(writer,task,{notes:[],rows:left.arrows.flatMap(({claim:{id,version,drives}}):PlacedRow[]=>{const said=places[drives!.from.name];if(said===undefined)return [];const where=typeof said==='string'?said:null;
-          return [{claim:{id,version},questionId:left.topic.id,lands:where!==null,where,what:where&&'合成的事',cause:'合成的缘故',sure:true,by:agent('claude-haiku-5-5'),reviewedBy:agent('claude-sonnet-5-6'),wrong:null,...typeof said==='object'?said:{}}];})});
+          return [{claim:{id,version},questionId:left.topic.id,lands:where!==null,where,spot:false,called:null,what:where&&'合成的事',cause:'合成的缘故',sure:true,by:agent('claude-haiku-5-5'),reviewedBy:agent('claude-sonnet-5-6'),wrong:null,...typeof said==='object'?said:{}}];})});
         clock.at+=HOUR;assert.equal(await store.next(writer),null);clock.at+=HOUR;
         assert.deepEqual((await pool.query('SELECT note FROM ccl_knowledge_digest_notes')).rows,[],'the gate let all of them in');return submissions.map(item=>item.made);
       }});
@@ -121,7 +131,7 @@ dbTest('a source taken back between two rounds shows as a moment of its own, and
   assert.deepEqual([names(await map('person',topicId,hour(3))),names(await map('person',topicId,hour(4)))],[['合成的雨','合成的种子'].sort(),['合成的种子']]);
 }));
 
-dbTest('arrows of other names meet where they were said to land, each reader sees the rows of what they may read, and going back shows none that came later',{timeout:90_000},async()=>withLibrary(async({clock,ask,keep,round,map,places})=>{
+dbTest('arrows of other names meet where they were said to land, each reader sees the rows of what they may read, and going back shows none that came later',{timeout:90_000},async()=>withLibrary(async({clock,ask,keep,round,map,places,asked,history})=>{
   const [open,closed]=[await keep('合成甲刊'),await keep('合成乙刊',{half:false})],topicId=await ask('合成：什么在拖慢新码头？',['合成的新码头']);clock.at+=HOUR;
   const land={lands:true,where:'东湾',what:'合成的事'};Object.assign(places,{合成的吊机坏了:'东湾',合成的焊工返乡:'东湾',合成的新码头用钢:null,合成的缺图纸:{...land,wrong:'不对'},合成的潮位:{...land,sure:false}});
   const [,late]=await round(arrow('合成的吊机坏了','合成的东湾码头装船能力',open),arrow('合成的浓雾','合成的西湾靠泊时间',open));
@@ -130,9 +140,24 @@ dbTest('arrows of other names meet where they were said to land, each reader see
   assert.deepEqual([shape(all),shape(some)],[[['合成的贷款','thing',1],['东湾','place',1],['合成的吊机坏了','thing',2],['合成的焊工返乡','thing',2]],[['合成的贷款','thing',1],['东湾','place',1],['合成的吊机坏了','thing',2]]]);
   assert.deepEqual([all.edges.filter(edge=>edge.to==='place:东湾').length,all.unplaced.some(({id})=>id===late!.id),all.unplaced.length],[2,true,3],'what nobody placed, what was turned down and what somebody was unsure of hangs where it hung before: nowhere');
   assert.deepEqual([shape(await map('person',topicId,hour(3))),stops(all)],[[['东湾','place',1],['合成的吊机坏了','thing',2]],[[4,1],[7,2]].map(([at,number])=>[at!-1,number])]);
+  // Whoever hears nothing of an arrow gets no row about it either. And what is left to place says who hears of what.
+  const rows=async(who:string)=>(await history(who,topicId)).places.map(({value})=>value.claim.id),shut=all.edges.find(edge=>!some.edges.some(({claim})=>claim.id===edge.claim.id))!.claim.id;
+  assert.deepEqual([(await rows('person')).length,(await rows('person')).includes(shut),(await rows('half')).length,(await rows('half')).includes(shut)],[5,true,4,false]);
+  const readers=(claimId:string)=>asked.at(-1)!.arrows.find(({claim})=>claim.id===claimId)!.readers;assert.deepEqual([readers(shut),readers(late!.id)].map(list=>[list.includes('library-writer'),list.includes('synthetic-half')]),[[true,false],[true,true]]);
   // What was not placed the first time is asked about with the next source, and a second topic starts with nothing placed.
   places['合成的浓雾']='西湾';await round();assert.ok((await map('person',topicId)).nodes.some(({name,kind})=>name==='西湾'&&kind==='place'));
   assert.deepEqual((await map('person',await ask('合成：别的题？',['合成的别处']))).nodes.length,1);
+}));
+
+dbTest('an arrow belongs to the topic it first came in for, whatever moves it later, and hangs loose in no other',{timeout:90_000},async()=>withLibrary(async({clock,ask,keep,round,map,under,asked,touch})=>{
+  const sourceRef=await keep('合成甲刊',{half:false}),wharf=await ask('合成：什么在拖慢新码头？',['合成的新码头']),ferry=await ask('合成：什么在推着渡轮？',['合成的渡轮']),loose=async(questionId:string)=>(await map('person',questionId)).unplaced.map(({id})=>id).sort();clock.at+=HOUR;
+  under.questionId=wharf;const [crane]=await round(arrow('合成的吊机坏了','合成的装船能力',sourceRef));under.questionId=ferry;const [oil]=await round(arrow('合成的油价涨了','合成的换电池',sourceRef));under.questionId=null;const [fog]=await round(arrow('合成的浓雾','合成的靠泊时间',sourceRef));
+  const both=[crane!.id,fog!.id].sort(),other=[oil!.id,fog!.id].sort();assert.deepEqual([await loose(wharf),await loose(ferry)],[both,other]);
+  await touch(crane!,ferry);await touch(oil!,wharf);await touch(fog!,ferry);assert.deepEqual([await loose(wharf),await loose(ferry)],[both,other]);
+  const left=()=>asked.at(-1)!.arrows.map(({claim})=>claim.id).sort();under.questionId=ferry;await round();assert.deepEqual(left(),other);under.questionId=wharf;await round();assert.deepEqual([left(),asked.at(-1)!.topic.id],[both,wharf]);
+  // An arrow that leans on what is kept from somebody is kept from them as well.
+  const open=await keep('合成乙刊');under.questionId=wharf;const [,leaning]=await round(arrow('合成的缺图纸','合成的会审',open),arrow('合成的潮位','合成的进港',open,{because:[crane!]}));
+  assert.deepEqual(asked.at(-1)!.arrows.map(({claim,readers,own})=>[claim.id===leaning!.id,readers.includes('synthetic-half'),own]).slice(0,2),[[true,false,false],[false,true,false]]);
 }));
 
 dbTest('only who may read both lists gets a map, of a question that was there, and only where the library may write',{timeout:90_000},async()=>withLibrary(async({clock,ask,map,send,readOnly})=>{

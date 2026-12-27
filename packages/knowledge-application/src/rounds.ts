@@ -166,7 +166,7 @@ export function createRoundRunner(options:{port:RoundPort;digest:ReturnType<type
         try{const at={...writer,scope,purpose:task.purpose},asked=modelsFor(scope,task,halt),{last,submissions,notes,unknowns,unfinished}=await work(at,task,asked);
           lost.throwIfAborted();
           const toFill=await port.finish(at,task,{last,submissions,unfinished,notes:[...notes,...unknowns.map(({text,claim})=>({kind:'unknown' as const,text,detail:{claim}}))]});
-          if(toFill){doing=`Placing the arrows of ${task.job}`;const placed=await placeArrows({writer:at,reviewer,models:asked,toFill});lost.throwIfAborted();await port.place(at,task,placed);}
+          if(toFill){doing=`Placing the arrows of ${task.job}`;const placed=await placeArrows({writer:at,reviewer,models:asked,toFill,unusable:error=>!halt.aborted&&error instanceof KnowledgeError&&howToGiveBack(error)==='again'});lost.throwIfAborted();await port.place(at,task,placed);}
           pauses.delete(key);
         }catch(error){
           const why=howToGiveBack(error);

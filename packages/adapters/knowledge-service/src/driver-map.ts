@@ -1,7 +1,7 @@
 import type {Pool} from 'pg';
 import type {MapPort} from '@commerce/knowledge-application';
 import {arrowHistory,asReader} from './claims.ts';
-import {placementHistory} from './placements.ts';
+import {elsewhereOf,placementHistory} from './placements.ts';
 import {questionHistory} from './questions.ts';
 
 /** Reads the four ledgers in one snapshot. The map is worked out from them each time and kept nowhere. */
@@ -12,6 +12,7 @@ export function createPgMap(pool:Pool):MapPort{
       .map(row=>({round:row.round,startedAt:row.started_at.toISOString(),endedAt:row.ended_at?.toISOString()??null})),
     claims:await arrowHistory(client,args,{asOf,hidden}),
     places:await placementHistory(client,args,{questionId,asOf,hidden}),
+    elsewhere:await elsewhereOf(client,args,questionId),
     questions:await questionHistory(client,args,{questionId,asOf,reader:context.principal.id}),
   }))};
 }

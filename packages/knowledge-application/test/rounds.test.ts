@@ -172,18 +172,24 @@ test('once it is no longer alone it stops at once and writes nothing down, and g
 });
 test('once a source is in, its arrows are placed by one model and checked by another, and counted with the rest of it',async()=>{
   const ref={...scope,domain:'source' as const,objectId:'0',versionId:'v',contentDigest:null},claim={id:'c',version:'v1',text:'缺焊工，拦着青石港的新码头',scope:null,times:{published:null},supports:[{sourceRef:ref,passage:'p1'}],drives:{from:{name:'缺焊工',pageRef:null},to:{name:'青石港的新码头',pageRef:null}}} as never;
-  const toFill:PlacesToFill={topic:{id:'q',text:'什么在拖慢新码头？',about:[]} as never,arrows:[{claim,tried:null}],known:[]};let down:string|null=null;
+  const toFill:PlacesToFill={topic:{id:'q',text:'什么在拖慢新码头？',about:[]} as never,arrows:[{claim,tried:null,readers:['writer'],own:true}],known:[],again:false};let down:string|null=null;
   const models=(begin:BeginCall)=>{const asked=async(step:'place'|'checkPlaces',model:string,value:unknown)=>{const {call,end}=await begin({step,model});if(down)throw failed(down as never);await end({cost:cost(),modelReturned:model});calls.push(call.operationId);return {value,misfits:[],model};};
-    return {place:()=>asked('place','small',[{n:1,lands:true,where:'青石港',what:'停工',cause:'缺焊工',sure:true}]),checkPlaces:()=>asked('checkPlaces','large',[{n:1,ok:true,wrong:null}])};},calls:string[]=[];
+    return {place:()=>asked('place','small',[{n:1,lands:true,where:'青石港',spot:false,called:null,what:'停工',cause:'缺焊工',sure:true}]),checkPlaces:()=>asked('checkPlaces','large',[{n:1,ok:true,called:true,wrong:null}])};},calls:string[]=[];
   const source=async({begin}:{begin:BeginCall})=>{const {end}=await begin({step:'read',model:'small'});await end({cost:cost(),modelReturned:'small'});};
   const {round,log,state}=runner([{}],source as never,{toFill,models});await round.tick();await round.idle();
   assert.deepEqual([log.slice(2),state.begun,calls],[['finish j0/0 last','place j0/0#1','done'],['read small','place small','checkPlaces large'],['j0/0/1/2','j0/0/1/3']]);
-  assert.deepEqual(state.placed,[{claim:{id:'c',version:'v1'},questionId:'q',lands:true,where:'青石港',what:'停工',cause:'缺焊工',sure:true,by:{principalId:'writer',kind:'agent',model:'small'},reviewedBy:{principalId:'reviewer',kind:'agent',model:'large'},wrong:null}]);
+  assert.deepEqual(state.placed,[{claim:{id:'c',version:'v1'},questionId:'q',lands:true,where:'青石港',spot:false,called:null,what:'停工',cause:'缺焊工',sure:true,by:{principalId:'writer',kind:'agent',model:'small'},reviewedBy:{principalId:'reviewer',kind:'agent',model:'large'},wrong:null}]);
   // The claims are in before a model is asked, and the placing is handed back on its own.
   for(const [code,why] of [['MODEL_LOGIN_REQUIRED','later j0/0#1 end'],['PROVIDER_OUTPUT_INVALID','again j0/0#1']] as const){down=code;
     const away=runner([{}],source as never,{toFill,models});const {giveBack}=away.port;away.port.giveBack=async(...given)=>{await giveBack(...given);down=null;};await away.round.tick();await away.round.idle();
     assert.deepEqual(away.log.slice(2,4),['finish j0/0 last',why]);assert.match(away.reports[0]!,/^Placing the arrows of j0 came to nothing/);
     if(why.startsWith('again'))assert.deepEqual(away.log.slice(4),['finish j0/0 last','place j0/0#2','done']);}
+  // The last time an answer is of no use, that is written down and the source is through. A model that cannot be reached is no answer.
+  for(const [code,log] of [['PROVIDER_OUTPUT_INVALID',['place j0/0#1 not_placed','done']],['MODEL_COMMAND_FAILED',['place j0/0#1 not_placed','done']],['MODEL_RATE_LIMITED',['later j0/0#1 end']]] as const){down=code;
+    const last=runner([{}],source as never,{toFill:{...toFill,again:true},models});await last.round.tick();await last.round.idle();assert.deepEqual(last.log.slice(3),log);}
+  // A service that is told to stop has no bad answer to write down.
+  down=null;const cut:ReturnType<typeof runner>=runner([{}],source as never,{toFill:{...toFill,again:true},models:begin=>({place:async()=>{await begin({step:'place',model:'small'});void cut.round.stop();throw failed('MODEL_CALL_STOPPED');}})});
+  await cut.round.tick();await cut.round.idle();assert.deepEqual(cut.log.slice(3),['later j0/0#1']);
 });
 test('a round that cannot hold one part is refused at the start',()=>{
   assert.throws(()=>runner([],undefined,{perRound:CALLS_PER_PART-1}),/at least 14 model calls/);runner([],undefined,{perRound:CALLS_PER_PART});
