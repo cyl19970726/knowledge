@@ -268,7 +268,7 @@ test('the sections of a report only divide its sentences, which keep one order',
     [[['s3', 's4'], ['s2']], 'expected no more, found s2'], [[['s2', 's4', 's3']], 'expected s3, found s4'], [[['s2'], ['s4']], 'expected s3, found s4'], [[['s2', 's3']], 'expected s4, found no more'],
     [[['s2', 's3'], ['s3', 's4']], 'expected s4, found s3'], [[['s9']], 'no sentence s9 on this page'], [[['s4', 's9']], 'no sentence s9 on this page'], [[['s9', 's2']], 'no sentence s9 on this page'],
   ] as const) assert.ok(why(report(bad.map(ids => [...ids])))[0]?.startsWith('sections: ') && why(report(bad.map(ids => [...ids])))[0]!.endsWith(said), JSON.stringify([bad, why(report(bad.map(ids => [...ids])))]));
-  assert.equal(ok(PageDraftSchema, report([[]])), false, 'a heading over nothing');
+  assert.deepEqual(why(report([[]])).map(said => said.split(':')[0]), ['sections.0.sentences'], 'a heading over nothing, and nothing else is wrong');
   assert.equal(ok(PageDraftSchema, { ...report([]), sections: undefined }), false, 'a report without sections says so');
   // The order is that of the page, not that of the numbers.
   assert.deepEqual(why(report([['s1', 's3']], { now: ['s4'], sentences: ['s4', 's1', 's3'].map(id => ({ ...draft.sentences[0]!, id })) })), []);

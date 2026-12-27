@@ -269,8 +269,8 @@ function checkPageBody(page: PageBody, ctx: z.RefinementCtx): void {
     // Both run from the first sentence under a heading to the end of the page.
     const placed = page.sections.flatMap(section => section.sentences), due = ids.slice(Math.max(0, ids.indexOf(placed[0]!)));
     const unknown = placed.find(id => !ids.includes(id)), at = (placed.length > due.length ? placed : due).findIndex((_id, index) => placed[index] !== due[index]);
-    if (unknown) issue(ctx, ['sections'], `There is no sentence ${unknown} on this page`);
-    else if (at >= 0) issue(ctx, ['sections'], `Sections take the sentences in the order of the page and leave none out after the first heading: expected ${due[at] ?? 'no more'}, found ${placed[at] ?? 'no more'}`);
+    if (unknown !== undefined) issue(ctx, ['sections'], `There is no sentence ${unknown} on this page`);
+    else if (placed.length && at >= 0) issue(ctx, ['sections'], `Sections take the sentences in the order of the page and leave none out after the first heading: expected ${due[at] ?? 'no more'}, found ${placed[at] ?? 'no more'}`);
   }
 }
 /** A page before the gate, written inside or, for a report, outside. */

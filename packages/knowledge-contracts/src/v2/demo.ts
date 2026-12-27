@@ -196,7 +196,7 @@ const pages: Page[] = [{
   ],
   sections: [], unknowns: [{ text: gap.text, questionId: gap.id }], answer: claimRef('topic-answer/1'),
 }, {
-  ...published(pageRef('城市屋顶菜园的报告')), kind: 'report', title: '城市屋顶菜园往哪走', identity: { key: '城市屋顶菜园的报告', aliases: [] }, now: ['s1', 's2'],
+  ...published(pageRef('城市屋顶菜园的报告')), kind: 'report', title: '城市屋顶菜园的报告', identity: { key: '城市屋顶菜园的报告', aliases: [] }, now: ['s1', 's2'],
   sentences: [
     { id: 's1', text: '合起来看，眼下最拦着菜园的，是能用的屋顶不够。', cites: [], claim: claimRef('topic-answer/1') },
     { id: 's2', text: '防水排不上，是屋顶不够的一头。', cites: [], claim: claimRef('seal-roof/2') },
@@ -205,7 +205,7 @@ const pages: Page[] = [{
     { id: 's5', text: '物业怕出事，拦着菜园往更多楼里开。', cites: [], claim: claimRef('worry-topic/1') },
     { id: 's6', text: '园艺小组丙说，再带出两支工队，很快就不用排防水。', cites: [cite('brief-november#p2')], claim: null },
   ],
-  sections: [{ title: '什么让它变多', sentences: ['s3'] }, { title: '什么让它变少', sentences: ['s4', 's5'] }, { title: '谁不同意', sentences: ['s6'] }],
+  sections: [{ title: '什么推着它', sentences: ['s3'] }, { title: '什么拦着它', sentences: ['s4', 's5'] }, { title: '谁不同意', sentences: ['s6'] }],
   unknowns: [{ text: gap.text, questionId: gap.id }], answer: null,
 }];
 
