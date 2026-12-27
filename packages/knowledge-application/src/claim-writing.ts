@@ -123,6 +123,8 @@ export function passageNamed(text:string,main:string,desk:Pick<Desk,'text'>):str
 
 /** Two texts are the same when only spaces and full or half width differ. */
 export const plain=(text:string)=>text.replace(/[\uff01-\uffee]+/gu,run=>run.normalize('NFKC')).replace(/\s+/gu,'');
+/** A sentence without its spaces, its punctuation and the word for its kind in front: a full stop more makes no other sentence. What is part of a number stays, so 1.5 is not 15 and -5% is not 5. */
+export const sentenceOf=(text:string)=>plain(text.trim().replace(lead,'')).replace(/(?!(?<=\d)\p{P}\d)(?!\p{Pd}\d)(?![%‰])\p{P}/gu,'');
 /** One sign is in every passage, so it proves nothing. */
 export function quoteIsThere(quote:string,passage:string|undefined):boolean{const wanted=plain(quote);return passage!==undefined&&[...wanted].length>1&&plain(passage).includes(wanted);}
 
