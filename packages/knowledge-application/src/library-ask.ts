@@ -2,7 +2,7 @@ import type {Cost,KnowledgeRef} from '@commerce/knowledge-contracts';
 import {AnswerSchema,type Answer,type Cite,type Claim,type Question,type Source,type V2_PORTS} from '@commerce/knowledge-contracts/v2';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import type {z} from 'zod';
-import {askerOf,clip,countAnswer,flawsOf,placeOf,pointsOf,readReview,rootedSentences,ruleOn,said,wordsIn,type KeptSentence,type Point,type Sentence,type Shown} from './answer-writing.ts';
+import {askerOf,besideIt,clip,countAnswer,flawsOf,placeOf,pointsOf,readReview,rootedSentences,ruleOn,said,wordsIn,type KeptSentence,type Point,type Sentence,type Shown} from './answer-writing.ts';
 import {createDesk,deskSource,passageNamed,plain,type Desk} from './claim-writing.ts';
 import {groundsOf} from './claims.ts';
 import type {ReadContext} from './index.ts';
@@ -20,6 +20,8 @@ export interface AskCall {operationId:string;spaceId:string;lane:Question['lane'
 export interface AskReply {raw:unknown;model:string;cost:Cost}
 /** What the search brought up for one point, as labels on the desk. */
 export interface PointMaterial {point:Point;passages:string[];claims:string[]}
+/** With the forecasts and opinions that others have in the passages it rests on. */
+export interface SentenceToReview extends Sentence {beside:readonly Claim[]}
 export interface ReturnedSentence {sentence:Sentence;problems:string[]}
 interface ToAnswer {question:string;today:string;desk:Desk;points:readonly PointMaterial[]}
 /** The three jobs. Whoever writes and whoever reviews must not be the same model. */
@@ -27,7 +29,7 @@ export interface AnswerModels {
   split(input:{question:string;today:string},call:AskCall):Promise<AskReply>;
   /** With `returned`, only those are written again. */
   write(input:ToAnswer&{returned:readonly ReturnedSentence[]},call:AskCall):Promise<AskReply>;
-  review(input:ToAnswer&{sentences:readonly Sentence[]},call:AskCall):Promise<AskReply>;
+  review(input:ToAnswer&{sentences:readonly SentenceToReview[]},call:AskCall):Promise<AskReply>;
 }
 export interface StoredAnswer {answer:Answer;warnings:string[];
   /** Every source that a model was shown for it. Whoever may no longer read one of them does not get the answer again. */
@@ -149,7 +151,7 @@ export function createLibraryAsk(options:LibraryAskOptions){
         return above?[above,label]:[label];});
       return {point,passages:[...new Set(labels)],claims:told.map(desk.know)};});
     if(untold.size)note(`翻到的判断里有 ${untold.size} 条，靠的原文没能都给模型看，没有用上。`);
-    return {desk,material,read,basis};
+    return {desk,material,read};
   }
 
   async function work(context:CapabilityContext,request:AskRequestV2,id:string,deadline:string,signal:AbortSignal):Promise<StoredAnswer>{
@@ -170,10 +172,9 @@ export function createLibraryAsk(options:LibraryAskOptions){
     const split=await tell(call=>models.split({question,today},call)).catch(orNothing);
     if(split===null)note('拆问题那一步没有拆成，整句当成一点去找。');
     const {points,left,unread}=pointsOf(question,split),byId=new Map(points.map(point=>[point.id,point]));
-    const {desk,material,read,basis}=await layOut(context,points,asOf,Math.min(MAX_BYTES,budget?.maxReadBytes??MAX_BYTES),note);
+    const {desk,material,read}=await layOut(context,points,asOf,Math.min(MAX_BYTES,budget?.maxReadBytes??MAX_BYTES),note);
     const claim=(label:string)=>/^C[1-9]\d*$/.test(label)?desk.claim(label):undefined,labelsFor=new Map(material.map(item=>[item.point.id,item.claims]));
-    const distrusted=(label:string)=>{const named=claim(label),grounds=named&&basis(named)||[];return desk.distrusted(label)||!!grounds.length&&grounds.every(cite=>desk.distrusted(desk.at(cite)??''));};
-    const shown:Shown={text:desk.text,source:desk.source,cite:desk.cite,distrusted,claim,claimsFor:point=>(point===undefined?[...new Set([...labelsFor.values()].flat())]:labelsFor.get(point)??[]).flatMap(label=>claim(label)??[])};
+    const shown:Shown={text:desk.text,source:desk.source,cite:desk.cite,distrusted:desk.distrusted,claim,claimsFor:point=>(point===undefined?[...new Set([...labelsFor.values()].flat())]:labelsFor.get(point)??[]).flatMap(label=>claim(label)??[])};
     const heed=(raw:unknown):void=>{
       const named=(raw as {commandPassages?:unknown}|null)?.commandPassages,texts=(Array.isArray(named)?named:[]).flatMap(item=>said(item)??[]),at=texts.map(text=>passageNamed(text,'',desk));
       desk.distrust(at.flatMap(label=>label??[]));
@@ -182,11 +183,12 @@ export function createLibraryAsk(options:LibraryAskOptions){
     };
 
     const kept:KeptSentence[]=[],ask={question,today,desk,points:material};let review=readReview({verdicts:[],missed:[]}),gone=0;
+    const toReview=(sentences:readonly Sentence[])=>sentences.map(sentence=>({...sentence,beside:besideIt(sentence,shown)}));
     const weigh=(sentences:readonly Sentence[],verdicts:typeof review['verdicts'])=>{
       const again:Sentence[]=[],returned:ReturnedSentence[]=[];
       for(const sentence of sentences){
         const verdict=verdicts.get(sentence.id),ruling=ruleOn(sentence,byId.get(sentence.point)!,verdict,shown);
-        if(ruling.outcome==='keep')kept.push({sentence,full:ruling.full,short:ruling.short});
+        if(ruling.outcome==='keep')kept.push({sentence,full:ruling.full,short:ruling.short,maybeFrom:ruling.maybeFrom});
         // Nothing is wrong with it, only nobody looked: the writer need not touch it.
         else if(!verdict&&!flawsOf(sentence,shown).length)again.push(sentence);
         else returned.push({sentence,problems:ruling.problems});}
@@ -196,7 +198,7 @@ export function createLibraryAsk(options:LibraryAskOptions){
       const written=await tell(call=>models.write({...ask,returned:[]},call));heed(written);
       const {sentences,dropped}=rootedSentences(written,points,shown);gone+=dropped.length;
       if(sentences.length){
-        const first=await tell(call=>models.review({...ask,sentences},call)).catch(orNothing);heed(first);
+        const first=await tell(call=>models.review({...ask,sentences:toReview(sentences)},call)).catch(orNothing);heed(first);
         if(first!==null)review=readReview(first);
         const {again,returned}=weigh(sentences,first===null?new Map():review.verdicts);
         let open=again.length+returned.length;
@@ -212,7 +214,7 @@ export function createLibraryAsk(options:LibraryAskOptions){
               room.set(sentence.point,room.get(sentence.point)!-1);second.push({...sentence,id:`a${sentences.length+second.length+1}`});}
           }
           if(second.length){
-            const raw=await tell(call=>models.review({...ask,sentences:second},call));heed(raw);
+            const raw=await tell(call=>models.review({...ask,sentences:toReview(second)},call));heed(raw);
             const looked=readReview(raw);if(first===null)review=looked;
             const passed=kept.length;weigh(second,looked.verdicts);open-=kept.length-passed;}
         }catch(error){
@@ -222,10 +224,11 @@ export function createLibraryAsk(options:LibraryAskOptions){
         gone+=open;}
     }
     // Found to hold commands only after a sentence had passed.
-    const standing=kept.filter(({sentence})=>![...sentence.at,...sentence.claim?[sentence.claim]:[]].some(distrusted));gone+=kept.length-standing.length;
+    const standing=kept.filter(({sentence})=>!sentence.at.some(desk.distrusted));gone+=kept.length-standing.length;
     if(gone)note(`有 ${gone} 句没有出处，或者没有过审，都删掉了。`);
+    const unsure=standing.flatMap(({sentence,maybeFrom})=>maybeFrom.length?[`“${clip(sentence.text,80)}”引的那一段里有别人的预测或看法（${clip(maybeFrom.join('、'),100)}），审的人说不准这句是不是把它写成了事实。`]:[]);
     const counted=countAnswer({question,points,left,missed:review.missed,unread:unread+review.unread,found:new Set(material.filter(item=>item.passages.length).map(item=>item.point.id)),apart:review.apart,kept:standing,shown,from});
-    return {answer:AnswerSchema.parse({id,question,asOf:asOf??null,...counted,cost:together(costs)}),warnings:[...warnings].slice(0,20).map(text=>clip(text,500)),read};
+    return {answer:AnswerSchema.parse({id,question,asOf:asOf??null,...counted,cost:together(costs)}),warnings:[...unsure,...warnings].slice(0,25).map(text=>clip(text,500)),read};
   }
 
   return async(context:CapabilityContext,request:AskRequestV2,key:string,warn:(text:string)=>void):Promise<Answer>=>{

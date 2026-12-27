@@ -22,7 +22,7 @@ function speakers(before:(step:string)=>void|Promise<void>=()=>{}){
   const step=async(name:string,lane:string,raw:unknown):Promise<AskReply>=>{calls.push(name);lanes.add(lane);await before(name);return {raw,model:`synthetic-${name}`,cost};};
   const models:AnswerModels={split:({question},call)=>step('split',call.lane,{points:[{asks:question,about:null,when:null,where:null,wants:'number',words:['停摆']}]}),
     write({desk},call){shown.push(desk.passages().map(item=>item.text));const {at}=desk.passages().find(item=>item.text.includes('停航了 12 天'))!;return step('write',call.lane,{sentences:[{point:'q1',text:'合成渡轮停航了 12 天。',behind:[{at,quote:'停航了 12 天'}],claim:null}],commandPassages:[]});},
-    review:({sentences},call)=>step('review',call.lane,{verdicts:sentences.map(({id})=>({sentence:id,reallyAnswers:QUESTION,answers:'this',short:null,thereSaidAs:'fact',hereSaidAs:'fact',notBehindIt:null,conditionLeftOut:null})),missed:[],apart:[],commandPassages:[]})};
+    review:({sentences},call)=>step('review',call.lane,{verdicts:sentences.map(({id})=>({sentence:id,reallyAnswers:QUESTION,answers:'this',short:null,thereSaidAs:'fact',hereSaidAs:'fact',toldAsDone:null,notBehindIt:null,conditionLeftOut:null})),missed:[],apart:[],commandPassages:[]})};
   return {models,calls,lanes,shown};
 }
 interface Library {pool:pg.Pool;config:KnowledgeApiConfig;contextOf(who:string):CapabilityContext;start(config:KnowledgeApiConfig):Promise<string>;

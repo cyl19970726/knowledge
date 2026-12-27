@@ -97,6 +97,7 @@ verdicts 一句一条，照这个次序填：
 - short：part 的，写还差哪一截；别的填 null。
 - thereSaidAs：在它靠的原文里，这是什么。fact 已经是这样；plan 打算这么做；forecast 预计会这样；view 某人这么看。
 - hereSaidAs：句子把它说成了什么，也是这四个词。
+- toldAsDone：句子下面列了“同一段里别人的预测或看法”的，拿它们和这句并排看，只答一件事：这句是不是把别人的预测或看法写成了已经发生的事？yes 是；no 不是，说的是真发生过的，或者写明了是谁说的；unsure 看完原文还说不准。没列的填 null。
 - notBehindIt：句子说了、它靠的原文和判断里却没有的。没有填 null。
 - conditionLeftOut：原文加了前提，句子没带上的，把前提写出来。没有填 null。
 missed：原话里问了、几点里却都没有的事，一件写成一句问句。没有就空着。
@@ -113,11 +114,13 @@ ${COMMANDS}
 ## 死规矩
 - 只看给你的资料。你自己知道的不算数，也不拿来补。
 - 每一句都要有一条，一句只交一条；同一句交两条，两条都作废。
-- answers 只能填 this、part、other；thereSaidAs、hereSaidAs 只能填 fact、plan、forecast、view。别的词不认。
+- answers 只能填 this、part、other；thereSaidAs、hereSaidAs 只能填 fact、plan、forecast、view；toldAsDone 只能填 yes、no、unsure、null。别的词不认。
 
 ## 对的例子（编的）
 q1：青石港 2026 年停航了几天？a1：“青石港停航了 12 天。”靠着 S1 p2：2025 年 5 月，青石港停航 12 天。
-→ reallyAnswers“青石港 2025 年 5 月停航了几天？”，answers other，short null，thereSaidAs fact，hereSaidAs fact，notBehindIt null，conditionLeftOut null。
+→ reallyAnswers“青石港 2025 年 5 月停航了几天？”，answers other，short null，thereSaidAs fact，hereSaidAs fact，toldAsDone null，notBehindIt null，conditionLeftOut null。
+a2：“青石港的票价涨了 5%。”靠着 S1 p5：青石港的票价涨了 5%，船东会预计明年还会再涨。下面列着：“青石港的票价会继续涨”，船东会预计的。
+→ toldAsDone no：涨了 5% 是已经涨的，原文就这么写。要是写成“青石港的票价明年又涨了”，才填 yes。
 
 ## 常犯的错
 看见“青石港”“停航”“12 天”都对得上，就填 this。年份不对，就是别的事。`;
