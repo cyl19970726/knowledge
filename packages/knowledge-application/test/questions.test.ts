@@ -135,7 +135,7 @@ test('two rounds in a row without anything new lower a question by one step, and
   assert.deepEqual(dry,{dryRounds:0,impactWas:3,passedBy:{乙:'cannot_do'}},'once it comes back everybody looks again, but for whoever cannot');
   assert.deepEqual(comeBack(question,dry),{question:{...question,state:'waiting',impact:3},dryRounds:0,impactWas:null,passedBy:{乙:'cannot_do'}},'something new, and it is worth again what it was worth at first');
   // One that began at the lowest has no step to go down.
-  question={...make('unknown'),impact:1};dry={dryRounds:0,impactWas:null,passedBy:{}};assert.deepEqual([round(false),round(false),dry.impactWas],[[1,1,'waiting'],[1,0,'parked'],1]);
+  question={...make('unknown'),impact:1};dry={dryRounds:0,impactWas:null,passedBy:{甲:'not_found',乙:'cannot_do'}};assert.deepEqual([round(false),round(false),dry],[[1,1,'waiting'],[1,0,'parked'],{dryRounds:0,impactWas:1,passedBy:{乙:'cannot_do'}}]);
   for(const state of ['answered','digesting','taken'] as const)assert.equal(comeBack({...question,state,lease:state==='taken'?lease:null},dry).question.state,state,'only one that was put aside moves');
   assert.deepEqual([...['person','chat','disputed','expired','forecast_due','unknown','empty_cell'] as const].map(asksInEarnest),[true,true,true,true,true,false,false]);
 });
