@@ -18,5 +18,10 @@ export interface SourcePassagePort {
   passage(context:ReadContext,sourceRef:KnowledgeRef,id:string):Promise<SourcePassage|null>;
   passages(context:ReadContext,sourceRef:KnowledgeRef):Promise<SourcePassage[]|null>;
 }
+/** Kept apart from the search above, so that nobody takes a title for something that a source says. */
+export interface SourceTitlePort {
+  /** Sources outside `except` whose given title has a word of the query. The first passage stands for each of them. */
+  searchTitles(context:ReadContext,query:string,limit:number,except:readonly KnowledgeRef[]):Promise<PassageHit[]>;
+}
 
 export * from './source-features.ts';

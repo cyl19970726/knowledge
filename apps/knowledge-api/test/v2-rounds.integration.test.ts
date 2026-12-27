@@ -82,7 +82,7 @@ const withLibrary=(script:ReturnType<typeof scripted>|null,run:(library:Library)
     ask:async(text='合成的问题？',over={})=>(await good(send('person','putQuestion',{text,parent:null,about:[],from:'person',why:'synthetic',wrongClaim:null,...over}))).question.id,
     claims:async(who='person')=>(await good(send(who,'claims',{purpose,limit:200}))).claims,rounds:async(questionId,who='person')=>(await good(send(who,'rounds',{questionId,limit:100}))).rounds,left:async(questionId,who='person')=>(await good(send(who,'rounds',{questionId,limit:1}))).unfinished,
     port:(limits={})=>createPgRounds(pool,{writerGrant,now:()=>new Date(clock.at),realNow:()=>real.at,rules:{...DEFAULT_RULES,limits:{...DEFAULT_RULES.limits,...limits}}}),
-    keep:(text,who=context('person'))=>createPgLibrarySources(pool,{writerGrant,readerIds}).put(who,{title:'合成',source:upsert(text,'合成周刊'),features:{},questionId:null,leaseId:null},randomUUID())});
+    keep:(text,who=context('person'))=>createPgLibrarySources(pool,{writerGrant,readerIds}).put(who,{title:'合成',source:upsert(text,'合成周刊'),features:{},questionId:null,leaseId:null},randomUUID(),()=>undefined)});
   }finally{await api.rounds?.stop();await new Promise(resolve=>server.close(resolve));}
 });
 const brief=(claim:Claim)=>[claim.text,claim.state,claim.independent,claim.supports.length,claim.opposes.length,claim.replaces?.why??null];

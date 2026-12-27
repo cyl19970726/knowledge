@@ -1,7 +1,7 @@
 import type {Pool,PoolClient} from 'pg';
 import type {KnowledgeRef,SourceUpsert} from '@commerce/knowledge-contracts';
 import type {Question} from '@commerce/knowledge-contracts/v2';
-import {UNDECLARED,fillKnown,firstFeatures,leaseHolds,reportedFeatures,sameSource,sameWithoutVersion,type CapabilityContext,type LibrarySourcePort,type SourcePutBack} from '@commerce/knowledge-application';
+import {UNDECLARED,fillKnown,firstFeatures,leaseHolds,reportedFeatures,sameSource,sameWithoutVersion,warnOfUnsaved,type CapabilityContext,type LibrarySourcePort,type SourcePutBack} from '@commerce/knowledge-application';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import type {KnowledgeWriterGrant} from '@commerce/knowledge-core/writer-authority';
 import {readableSource} from './passages.ts';
@@ -39,16 +39,16 @@ async function storedVersion(client:PoolClient,{scope,principal}:CapabilityConte
   return refOf(named);
 }
 export function createPgLibrarySources(pool:Pool,options:{writerGrant:KnowledgeWriterGrant;readerIds?:readonly string[];realNow?:()=>number}):LibrarySourcePort{return{
-  put:(context,input,key)=>capabilityTransaction(pool,context,'sources:put-back',key,input,options.writerGrant,async(client,id)=>{
+  put:(context,input,key,warn)=>capabilityTransaction(pool,context,'sources:put-back',key,input,options.writerGrant,async(client,id)=>{
     await assertQuestion(client,context,input,new Date(options.realNow?.()??Date.now()));
     const there=await storedVersion(client,context,input.source),ref=there??(await upsertSourceInTransaction(client,context,input.source,id,options)).ref;
     // Who names no version has not seen what is there by now, so what somebody put right stays.
     const held=await storedFeatures(client,ref),seen=there===null||input.source.expectedSourceHead!==null;
-    const {payload,text}=await readableSource(client,context,ref);
+    const {payload,text}=await readableSource(client,context,ref);warnOfUnsaved(payload,input.source,warn);
     const known={...reportedFeatures(input.source),...input.features};
     const {features,kept}=fillKnown(held??{features:firstFeatures(payload,text,UNDECLARED),proposedBy:{}},known,context.principal,seen);
     const filled=Object.keys(known).filter(name=>!kept.includes(name));
     await storeSourceFeatures(client,ref,features,Object.fromEntries(filled.map(name=>[name,context.principal.id])),seen?input.title:held?.title??input.title);
     return ref;
-  },async(ref,client)=>{await readableSource(client,context,ref);}),
+  },async(ref,client)=>{warnOfUnsaved((await readableSource(client,context,ref)).payload,input.source,warn);}),
 };}
