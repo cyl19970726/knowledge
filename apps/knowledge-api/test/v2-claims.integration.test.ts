@@ -290,7 +290,9 @@ dbTest('a source says which claims lean on each passage, and a person can point 
   for(const claim of [{id:next.id,version:randomUUID()},refOf(both)])assert.equal((await send('library-person','putQuestion',wrong(claim))).body.code,'CLAIM_UNKNOWN','a claim this person cannot read is not there for them');
   const asked=(await send('library-person','putQuestion',wrong(refOf(next)))).body.data;
   assert.deepEqual([asked.merged,asked.question.lane,asked.question.wrongClaim],[false,'fix',refOf(next)]);
-  assert.equal((await send('library-person','putQuestion',wrong(refOf(next)))).body.data.merged,true);
+  for(const from of ['person','chat'])assert.deepEqual((await send('library-person','putQuestion',{...wrong(refOf(next)),from})).body.data,{merged:true,question:asked.question},'said again of the same claim');
+  const reader=await book.publish(draftOf('合成另一句',[at(source)])),another=(await send('library-person','putQuestion',wrong(refOf(reader)))).body.data;
+  assert.deepEqual([another.merged,another.question.id===asked.question.id],[false,false],'the same words about another claim are another question');
   const {assignment}=(await send('library-writer','takeQuestion',{taker:'合成的手',can:['find_sources'],leaseSeconds:600})).body.data;
   assert.deepEqual([assignment.question.id,assignment.known],[asked.question.id,[{text:'合成底改',claim:refOf(next),pageRef:null}]]);
   await pool.query('ALTER TABLE ccl_knowledge_claims RENAME TO synthetic_no_claims');

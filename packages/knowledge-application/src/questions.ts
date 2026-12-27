@@ -100,7 +100,9 @@ export function createQuestionApplication(options:{port:QuestionPort;rules?:Rule
   /** The page as it stands now, under the rights of a page read; null when this reader gets none. */
   readPage:(context:ReadContext,pageRef:KnowledgeRef)=>Promise<{ref:KnowledgeRef;title:string;body:string}|null>;
   /** What a claim says; null when it is not there, or not for this reader. */
-  readClaim:(context:ReadContext,claim:ClaimRef)=>Promise<{text:string}|null>}){
+  readClaim:(context:ReadContext,claim:ClaimRef)=>Promise<{text:string}|null>;
+  /** Told when one of these reads broke: the question still goes out, so nobody else would hear of it. */
+  onUnread?:(questionId:string,error:unknown)=>void}){
   const {port}=options,{selfQuestionsPerRound:perRound,modelCallsPerRound,secondsPerCall}=(options.rules??DEFAULT_RULES).limits;
   /** No round can take longer than all its calls at full length. Whoever digests longer than that has died. */
   const digestSeconds=modelCallsPerRound*secondsPerCall;
@@ -116,9 +118,10 @@ export function createQuestionApplication(options:{port:QuestionPort;rules?:Rule
     if(!taken)return {assignment:null};
     const {question,lease}=taken;
     // From here on the question is out under this lease, so nothing that goes wrong may keep it from whoever took it.
-    const page=question.pageRef&&await options.readPage(context,question.pageRef).catch(()=>null);
+    const unread=(error:unknown)=>{options.onUnread?.(question.id,error);return null;};
+    const page=question.pageRef&&await options.readPage(context,question.pageRef).catch(unread);
     if(question.pageRef&&!page)warn('这道题挂在一张页上，这次没读到那张页，所以“已经知道的”里没有它。');
-    const wrong=question.wrongClaim&&await options.readClaim(context,question.wrongClaim).catch(()=>null);
+    const wrong=question.wrongClaim&&await options.readClaim(context,question.wrongClaim).catch(unread);
     if(question.wrongClaim&&!wrong)warn('这道题指着一句判断说不对，这次没读到那句，所以“已经知道的”里没有它。');
     const known:Assignment['known']=[...wrong?[{text:excerpt(wrong.text,KNOWN_CHARS),claim:question.wrongClaim,pageRef:null}]:[],
       ...page?[{text:excerpt(`${page.title}\n\n${page.body}`,KNOWN_CHARS),claim:null,pageRef:page.ref}]:[]];

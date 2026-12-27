@@ -5,7 +5,7 @@ import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {SourceUpsertSchema,type SourceUpsert} from '@commerce/knowledge-contracts';
 import {PutBackRequestSchema,PutBackResultSchema,type PutBackRequest,type Source,type SourceFeatures} from '@commerce/knowledge-contracts/v2';
 import {createPutBack,createReadSource,fillKnown,leaseHolds,sameSource,sameWithoutVersion,type LibrarySourcePort,type OnStored,type SourcePutBack} from '../src/library-sources.ts';
-import {UNDECLARED,firstFeatures,type FeatureAuthor} from '../src/source-features.ts';
+import {applyFeatures,UNDECLARED,firstFeatures,type FeatureAuthor} from '../src/source-features.ts';
 import type {Principal} from '../src/index.ts';
 import {createSourceApplication,type CapabilityContext} from '../src/sources.ts';
 
@@ -50,6 +50,10 @@ test('handing a source in again changes no cell that somebody else filled, unles
   // A person who sends a source again does not undo what another person settled, not even a cell settled as empty.
   const second=fillKnown({features:{...held.features,publisher:null},proposedBy:held.proposedBy},known,who('second person',{kind:'human',model:null}));
   assert.deepEqual([second.kept,second.features.publisher,second.features.kind],[['publisher'],null,'data']);
+  // Who has not seen what is there fills what is open, and takes back nothing, not even their own word.
+  const half={features:{...held.features,side:null},proposedBy:held.proposedBy},ownWord=applyFeatures(half.features,{side:null},{model:'model-a'});
+  for(const sender of [agent,person,service]){const {features,kept}=fillKnown({...half,features:ownWord.features},{kind:'data',side:'合成的新立场'},sender,false);
+    assert.deepEqual([features.kind,features.side,kept],[held.features.kind,'合成的新立场',['kind']],sender.id);}
   // What a model left empty is still open, what a person left empty is settled.
   const empty={features:{...held.features,side:null},proposedBy:held.proposedBy};assert.equal(fillKnown(empty,{side:'合成的新立场'},agent).features.side,'合成的新立场');
   const {side:_side,...none}=held.features.by;assert.deepEqual(fillKnown({features:{...held.features,side:null,by:none},proposedBy:{side:'person'}},{side:'合成的新立场'},agent).kept,['side']);
