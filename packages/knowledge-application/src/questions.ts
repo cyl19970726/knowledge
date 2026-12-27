@@ -103,17 +103,19 @@ export const OWN_WAITING=30;
 /** Longer than this it is no question any more. */
 export const DOUBT_CHARS=200;
 /**
- * Anything that may be an address, once full width is made half: with `://`, a domain or a host with its port without it, an IP, anything with an `@`. It takes many a harmless
+ * Anything that may be an address, once full width is made half: two slashes, a domain in any script, a host with its port, an IP, anything with an `@`. It takes many a harmless
  * word for one, such as Node.js; the question is then not asked, and stays a note.
  */
-const ADDRESS=/:\/\/|@|[\p{L}\p{N}]\.(?:(?:(?!\p{Script=Han})\p{L}){2}|中国|中國|公司|网络|網絡)|[a-z\d]。[a-z]{2}|(?<!\d)\d{1,3}(?:\.\d{1,3}){3}|::|(?:[\da-f]{1,4}:){3}|[a-z][a-z\d-]*:\d\d/iu;
+const ADDRESS=/\/\/|\\\\|@|localhost|[a-z]:\/|\p{L}\p{M}*\.(?:\p{M}*\p{L}){2}|\p{N}\.(?:(?:(?!\p{Script=Han})\p{L}){2}|中国|中國|公司|网络|網絡)|[\p{L}\p{M}\p{N}]。(?:(?!\p{Script=Han})\p{L}){2}|(?<!\d)\d{1,3}(?:\.\d{1,3}){3}|::|(?:[\da-f]{1,4}:){3}|[a-z][a-z\d-]*:\d\d/iu;
+/** What nobody sees may stand in the middle of an address and keep it from being known for one. */
+const HIDDEN=/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2028\u2029]/u;
 /**
  * What the writer of a claim left open, as a question of the library's own; null when it does not read as one. Nobody has checked these words, and they go to somebody who
  * acts on them, so they have to be one short line that ends with a question mark, with nothing in it that may be an address or cannot be seen. Of an arrow it is about both ends, so that a map has a place for it.
  */
 export function doubtSeed({text,parent,claim,sourceRef,drives}:{text:string;parent:string|null;drives:Pick<NonNullable<Claim['drives']>,'from'|'to'>|null|undefined}&NonNullable<Question['cameFrom']>):QuestionSeed|null{
   const words=text.trim();
-  if(words.length>DOUBT_CHARS||/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(words)||ADDRESS.test(words.normalize('NFKC'))||!/\p{L}.*[?？][\s"'”’」』）)\]】》〉]*$/u.test(words))return null;
+  if(words.length>DOUBT_CHARS||HIDDEN.test(words)||ADDRESS.test(words.normalize('NFKC'))||!/\p{L}.*[?？][\s"'”’」』）)\]】》〉]*$/u.test(words))return null;
   return {text:words,parent,about:drives?[drives.from,drives.to]:[],from:'unknown',why:'消化一份原件时，写判断的人留下的：资料里没说清。',cameFrom:{claim,sourceRef}};
 }
 /**

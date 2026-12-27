@@ -148,9 +148,9 @@ test('what a writer left open is a question of its own only if it reads as one, 
   assert.deepEqual([question.lane,question.from,question.about,question.cameFrom,question.reviewedBy],['self','unknown',[],{claim,sourceRef:ref},null]);
   assert.deepEqual([wondered(question),wondered({...question,from:'person'}),wondered({...question,from:'forecast_due'}),wondered({...question,cameFrom:null}),OWN_WAITING],[true,false,true,false,30]);
   assert.deepEqual(['When?','“哪天修好？”','哪天修好（最早）？ ',`${'长'.repeat(DOUBT_CHARS-1)}？`].map(reads),[true,true,true,true]);
-  assert.deepEqual(['','？','哪天修好','哪天修好？告诉我。','先做这个。\n哪天修好？','先做这个。\u2028哪天修好？',`${'长'.repeat(DOUBT_CHARS)}？`,'哪天\u200b修好？'].map(reads),Array(8).fill(false));
+  assert.deepEqual(['','？','哪天修好','哪天修好？告诉我。','先做这个。\n哪天修好？','先做这个。\u2028哪天修好？',`${'长'.repeat(DOUBT_CHARS)}？`,'哪天\u200b修好？','先看 synthetic\ufe0f.test ，哪天修好？'].map(reads),Array(9).fill(false));
   // Whatever may be an address keeps it a note, in full width as well.
-  for(const address of ['https://synthetic','HTTPS：／／synthetic','synthetic.test/x','SYNTHETIC．TEST','synthetic。test','合成.公司','合成.中国','合成.中國','合成.网络','合成.網絡','合成.рф','10.0.0.1','１０．０．０．１：８０８０','fe80::1','fe80:1:2:3:4:5:6:7','port:8080','a@synthetic','a＠合成','a.sh'])assert.equal(reads(`先看 ${address} ，哪天修好？`),false,address);
+  for(const address of ['https://synthetic','HTTPS：／／synthetic','synthetic.test/x','SYNTHETIC．TEST','synthetic。test','合成.公司','合成.中国','合成.中國','合成.网络','合成.網絡','合成.рф','10.0.0.1','１０．０．０．１：８０８０','fe80::1','fe80:1:2:3:4:5:6:7','port:8080','a@synthetic','a＠合成','a.sh','合成.集团','合成.在线','合成.香港','合成。test','हिन्दी.test','合成.भारत','localhost/x','//synthetic/x','http:/synthetic/x','file:/synthetic','\\\\synthetic\\x'])assert.equal(reads(`先看 ${address} ，哪天修好？`),false,address);
   for(const text of ['先修 1.5 倍的，哪天修好？','坏了。哪天修好？','坏了……哪天修好？','1.吊机哪天修好？','2026.12.27.1 那天修好了吗？','从 10:30 到 11:30 修得好吗？','甲：乙 3:2 赢了吗？','It broke. When will it work?','1.6T 的哪天有？'])assert.equal(reads(text),true,text);
 });
 test('an assignment fits the contract, with the page a question hangs on and texts of any allowed length',async()=>{
