@@ -1,0 +1,109 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash,randomUUID} from 'node:crypto';
+import type {Server} from 'node:http';
+import pg from 'pg';
+import {SourceUpsertSchema,type KnowledgeRef} from '@commerce/knowledge-contracts';
+import {EnvelopeV2Schema,V2_PORTS,buildDriverMap,type Claim,type ClaimRef,type DriverMap,type Endpoint,type Question} from '@commerce/knowledge-contracts/v2';
+import {claimFingerprint,createClaimApplication,type CapabilityContext,type NamedSubmission,type WrittenClaim} from '@commerce/knowledge-application';
+import {createPgClaims,createPgLibrarySources,createPgRounds,createPgSourceRegistry} from '@commerce/knowledge-service-adapter';
+import {readTestDatabase} from '../../../scripts/runtime/test-database.mjs';
+import {openEmptyLibrary} from '../../../scripts/runtime/knowledge-empty-library.ts';
+import {createKnowledgeApi,tokenSha256,type ApiPrincipal} from '../src/index.ts';
+
+/** Engineering only: every text and name is synthetic, no model is asked, every schema is disposable. */
+const url=readTestDatabase(),dbTest=url?test:test.skip,purpose='exploration_reading',T0=Date.parse('2026-05-20T08:00:00.000Z'),HOUR=3_600_000;
+const hour=(hours:number)=>new Date(T0+hours*HOUR).toISOString(),named=(name:string):Endpoint=>({name,pageRef:null});
+/** `from` pushes `to`, and the first passage of the source says so. */
+function arrow(from:string,to:string,sourceRef:KnowledgeRef,over:Partial<WrittenClaim>={},weight:1|2|3=2):WrittenClaim{
+  const said={sourceRef,passage:'p1'};
+  return {text:`合成：${from}推着${to}，分量 ${weight}`,kind:'drives',times:{happened:null,published:null,due:null},supports:[said],opposes:[],because:[],angles:[],scope:null,replaces:null,
+    proposedBy:{principalId:'library-writer',kind:'agent',model:'claude-sonnet-5-6'},drives:{from:named(from),to:named(to),direction:'pushes',weight,statedIn:[said]},...over};
+}
+interface Library {clock:{at:number};ask:(text:string,about:string[],from?:'person'|'unknown')=>Promise<string>;keep:(name:string,options?:{half:boolean})=>Promise<KnowledgeRef>;
+  /** One round of three hours: the claims go in after the first, it ends after the second. Gives the names under which they went in. */
+  round:(...drafts:WrittenClaim[])=>Promise<ClaimRef[]>;
+  /** Takes a source back and works everything out again, outside of any round. */
+  withdraw:(sourceRef:KnowledgeRef)=>Promise<Claim[]>;
+  send:(who:string,name:'map'|'claims'|'questions'|'putQuestion',body:object,options?:{base?:string;space?:string})=>Promise<{status:number;code?:string;data:any}>;
+  map:(who:string,questionId:string,asOf?:string)=>Promise<DriverMap>;readOnly:()=>Promise<string>}
+/** `half` is no reader of the sources that are kept from it; `blind` may read claims but no questions. */
+async function withLibrary(run:(library:Library)=>Promise<void>){
+  const admin=new pg.Pool({connectionString:url!,max:2}),schema=`v2_map_${randomUUID().replaceAll('-','')}`;
+  await admin.query(`CREATE SCHEMA "${schema}"`);const pool=new pg.Pool({connectionString:url!,max:10,options:`-c search_path=${schema}`}),servers:Server[]=[];
+  try{
+    const clock={at:T0},now=()=>new Date(clock.at),library=await openEmptyLibrary(pool,{now}),{projectId,spaceId}=library,writerGrant=library.api.writerGrant!,tokens:Record<string,string>={...library.tokens};
+    const guest=(name:string,actions:string[]):ApiPrincipal=>{tokens[name]=`synthetic-${randomUUID()}`;
+      return {tokenSha256:tokenSha256(tokens[name]!),principal:{id:`synthetic-${name}`,clientInstallationId:`synthetic-${name}`,projectId,spaceIds:[spaceId],purposes:[purpose],actor:{kind:'human',model:null}},capabilities:{actions,adapterIds:[],rightsPolicyIds:[]}};};
+    const principals=[...library.api.principals!,guest('half',['claims:read','questions:read']),guest('blind',['claims:read'])],everybody=principals.map(entry=>entry.principal.id);
+    const start=async(writable:boolean)=>{const api=await createKnowledgeApi(writable?{...library.api,principals,port:0}:{pool,principals,port:0}),server=await api.listen();servers.push(server);
+      const address=server.address();assert.ok(address&&typeof address!=='string');return `http://127.0.0.1:${address.port}`;};
+    const home=await start(true),context=(who:string):CapabilityContext=>{const entry=principals.find(item=>item.tokenSha256===tokenSha256(tokens[who]!))!;
+      return {scope:{projectId,spaceId},principal:entry.principal,purpose,authorization:entry.capabilities};};
+    const send:Library['send']=async(who,name,body,{base=home,space=spaceId}={})=>{
+      const response=await fetch(`${base}/api/v2/projects/${projectId}/spaces/${space}/knowledge${V2_PORTS[name].path}`,{method:'POST',
+        headers:{authorization:`Bearer ${tokens[who]}`,'content-type':'application/json','idempotency-key':randomUUID()},body:JSON.stringify(body)});
+      const answer:any=response.headers.get('content-type')?.includes('json')?await response.json():{};
+      return {status:response.status,code:answer.code,data:response.ok?EnvelopeV2Schema(V2_PORTS[name].result).parse(answer).data:null};};
+    const good=async(answer:ReturnType<Library['send']>)=>{const {status,code,data}=await answer;assert.equal(status,200,code);return data;};
+    const store=createPgRounds(pool,{writerGrant,now}),writer=context('writer'),person=context('person');
+    const keep:Library['keep']=(name,{half}={half:true})=>createPgLibrarySources(pool,{writerGrant,readerIds:everybody.filter(id=>half||id!=='synthetic-half')}).put(person,{title:name,features:{},questionId:null,leaseId:null,
+      source:SourceUpsertSchema.parse({externalIdentity:{adapterId:'manual',externalObjectId:createHash('sha256').update(name).digest('hex'),externalVersion:'1'},expectedSourceHead:null,sourceSchemaVersion:'document-text@1',
+        contentDigest:createHash('sha256').update(`${name}里的一段。`).digest('hex'),custody:{mode:'managed_copy',text:`${name}里的一段。`},sourceKind:'document',author:null,publisher:name,acquirer:'v2-map-test',publishedAt:hour(-24),obtainedAt:hour(0),
+        assertionKind:'source_claim',sourceGroups:[],anchors:[],actualCoverage:[],limitations:['Synthetic test'],rightsPolicyRef:'synthetic-local-only'})},randomUUID(),()=>undefined);
+    let rounds=0;
+    await run({clock,keep,send,readOnly:()=>start(false),
+      withdraw:async sourceRef=>{await createPgSourceRegistry(pool,{writerGrant}).revoke(person,sourceRef,1,randomUUID());return createClaimApplication({port:createPgClaims(pool,{writerGrant,now})}).internal.restate(writer);},
+      ask:async(text,about,from='person')=>(await good(send('person','putQuestion',{text,parent:null,about:about.map(named),from,why:'synthetic',wrongClaim:null}))).question.id,
+      map:async(who,questionId,asOf)=>good(send(who,'map',{questionId,...asOf?{asOf}:{}})),
+      async round(...drafts){
+        await store.enqueue(person,{sourceRef:await keep(`合成的由头 ${++rounds}`),questionId:null,leaseId:null});const task=(await store.next(writer))!;assert.equal(task.round,rounds);clock.at+=HOUR;
+        const submissions=drafts.map((draft,index):NamedSubmission=>({id:`n${index+1}`,made:{id:draft.replaces?.claim.id??randomUUID(),version:randomUUID()},draft,searchedAgainst:null,reviewedDraft:claimFingerprint(draft,null),
+          reviewedBy:{principalId:'library-reviewer',kind:'agent',model:'claude-haiku-5-5'}}));
+        await store.finish(writer,task,{last:true,submissions,notes:[],unfinished:false});clock.at+=HOUR;assert.equal(await store.next(writer),null);clock.at+=HOUR;
+        assert.deepEqual((await pool.query('SELECT note FROM ccl_knowledge_digest_notes')).rows,[],'the gate let all of them in');return submissions.map(item=>item.made);
+      }});
+  }finally{for(const server of servers)await new Promise(resolve=>server.close(resolve));await pool.end();await admin.query(`DROP SCHEMA "${schema}" CASCADE`);await admin.end();}
+}
+const names=(map:DriverMap)=>map.nodes.slice(1).map(node=>node.name).sort(),stops=(map:DriverMap)=>map.goBackTo.map(stop=>[(Date.parse(stop.asOf)-T0)/HOUR,stop.round]);
+
+dbTest('the map is what the two lists give, for each reader, now and at every moment it offers',{timeout:90_000},async()=>withLibrary(async({clock,ask,keep,round,map,send})=>{
+  const [open,closed]=[await keep('合成甲刊'),await keep('合成乙刊',{half:false})],topicId=await ask('合成：收成往哪走？',['合成的收成']);clock.at+=HOUR;
+  const [rain]=await round(arrow('合成的雨','合成的收成',open));await round();
+  await ask('合成：雨从哪来？',['合成的雨'],'unknown');await ask('合成：不相干的缺口？',[],'unknown');
+  // The second arrow is from a source that is kept from `half`, and the third leans on it.
+  const [,seed]=await round(arrow('合成的雨','合成的收成',open,{replaces:{claim:rain!,why:'was_wrong'}},3),arrow('合成的种子','合成的雨',closed));
+  const [person]=await round(arrow('合成的人','合成的收成',open,{because:[seed!]}));
+  const [all,some]=[await map('person',topicId),await map('half',topicId)];
+  assert.deepEqual([all.round,all.asOf,names(all),stops(all)],[4,hour(13),['合成的雨','合成的种子','合成的人','合成：雨从哪来？'].sort(),[[3,1],[9,3],[12,4]]]);
+  assert.deepEqual([some.round,names(some),stops(some)],[4,['合成的雨','合成：雨从哪来？'].sort(),[[3,1],[9,3]]],'no line, no thing and no moment tells of what is kept from this reader');
+  assert.deepEqual([all,some].map(item=>item.edges.filter(edge=>edge.changed).map(edge=>edge.claim)),[[person],[]]);assert.ok(all.nodes.every(node=>node.pageRef===null),'and no page is made up');
+
+  const list=async(who:string,name:'claims'|'questions',asOf?:string)=>(await send(who,name,{purpose,limit:200,...asOf?{asOf}:{}})).data[name];
+  for(const [who,shown] of [['person',all],['half',some]] as const)for(const asOf of [undefined,hour(2),hour(6.5),...shown.goBackTo.map(stop=>stop.asOf)]){
+    const got=await map(who,topicId,asOf),claims:Claim[]=await list(who,'claims',asOf),questions:Question[]=await list(who,'questions',asOf),before=got.round>1?hour(got.round*3-3):null;
+    const expected=buildDriverMap({question:questions.find(item=>item.id===topicId)!,claims,questions,previous:before?{claims:await list(who,'claims',before),questions:await list(who,'questions',before)}:null,
+      asOf:asOf??hour(13),round:got.round,goBackTo:got.goBackTo,staleBasis:'hide'});
+    assert.deepEqual(got,expected,`${who} as of ${asOf}`);assert.deepEqual(got.goBackTo,asOf===hour(2)?[{asOf:hour(2),round:1}]:shown.goBackTo.filter(stop=>!asOf||stop.asOf<=asOf));
+  }
+  assert.deepEqual([(await map('person',topicId,hour(3))).edges.map(edge=>[edge.claim,edge.weight]),(await map('person',topicId,hour(6.5))).round],[[[rain,2]],2]);
+}));
+
+dbTest('a source taken back between two rounds shows as a moment of its own, and the map before it can still be read',{timeout:90_000},async()=>withLibrary(async({clock,ask,keep,round,map,withdraw})=>{
+  const [first,second]=[await keep('合成甲刊'),await keep('合成乙刊')],topicId=await ask('合成：收成往哪走？',['合成的收成']);clock.at+=HOUR;
+  await round(arrow('合成的雨','合成的收成',first),arrow('合成的种子','合成的收成',second));
+  assert.deepEqual((await withdraw(first)).map(claim=>claim.drives!.from.name),['合成的雨']);
+  clock.at+=HOUR;const now=await map('person',topicId);clock.at+=HOUR;
+  assert.deepEqual([now.round,names(now),now.underReview,stops(now)],[1,['合成的种子'],1,[[3,1],[4,1]]]);
+  assert.deepEqual((await map('person',topicId)).goBackTo,now.goBackTo,'the same moments when it is asked again later');
+  assert.deepEqual([names(await map('person',topicId,hour(3))),names(await map('person',topicId,hour(4)))],[['合成的雨','合成的种子'].sort(),['合成的种子']]);
+}));
+
+dbTest('only who may read both lists gets a map, of a question that was there, and only where the library may write',{timeout:90_000},async()=>withLibrary(async({clock,ask,map,send,readOnly})=>{
+  clock.at+=HOUR;const topicId=await ask('合成：还没有人查过？',[]),empty=await map('half',topicId);
+  assert.deepEqual([empty.round,empty.nodes.length,empty.edges,empty.hidden,stops(empty)],[0,1,[],0,[[1,0]]],'a topic nobody has looked into');
+  const answers=await Promise.all([send('blind','map',{questionId:topicId}),send('person','map',{questionId:randomUUID()}),send('person','map',{questionId:topicId,asOf:hour(0)}),send('person','map',{questionId:topicId,limit:1}),
+    send('person','map',{questionId:topicId},{space:'synthetic-other-space'})]);
+  assert.deepEqual(answers.map(answer=>[answer.status,answer.code]),[[403,'CAPABILITY_FORBIDDEN'],[404,'QUESTION_UNKNOWN'],[404,'QUESTION_UNKNOWN'],[400,'INVALID_REQUEST'],[403,'SCOPE_FORBIDDEN']]);
+  assert.equal((await send('person','map',{questionId:topicId},{base:await readOnly()})).status,404);
+}));

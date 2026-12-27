@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
 import {QuestionSchema,type Lease,type Question} from '@commerce/knowledge-contracts/v2';
-import {LANE_ORDER,LOST_DIGESTS,afterRound,askAgain,asksInEarnest,raiseAgain,canTake,moveQuestion,newQuestion,questionKey,questionScope,type CapabilityContext,type DryCount,type QuestionPort,type QuestionSeed,type ReadContext,type Standing} from '@commerce/knowledge-application';
+import {LANE_ORDER,LOST_DIGESTS,afterRound,askAgain,asksInEarnest,raiseAgain,canTake,moveQuestion,newQuestion,questionKey,questionScope,type CapabilityContext,type DryCount,type QuestionPort,type QuestionSeed,type ReadContext,type Standing,type Stood} from '@commerce/knowledge-application';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {digest} from '@commerce/knowledge-core/utils';
 import {assertKnowledgeWriterAuthority,type KnowledgeWriterGrant} from '@commerce/knowledge-core/writer-authority';
@@ -58,6 +58,12 @@ async function save(client:PoolClient,context:ReadContext,value:Question,at:stri
 export async function raiseQuestion(client:PoolClient,context:ReadContext,id:string,at:string,round:number):Promise<void>{
   const row=await find(client,context,'id',id);if(!row||row.impact_was===null&&row.dry_rounds===0)return;
   await save(client,context,raiseAgain(row.question,{impactWas:row.impact_was}),at,{round,dry:{dryRounds:0,impactWas:null}});
+}
+
+/** This question and all that say what they are about, as each change left them, in the order they were written. A question about nothing hangs nowhere on a map. */
+export async function questionHistory(client:Pick<PoolClient,'query'>,args:readonly string[],{questionId,asOf}:{questionId:string;asOf:string|null}):Promise<Stood<Question>[]>{
+  return (await client.query<{at:Date;question:Question}>(`SELECT at,question FROM ccl_knowledge_question_changes
+    WHERE ${here} AND ($3::timestamptz IS NULL OR at<=$3::timestamptz) AND (question_id=$4 OR question->'about'<>'[]'::jsonb) ORDER BY seq`,[...args,asOf,questionId])).rows.map(({at,question})=>({at:at.toISOString(),value:question}));
 }
 
 /** Every write holds the project row lock taken by the writer authority check, so two takers are served one after the other. */
