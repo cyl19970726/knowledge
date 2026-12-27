@@ -22,9 +22,11 @@ test('a number is looked for with what it counts, however they are spaced, and n
     for(const text of yes)assert.ok(held(query,text).includes(measure),`${query} in ${text}`);for(const text of no)assert.ok(!held(query,text).includes(measure),`${query} not in ${text}`);}
   assert.deepEqual(held('5月','15月'),[]);assert.deepEqual(held('2%','0.2%'),[]);assert.deepEqual(held('200','一共1200份，2000元'),[]);assert.deepEqual(held('200','一共200份'),['200']);
   // Whatever is searched for word by word is in itself.
-  for(const text of ['第3，5份','1.2.3版','从10涨到30，3倍多','2026.5.1日','5GW','8nm','涨了40，200元起','16GB'])assert.ok(held(text,text).length,text);
+  for(const text of ['第3，5份','1.2.3版','从10涨到30，3倍多','2026.5.1日','5GW','8nm','涨了40，200元起','16GB','2.5，128GW'])assert.ok(held(text,text).length,text);
+  for(const [query,text] of [['128GB','单价涨到30，128GB 版缺货'],['Abc2.5VL','Abc 2.5VL'],['Abc4.5o','Abc-4.5o']] as const)assert.ok(held(query,text).some(term=>/^[0-9]/.test(term!)),`${query} in ${text}`);
   const weighed=(query:string,text:string)=>planPassageQuery(query).terms.filter(term=>held(query,text).includes(term.spellings[0])).reduce((sum,term)=>sum+term.weight,0);
   for(const [query,right,wrong] of [['5GW','在建 5 GW','在建15GW'],['8nm','8 nm','28nm']] as const)assert.ok(weighed(query,right)>weighed(query,wrong),query);
+  assert.ok(weighed('top 3 for AI','AI chips')>weighed('top 3 for AI','3 for you'),'a number in front of any word is no word');
   assert.ok(weighed('5GW电站','在建 5 GW')>weighed('5GW电站','电站停了'),'letters make a word of it');
   assert.ok(weighed('200元','只要200元')>weighed('200元','要1,200元'));assert.ok(weighed('这 3 个船厂','船厂搬走了')>weighed('这 3 个船厂','仓库里有 3 个苹果'),'a number and what it counts alone weigh less than a word');
 });
