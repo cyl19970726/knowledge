@@ -262,6 +262,8 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 
 路径和认证同上。只在配了写入权限、又给了模型的服务上开，没开的回 404。
 
+还没拿真模型考过，默认不开：要在 `KNOWLEDGE_CLAUDE_ROLES` 里把 `ask_split`、`ask_write`、`ask_review` 三个都写出来。
+
 | 口 | 做什么 | 权限动作 | 要幂等键 |
 | --- | --- | --- | --- |
 | `/ask` | 拿库里现有的原文和判断答一个问题，缺的写明缺什么 | `ask:write` 和 `claims:read` | 要 |

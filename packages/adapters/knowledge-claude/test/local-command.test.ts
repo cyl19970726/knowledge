@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawn,spawnSync} from 'node:child_process';
 import {ProviderOutputError,type AskEvidence} from '@commerce/knowledge-application';
-import {CHECKED_COMMAND_VERSIONS,createLocalClaudePorts,readLocalClaudeConfig,createClaudeWikiCompiler,createClaudeAnswerer,createClaudeSourcePlanner,createClaudeDecisionProvider,createRedactor,type ClaudeModelPort,type LocalClaudeConfig} from '../src/index.ts';
+import {ANSWER_ROLES,CHECKED_COMMAND_VERSIONS,createLocalClaudePorts,readLocalClaudeConfig,createClaudeWikiCompiler,createClaudeAnswerer,createClaudeSourcePlanner,createClaudeDecisionProvider,createRedactor,type ClaudeModelPort,type LocalClaudeConfig} from '../src/index.ts';
 
 // A stand-in for the `claude` command. It never talks to a model: it writes down how it was called and prints a prepared reply.
 const FAKE=`#!${process.execPath}
@@ -294,6 +294,13 @@ test('the page writer works through the command, and an open point that is not a
   assert.deepEqual((await compiler.compile(job)).proposal.drafts[0].unknowns,endings);
   say(good({outcome:'proposed',drafts:[{...draft,unknowns:['明年新增的电']}],reason:'r',gaps:[]}));
   await assert.rejects(compiler.compile(job),failure('PROVIDER_OUTPUT_INVALID',1));
+});
+
+test('answering from the library stays off until all it needs is named, and nothing else does',()=>{
+  const roles=(named?:string)=>[...readLocalClaudeConfig({KNOWLEDGE_CLAUDE_LOCAL_ENABLED:'1',KNOWLEDGE_CLAUDE_LOCAL_LEDGER_FILE:'/private/calls.jsonl',KNOWLEDGE_CLAUDE_ROLES:named},['main'])!.roles];
+  const others=['ask','source_plan','wiki_compile','relation_judgment','review_agent','source_read','claim_write','number_compare','claim_review','arrow_review'];
+  for(const nothing of [undefined,'',' , '])assert.deepEqual(roles(nothing),others);
+  assert.deepEqual(roles('ask_split,ask_write,ask_review'),[...ANSWER_ROLES]);assert.deepEqual(roles([...others,...ANSWER_ROLES].join(',')),[...others,...ANSWER_ROLES]);
 });
 
 test('it is off by default, has the agreed limits, and refuses one model for both writing and reviewing',()=>{

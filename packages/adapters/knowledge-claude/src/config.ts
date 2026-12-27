@@ -44,6 +44,8 @@ export function readClaudeRuntimeConfig(env:Record<string,string|undefined>):Cla
 /** Jobs the local `claude` command may do. The generic model-call route stays on the API, where its money cap means something. */
 export const LOCAL_ROLES=['ask','source_plan','wiki_compile','relation_judgment','review_agent','source_read','claim_write','number_compare','claim_review','arrow_review','ask_split','ask_write','ask_review'] as const;
 export type LocalRole=typeof LOCAL_ROLES[number];
+/** Off until somebody names them: no real model has been tried on answering from the library yet. */
+const ONLY_IF_NAMED:readonly LocalRole[]=['ask_split','ask_write','ask_review'];
 /** Full names only: a short one moves to the next model by itself, and nobody could say afterwards which model wrote what. */
 const LOCAL_MODELS=['claude-haiku-5-5','claude-sonnet-5-6'] as const;
 export type LocalModel=typeof LOCAL_MODELS[number];
@@ -85,7 +87,7 @@ export function readLocalClaudeConfig(env:Record<string,string|undefined>,spaces
     throw new Error(`KNOWLEDGE_CLAUDE_LOCAL_MODELS: ${writer} and ${reviewer} must use different models; KNOWLEDGE_REVIEW_SAME_MODEL_SPACES does not name ${strict.join(', ')||'any space of this process'}`);
   for(const [one,other] of ALWAYS_TWO)if(models[one]===models[other])throw new Error(`KNOWLEDGE_CLAUDE_LOCAL_MODELS: ${one} and ${other} must use different models`);
   const roles=list(env.KNOWLEDGE_CLAUDE_ROLES).map(role=>known('KNOWLEDGE_CLAUDE_ROLES',role,LOCAL_ROLES));
-  return {roles:new Set(roles.length?roles:LOCAL_ROLES),...readSharingRules(env),
+  return {roles:new Set(roles.length?roles:LOCAL_ROLES.filter(role=>!ONLY_IF_NAMED.includes(role))),...readSharingRules(env),
     local:{command:env.KNOWLEDGE_CLAUDE_LOCAL_COMMAND?.trim()||'claude',ledgerFile,models,callsPerRound:limit('KNOWLEDGE_CLAUDE_LOCAL_CALLS_PER_ROUND',40),
       callsPerDay:limit('KNOWLEDGE_CLAUDE_LOCAL_CALLS_PER_DAY',200),secondsPerCall:limit('KNOWLEDGE_CLAUDE_LOCAL_SECONDS_PER_CALL',180)}};
 }

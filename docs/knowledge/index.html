@@ -2183,6 +2183,7 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 </ul>
 <h3 id="knowledge-onboarding--问一句拿回带出处的答案合同第二版开发工作树候选">问一句，拿回带出处的答案（合同第二版，开发工作树候选）</h3>
 <p>路径和认证同上。只在配了写入权限、又给了模型的服务上开，没开的回 404。</p>
+<p>还没拿真模型考过，默认不开：要在 <code>KNOWLEDGE_CLAUDE_ROLES</code> 里把 <code>ask_split</code>、<code>ask_write</code>、<code>ask_review</code> 三个都写出来。</p>
 <div class="table-scroll"><table>
 <thead>
 <tr>
@@ -3685,7 +3686,7 @@ make docs-knowledge-check
 </tr>
 <tr>
 <td><code>KNOWLEDGE_CLAUDE_ROLES</code></td>
-<td>同上表，但不含 <code>model_call</code>：通用模型调用只走 API。多出 <code>source_read,claim_write,number_compare,claim_review,arrow_review</code>，把原件变成判断用的，要就五个一起要，见下面“谁写判断，谁审判断”；还有 <code>ask_split,ask_write,ask_review</code>，第二版的 <code>/ask</code> 用的，要就三个一起要，只写一两个启动就报错。</td>
+<td>同上表，但不含 <code>model_call</code>：通用模型调用只走 API。多出 <code>source_read,claim_write,number_compare,claim_review,arrow_review</code>，把原件变成判断用的，要就五个一起要，见下面“谁写判断，谁审判断”；还有 <code>ask_split,ask_write,ask_review</code>，第二版的 <code>/ask</code> 用的，要就三个一起要，只写一两个启动就报错。这三个还没拿真模型考过，默认不开：这一格不填，别的都开，就是没有它们。填了就只开写出来的，要加这三个，把在用的也一起写上。</td>
 </tr>
 </tbody>
 </table></div>
