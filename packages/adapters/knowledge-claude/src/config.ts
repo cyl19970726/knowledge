@@ -80,6 +80,8 @@ export function readLocalClaudeConfig(env:Record<string,string|undefined>,spaces
   const allowed=list(env.KNOWLEDGE_REVIEW_SAME_MODEL_SPACES),strict=spaces.filter(space=>!allowed.includes(space));
   for(const [writer,reviewer] of WRITTEN_AND_CHECKED)if(models[writer]===models[reviewer]&&(strict.length||!spaces.length))
     throw new Error(`KNOWLEDGE_CLAUDE_LOCAL_MODELS: ${writer} and ${reviewer} must use different models; KNOWLEDGE_REVIEW_SAME_MODEL_SPACES does not name ${strict.join(', ')||'any space of this process'}`);
+  // An arrow is checked twice because two models miss different things. One of them asked twice is no second look, whatever the space allows.
+  if(models.claim_review===models.arrow_review)throw new Error('KNOWLEDGE_CLAUDE_LOCAL_MODELS: claim_review and arrow_review must use different models');
   const roles=list(env.KNOWLEDGE_CLAUDE_ROLES).map(role=>known('KNOWLEDGE_CLAUDE_ROLES',role,LOCAL_ROLES));
   return {roles:new Set(roles.length?roles:LOCAL_ROLES),...readSharingRules(env),
     local:{command:env.KNOWLEDGE_CLAUDE_LOCAL_COMMAND?.trim()||'claude',ledgerFile,models,callsPerRound:limit('KNOWLEDGE_CLAUDE_LOCAL_CALLS_PER_ROUND',40),

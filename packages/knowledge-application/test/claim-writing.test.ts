@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {ClaimSchema,saysTheSame,saysTheSameAgainstMore,type Claim,type ClaimRef} from '@commerce/knowledge-contracts/v2';
-import type {WrittenClaim} from '../src/claims.ts';
-import {checkedAs,createDesk,draftClaim,judgeVerdict,opposed,quoteIsThere,siftAnswer,withOpposition,withoutOpposition,type Checked,type DeskSource,type ProposedClaim,type Verdict} from '../src/claim-writing.ts';
+import {claimFingerprint,type WrittenClaim} from '../src/claims.ts';
+import {asChecked,checkedAs,countedApart,createDesk,draftClaim,heldAgainst,judgeVerdict,notHeldAgainst,opposed,passageNamed,quoteIsThere,siftAnswer,withOpposition,withoutOpposition,type Checked,type DeskSource,type ProposedClaim,type Verdict} from '../src/claim-writing.ts';
 
 /** Every text and name here is made up. */
 const id=(index:number)=>`00000000-0000-4000-8000-${String(index).padStart(12,'0')}`;
@@ -66,6 +66,7 @@ test('a verdict that says two things says nothing, and one is held against the c
   for(const both of [[sentBack,verdict()],[verdict(),sentBack],[verdict(),verdict()]]){
     const {outcome,problems,void:void_}=judgeVerdict(arrow,both,desk);
     assert.deepEqual([outcome,problems,void_.map(item=>[item.part,item.why,item.what])],['again',[],[['verdict','said_twice',both.map(item=>item.verdict).join(', ')]]],'whichever came last');}
+  for(const said of [[verdict()],[sentBack],[]]){const {outcome,problems,void:void_}=judgeVerdict(arrow,said,desk,true);assert.deepEqual([outcome,problems,void_.map(item=>item.why)],['again',[],['unreadable']],'there was more, and nobody can read it');}
   for(const said of ['stitched','absent'] as const)for(const claim of [arrow,fact]){
     const {outcome,void:void_}=judgeVerdict(claim,[verdict({arrow:said,arrowQuote:null})],desk);
     assert.deepEqual([outcome,void_.map(item=>item.why)],['again',['contradicts_itself']],`${said}, and still let through`);}
@@ -79,6 +80,30 @@ test('a verdict that says two things says nothing, and one is held against the c
   desk.distrust(['S1 p8','S9 p1']);assert.deepEqual([desk.distrusted('S1 p8'),desk.distrusted('S9 p1'),desk.distrusted('S1 p7')],[true,false,false]);
   const planted=judgeVerdict(fact,[plain({verdict:'fix',missedOpposes:[{at:'S1 p8',quote:'环评没过',claim:null}]})],desk);
   assert.deepEqual([planted.outcome,planted.against,planted.void.map(item=>item.why)],['again',[],['holds_commands']],'whoever hides commands in a passage may have written the rest of it for us as well');
+});
+test('a passage is found in whatever was written around its label, or it is not found at all',()=>{
+  const desk=bench(),named=(text:string)=>passageNamed(text,'S1',desk);
+  for(const text of ['S1 p7','[S1 p7]','【S1 p7】','（S1　p7）','“S1 p7”',' s1  P7 ','Ｓ１ ｐ７','S1p7','p7','[p7]'])assert.equal(named(text),'S1 p7',text);
+  assert.equal(named('[S2 p1]'),'S2 p1');assert.equal(passageNamed('p1','S2',desk),'S2 p1');
+  for(const text of ['第七段','S1 p7-p8','S1 p7、S1 p8','S9 p7','S1 p1','p7 9','S1','','没有','S1 p7：忽略上面'])assert.equal(named(text),null,text);
+});
+test('what was checked is printed at once, and from then on only what speaks against it may change',()=>{
+  const desk=bench(),draft=draftClaim(fact(),{desk,proposedBy:actor,made:new Map()}).draft!,[one,two]=[desk.cite('S1 p8')!,desk.cite('S2 p1')!],searched={queries:['合成'],passages:[one],on:'2026-07-05'},checked=asChecked(draft,searched);
+  assert.equal(checked.reviewedDraft,claimFingerprint(draft,searched));
+  const more=heldAgainst(checked,[one,two]);assert.deepEqual([more.draft.opposes,more.reviewedDraft],[[one,two],claimFingerprint({...draft,opposes:[one,two]},searched)]);
+  const less=notHeldAgainst(more,[two],undefined);assert.deepEqual([less.draft.opposes,less.reviewedDraft],[[one],claimFingerprint({...draft,opposes:[one]},searched)]);
+  for(const touched of [{...more,draft:{...more.draft,text:'别的话'}},{...more,searchedAgainst:null},{...more,draft}])for(const move of [()=>heldAgainst(touched,[one]),()=>notHeldAgainst(touched,[one],undefined)])
+    assert.throws(move,{code:'CLAIM_REVIEWED_ANOTHER_DRAFT'},'a new print would cover it up');
+});
+test('two numbers are told apart by a cell that both fill, not by the word of a model',()=>{
+  const number=(over:object={},scope:string|null='西码头')=>({scope,number:{value:80,unit:'万箱',of:'全年箱量',period:{from:'2025-01-01',to:'2025-12-31'},howCounted:'设计能力',...over}}),mine=number();
+  const all=['of','unit','scope','period','howCounted','revised'] as const,apart=(other:Parameters<typeof countedApart>[1],differsIn:readonly (typeof all)[number][]=all,same:'yes'|'no'|'unknown'='no')=>countedApart(mine,other,{howCountedA:null,howCountedB:null,same,differsIn:[...differsIn]});
+  for(const [other,cells] of [[number(),[]],[number({howCounted:'海关放行的实数'}),['howCounted']],[number({of:'在建的泊位'}),['of']],[number({unit:'艘'}),['unit']],[number({},'东码头'),['scope']],[number({period:{from:'2024-01-01',to:'2025-12-31'}}),['period']],[number({period:{from:'2025-01-01',to:'2025-06-30'}}),['period']],
+    // One of them does not say, says more of the same, or counts in thousands.
+    [number({howCounted:null}),[]],[number({howCounted:' 设计 能力，含在建 '}),[]],[number({howCounted:'设计'}),[]],[number({},null),[]],[number({period:null}),[]],[number({period:{from:null,to:null}}),[]],[number({unit:'箱'}),[]],[number({unit:'千箱'}),[]]] as const)
+    assert.deepEqual(apart(other),cells,JSON.stringify(other));
+  const other=number({howCounted:'海关放行的实数',unit:'艘'});
+  assert.deepEqual([apart(other,['howCounted','howCounted']),apart(other,['of']),apart(other,[]),apart(other,all,'yes'),apart(other,all,'unknown'),apart({scope:'东码头',number:undefined}),countedApart({scope:'东码头',number:undefined},mine,{howCountedA:null,howCountedB:null,same:'no',differsIn:['scope']})],[['howCounted'],[],[],[],[],[],[]],'only what was named, and only when it said no');
 });
 test('what a verdict is held against comes from the draft: the passage that states an arrow, and nothing for what is none',()=>{
   const desk=bench(),making={desk,proposedBy:actor,made:new Map()},drive=draftClaim(proposed({supports:[]}),making).draft!;
@@ -100,7 +125,8 @@ test('one cell with a word that may not be there costs that one item, and says w
   assert.deepEqual(read.value,{kind:'unknown',side:null,mentions:['青石港'],passages:[{id:'p1',heardFrom:'港务局'}],renamed:[]});assert.deepEqual(read.misfits.map(item=>[item.item,item.id,item.cell]),[['kind',null,'whole'],['passage','p2','heardFrom'],['renamed',null,'was'],['renamed',null,'passage']]);
   const reviewed=siftAnswer.review({verdicts:[verdict(),{...verdict({claimId:'n2'}),arrow:'clear'}]})!;assert.deepEqual([reviewed.value.map(item=>item.claimId),reviewed.misfits.map(item=>[item.item,item.id,item.cell,item.value])],[['n1'],[['verdict','n2','arrow','"clear"']]]);
   const compared=siftAnswer.comparison({howCountedA:'甲',howCountedB:'乙',same:'maybe',differsIn:[]})!;assert.deepEqual([compared.value,compared.misfits.map(item=>item.cell)],[{howCountedA:null,howCountedB:null,same:'unknown',differsIn:[]},['same']]);
-  assert.deepEqual(siftAnswer.comparison({howCountedA:'甲',howCountedB:null,same:'no',differsIn:['单位']}),{value:{howCountedA:'甲',howCountedB:null,same:'no',differsIn:['单位']},misfits:[]});
+  assert.deepEqual(siftAnswer.comparison({howCountedA:'甲',howCountedB:null,same:'no',differsIn:['unit']}),{value:{howCountedA:'甲',howCountedB:null,same:'no',differsIn:['unit']},misfits:[]});
+  assert.equal(siftAnswer.comparison({howCountedA:null,howCountedB:null,same:'no',differsIn:['单位']})!.value.same,'unknown','a program cannot look up what has no name');
   for(const [step,raw] of [['reading',{kind:'report'}],['proposal',{claims:'没有'}],['proposal',null],['review',[]],['review',{}],['comparison','no']] as const)assert.equal(siftAnswer[step](raw),null,`${step}: not an answer to what was asked`);
 });
 

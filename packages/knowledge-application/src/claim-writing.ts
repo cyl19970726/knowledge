@@ -2,7 +2,8 @@ import {z} from 'zod';
 import type {KnowledgeRef} from '@commerce/knowledge-contracts';
 import {ClaimDraftSchema,ClaimKindSchema,DriveDirectionSchema,SourceFeaturesSchema,WeightSchema,saysTheSame,
   type Actor,type Cite,type Claim,type ClaimRef,type Source} from '@commerce/knowledge-contracts/v2';
-import type {WrittenClaim} from './claims.ts';
+import {KnowledgeError} from '@commerce/knowledge-core/types';
+import {claimFingerprint,groundsOf,type ClaimSubmission,type WrittenClaim} from './claims.ts';
 
 /** S1, S2 … stand for sources and C1, C2 … for claims on the ledger, so a model never copies an id. `S1 p3` is one passage. */
 const At=z.string().regex(/^S[1-9]\d* p[1-9]\d*$/),Known=z.string().regex(/^C[1-9]\d*$/),Fresh=z.string().regex(/^n[1-9]\d*$/);
@@ -43,7 +44,9 @@ export const VerdictSchema=z.object({
 });
 export type Verdict=z.infer<typeof VerdictSchema>;
 export const ReviewSchema=z.object({verdicts:z.array(VerdictSchema)});
-export const ComparisonSchema=z.object({howCountedA:z.string().nullable(),howCountedB:z.string().nullable(),same:z.enum(['yes','no','unknown']),differsIn:z.array(z.string())});
+/** Where two numbers may differ: the cells of a number and how far its claim reaches. `revised`: one of them was corrected later, which is no other way of counting. */
+const DifferenceSchema=z.enum(['of','unit','scope','period','howCounted','revised']);
+export const ComparisonSchema=z.object({howCountedA:z.string().nullable(),howCountedB:z.string().nullable(),same:z.enum(['yes','no','unknown']),differsIn:z.array(DifferenceSchema)});
 export type Comparison=z.infer<typeof ComparisonSchema>;
 
 // ---------------------------------------------------------------- what of an answer can be used
@@ -96,14 +99,20 @@ export function createDesk(){
     /** Passages with commands to a model in them. Whoever wrote those may have written the rest to be believed. */
     distrust:(labels:readonly string[])=>{for(const at of labels)if(texts.has(at))commands.add(at);},
     distrusted:(at:string)=>commands.has(at),
-    /** Claims on the desk that rest on this passage. */
-    restingOn:(at:string)=>claims.flatMap((claim,index)=>claim.supports.some(cite=>`S${labelOf(cite.sourceRef)} ${cite.passage}`===at)?[`C${index+1}`]:[]),
+    /** Claims on the desk that rest on this passage, a view on the one where it was said. */
+    restingOn:(at:string)=>claims.flatMap((claim,index)=>groundsOf(claim).some(cite=>`S${labelOf(cite.sourceRef)} ${cite.passage}`===at)?[`C${index+1}`]:[]),
     passages:()=>[...texts].map(([at,text])=>({at,text})),
     claims:()=>claims.map((claim,index)=>({label:`C${index+1}`,claim})),
     sources:()=>sources.map((source,index)=>({label:`S${index+1}`,...source})),
   };
 }
 export type Desk=ReturnType<typeof createDesk>;
+/** The label in whatever a model wrote around it: brackets, spaces, full width. Null when that is not one passage on the desk. `main` is meant where no source is named. */
+export function passageNamed(text:string,main:string,desk:Pick<Desk,'text'>):string|null{
+  const bare=text.normalize('NFKC').replace(/[[\](){}<>「」『』【】〔〕《》〈〉"'“”‘’`]/gu,' ').trim().toLowerCase();
+  const [,source,passage]=/^(?:s\s*(\d+)\s*)?p\s*(\d+)$/u.exec(bare)??[],at=`${source?`S${source}`:main} p${passage}`;
+  return passage&&desk.text(at)!==undefined?at:null;
+}
 
 // ---------------------------------------------------------------- what a quote is worth
 
@@ -116,7 +125,7 @@ export function quoteIsThere(quote:string,passage:string|undefined):boolean{cons
 export interface Problem {what:string;changeTo:string|null;at:string|null;quote:string|null}
 /** Something a reviewer said that does not count. For the record only: the writer never sees it. */
 export interface VoidFinding {part:'verdict'|'must_fix'|'arrow'|'missed_opposes';what:string;at:string|null;quote:string;
-  why:'no_such_passage'|'quote_not_there'|'looked_nowhere'|'holds_commands'|'said_twice'|'contradicts_itself'}
+  why:'no_such_passage'|'quote_not_there'|'looked_nowhere'|'holds_commands'|'said_twice'|'contradicts_itself'|'unreadable'}
 export interface Judgement {
   /** `again`: what is left does not carry the verdict, so nobody has checked this claim yet. */
   outcome:'pass'|'mend'|'again';problems:Problem[];
@@ -130,11 +139,16 @@ export function checkedAs({supports,drives}:Pick<WrittenClaim,'supports'|'drives
   const labels=(cites:readonly Cite[])=>cites.flatMap(cite=>desk.at(cite)??[]);
   return {supports:labels(supports),statedIn:drives&&(drives.direction==='pushes'||drives.direction==='holds_back')?labels(drives.statedIn??[]):null};
 }
-/** A program reads what was said of one claim: a finding counts only when its words stand in the passage it names. A finding that does not count is no pass either. */
-export function judgeVerdict({supports,statedIn}:Checked,said:readonly Verdict[],desk:Pick<Desk,'text'|'distrusted'>):Judgement{
+/**
+ * A program reads what was said of one claim: a finding counts only when its words stand in the passage it names. A finding that does not count is no
+ * pass either. `unreadable`: something else was said that may have been about this claim, and nobody can tell what.
+ */
+export function judgeVerdict({supports,statedIn}:Checked,said:readonly Verdict[],desk:Pick<Desk,'text'|'distrusted'>,unreadable=false):Judgement{
   const result:Judgement={outcome:'again',problems:[],against:[],void:[]},[verdict]=said;
-  if(!verdict)return result;
   const unusable=(why:VoidFinding['why'])=>{result.void.push({part:'verdict',what:said.map(item=>item.verdict).join(', '),at:null,quote:'',why});return result;};
+  // What cannot be read may be the line that sends it back, whatever the others say.
+  if(unreadable)return unusable('unreadable');
+  if(!verdict)return result;
   // Sent back in one line and let through in the next: nobody can tell which of the two was meant.
   if(said.length>1)return unusable('said_twice');
   if(verdict.verdict==='pass'&&(verdict.arrow==='stitched'||verdict.arrow==='absent'))return unusable('contradicts_itself');
@@ -219,7 +233,7 @@ export function draftClaim(proposed:ProposedClaim,{desk,proposedBy,made}:DraftMa
   if(old&&(proposed.old!.how==='has_changed'||proposed.old!.how==='was_wrong')&&old.kind!==kind)say(`${proposed.old!.claim} 是 ${old.kind}，替它的也得是 ${old.kind}`);
   const supports=without(cites([...proposed.supports,...kind==='drives'?drives?.statedIn??[]:[]]));
   // Two claims that say opposite things each stand against the other, with the passages that carry them.
-  const others=old&&proposed.old!.how==='against'?old.supports.filter(cite=>!desk.distrusted(desk.at(cite)??'')):[];
+  const others=old&&proposed.old!.how==='against'?groundsOf(old).filter(cite=>!desk.distrusted(desk.at(cite)??'')):[];
   const opposes=without([...cites(proposed.opposes),...others],supports);
   const saidIn=kind==='view'&&view?cites([view.saidIn])[0]:undefined;
   if(problems.length)return {draft:null,problems};
@@ -247,5 +261,31 @@ export function withOpposition(draft:WrittenClaim,passages:readonly Cite[]):Writ
 export function withoutOpposition(draft:WrittenClaim,passages:readonly Cite[],old:Claim|undefined):WrittenClaim{
   const opposes=without(draft.opposes,passages),{replaces}=draft;
   return {...draft,opposes,replaces:replaces?.why==='more_opposition'&&!without(opposes,old?.opposes??[]).length?{...replaces,why:'more_support'}:replaces};
+}
+
+// ---------------------------------------------------------------- after the review
+
+/** A draft as somebody checked it. The print was taken at that moment, and the ledger holds the draft against it. */
+export type CheckedDraft=Readonly<Pick<ClaimSubmission,'draft'|'searchedAgainst'|'reviewedDraft'>>;
+export const asChecked=(draft:WrittenClaim,searchedAgainst:ClaimSubmission['searchedAgainst']):CheckedDraft=>({draft,searchedAgainst,reviewedDraft:claimFingerprint(draft,searchedAgainst)});
+/** Printed anew at once, and only from what still is what was checked: otherwise the new print would cover up any other change. */
+function moved({draft,searchedAgainst,reviewedDraft}:CheckedDraft,to:(draft:WrittenClaim)=>WrittenClaim):CheckedDraft{
+  if(claimFingerprint(draft,searchedAgainst)!==reviewedDraft)throw new KnowledgeError('CLAIM_REVIEWED_ANOTHER_DRAFT','The draft was changed after somebody had checked it',500);
+  return asChecked(to(draft),searchedAgainst);
+}
+/** Only two things may happen to it from then on. One: passages that speak against it are added. */
+export const heldAgainst=(checked:CheckedDraft,passages:readonly Cite[]):CheckedDraft=>moved(checked,draft=>withOpposition(draft,passages));
+/** The other: those of one claim are taken out, once `countedApart` has found that the two do not speak of the same thing. */
+export const notHeldAgainst=(checked:CheckedDraft,passages:readonly Cite[],old:Claim|undefined):CheckedDraft=>moved(checked,draft=>withoutOpposition(draft,passages,old));
+
+type Counted=Pick<WrittenClaim,'number'|'scope'>;
+/** The cells a model named in which two numbers really are not counted alike. An empty cell, one that only says more than the other, and thousands of the same unit are no difference. */
+export function countedApart(a:Counted,b:Counted,{same,differsIn}:Comparison):Comparison['differsIn']{
+  if(same!=='no'||!a.number||!b.number)return [];
+  const [one,other]=[a.number,b.number],apart=(first:string|null,second:string|null)=>{const [x,y]=[plain(first??''),plain(second??'')];return !x.includes(y)&&!y.includes(x);};
+  const unit=(text:string)=>plain(text).replace(/^[十百千万亿]+(?=.)/u,''),day=(end:'from'|'to')=>apart(one.period?.[end]??null,other.period?.[end]??null);
+  const differs={of:()=>apart(one.of,other.of),unit:()=>apart(unit(one.unit),unit(other.unit)),scope:()=>apart(a.scope,b.scope),period:()=>day('from')||day('to'),
+    howCounted:()=>apart(one.howCounted,other.howCounted),revised:()=>false};
+  return [...new Set(differsIn)].filter(name=>differs[name]());
 }
 export const deskSource=(source:Pick<Source,'record'|'title'|'features'>):DeskSource=>({ref:source.record.ref,title:source.title,publisher:source.features.publisher,publishedAt:source.features.publishedAt});

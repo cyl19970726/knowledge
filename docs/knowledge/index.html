@@ -2231,12 +2231,15 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 <li><strong>画箭头的要两道都放行</strong>。两道都审完才退回，写的人一次改完。</li>
 <li><strong>程序先过一遍</strong>：段号在不在、箭头写没写哪一段说的、解释靠着哪几条。过不了的不送审。</li>
 <li><strong>审的人说的话要有出处</strong>：每条要命的毛病、每支判“原文明说”的箭头，都要抄一截原文，写明哪一段。程序去那一段里找，只放过空格和全半角。找不到，那条不算数，写的人看不到，只记下来。</li>
-<li><strong>不算数不等于过</strong>：剩下的撑不起这个结论，就重审一次；再这样，停下等人看。同一条说了两遍，或者说箭头是拼的又放行，也算没审。</li>
+<li><strong>不算数不等于过</strong>：剩下的撑不起这个结论，就重审一次；再这样，停下等人看。同一条说了两遍，或者说箭头是拼的又放行，也算没审。有一格填错被扔的，那条判断这一轮就算没审，不看剩下的；认不出说的是哪条的，这一轮审的全算没审。</li>
 <li><strong>“原文里没有”没话可抄</strong>：引文空着，写明看了哪几段；一段都没看的，也不算数。</li>
 <li><strong>漏掉的反话</strong>：审的人指出来、原话对得上的，直接挂到这条判断上。旧判断真的靠着那一段，旧的那条也挂上。只用它指的是哪一段，它的话不进库。</li>
-<li><strong>夹着命令的段不能引</strong>：引了的退回去换一段；没有别的段说这件事，停下等人看。</li>
+<li><strong>夹着命令的段不能引</strong>：引了的退回去换一段；没有别的段说这件事，停下等人看。段号外面套了括号、多了空格、写成全角，照样认；还认不出是哪一段的，这一截一条都不收，等人看。</li>
+<li><strong>看法摆出说在哪一段</strong>，连左右几段，审的人核是不是那个人说的。库里的看法也一样摆。</li>
+<li><strong>两个数说是数法不同，要写明哪一格</strong>：数的东西、单位、范围、日子、怎么数的。程序去核那一格，两边都写了、写的又不一样，才把反话去掉。核不上，两边照旧标着打架。</li>
+<li><strong>审过那一刻就记指纹</strong>。往后只许两样：加反对的段，去掉上面核过的那条的段。每动一次当场重记；别的地方变了，当场报错。</li>
 <li><strong>改过的当新写的</strong>，连靠着它的那几条一起再审。改一次还不行，就不要了。</li>
-<li><strong>填了不认识的词，只扔那一条</strong>，记下是哪一格、填了什么，别的照收。写的人那边扔过东西，这一截就算没做完（<code>unfinished</code>），要再做一遍。</li>
+<li><strong>填了不认识的词，只扔那一条</strong>，记下是哪一格、填了什么，别的照收。写的人那边扔过东西，这一截就算没做完（<code>unfinished</code>），要再做一遍。几条用了同一个号，都不要，也算没做完：别的条靠它时，不知道说的是谁。</li>
 <li><strong>名字原文里要有</strong>：“听谁说的”填了原文里找不到的名字，当作追不到头。后面的段更正了前面，听更正的。改名要两个名字都在那一段里。</li>
 <li><strong>交出去的次序就是进账的次序</strong>：先是被靠着的，再是靠着它的；换掉旧判断的，排在还靠着旧判断的后面。绕成圈、怎么排都不行的，退回去改。</li>
 </ul>
@@ -3503,7 +3506,7 @@ make docs-knowledge-check
 </tr>
 <tr>
 <td><code>KNOWLEDGE_CLAUDE_LOCAL_MODELS</code></td>
-<td>按角色换模型，只收全名 <code>claude-haiku-5-5</code> 和 <code>claude-sonnet-5-6</code>，例如 <code>ask=claude-sonnet-5-6</code>；写简称启动就报错，错误里有该填的全名。审稿 <code>review_agent</code>、提判断 <code>claim_write</code>、画箭头的再审一道 <code>arrow_review</code> 默认用 <code>claude-sonnet-5-6</code>；其余用 <code>claude-haiku-5-5</code>，填每段听谁说的 <code>source_read</code>、比数法 <code>number_compare</code>、审判断 <code>claim_review</code> 也在里面。写页和审稿、提判断和审判断，哪一对设成同一个，启动就报错，除非这个进程管的每个分库都写在下面的 <code>KNOWLEDGE_REVIEW_SAME_MODEL_SPACES</code> 里。</td>
+<td>按角色换模型，只收全名 <code>claude-haiku-5-5</code> 和 <code>claude-sonnet-5-6</code>，例如 <code>ask=claude-sonnet-5-6</code>；写简称启动就报错，错误里有该填的全名。审稿 <code>review_agent</code>、提判断 <code>claim_write</code>、画箭头的再审一道 <code>arrow_review</code> 默认用 <code>claude-sonnet-5-6</code>；其余用 <code>claude-haiku-5-5</code>，填每段听谁说的 <code>source_read</code>、比数法 <code>number_compare</code>、审判断 <code>claim_review</code> 也在里面。写页和审稿、提判断和审判断，哪一对设成同一个，启动就报错，除非这个进程管的每个分库都写在下面的 <code>KNOWLEDGE_REVIEW_SAME_MODEL_SPACES</code> 里。审判断和画箭头的再审一道也不能是同一个，分库放开了也不行。</td>
 </tr>
 <tr>
 <td><code>KNOWLEDGE_CLAUDE_LOCAL_COMMAND</code></td>

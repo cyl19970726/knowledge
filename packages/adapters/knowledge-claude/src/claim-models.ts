@@ -1,7 +1,7 @@
 import {zodOutputFormat} from '@anthropic-ai/sdk/helpers/zod';
 import {z} from 'zod';
 import type {Cost} from '@commerce/knowledge-contracts';
-import {ComparisonSchema,ProposalSchema,ReadingSchema,ReviewSchema,siftAnswer,type Answer,type ClaimForReview,type ClaimModels,type Desk,type DeskSource,type Misfit,type WrittenClaim} from '@commerce/knowledge-application';
+import {ComparisonSchema,ProposalSchema,ReadingSchema,ReviewSchema,groundsOf,siftAnswer,type Answer,type ClaimForReview,type ClaimModels,type Desk,type DeskSource,type Misfit,type WrittenClaim} from '@commerce/knowledge-application';
 import {knowledgeCost,type ClaudeModelPort} from './model-port.ts';
 import type {LocalRole} from './config.ts';
 import type {SpendLane} from './ledger.ts';
@@ -40,9 +40,9 @@ function cells(draft:WrittenClaim):string[]{
     ...view?[`看法：${escape(view.saidBy)}说的`]:[]];
 }
 const HOW={same:'说的是同一件事，多一家撑它',against:'说反了',has_changed:'那条当时对，现在变了',was_wrong:'那条本来就错'} as const;
-const forReviewer=(claim:ClaimForReview)=>[`<判断 id="${claim.id}">`,escape(claim.draft.text),...cells(claim.draft),`撑它的：${LIST(claim.supports)}`,`说反话的：${LIST(claim.opposes)}`,
+const forReviewer=(claim:ClaimForReview)=>[`<判断 id="${claim.id}">`,escape(claim.draft.text),...cells(claim.draft),...claim.statedIn.length?[`${claim.draft.view?'这句是在哪一段说的':'箭头写在哪一段'}：${LIST(claim.statedIn)}`]:[],`撑它的：${LIST(claim.supports)}`,`说反话的：${LIST(claim.opposes)}`,
   ...claim.because.length?[`靠着：${LIST(claim.because)}`]:[],...claim.old?[`和 ${claim.old.label}“${escape(claim.old.text)}”：${HOW[claim.old.how]}`]:[],`搜来的：${LIST(claim.found)}`,'</判断>'].join('\n');
-const known=(desk:Desk)=>desk.claims().map(({label,claim})=>`${label}（${claim.kind}）${escape(claim.text)}｜撑它的：${LIST(claim.supports.flatMap(cite=>desk.at(cite)??[]))}`).join('\n')||'（没有）';
+const known=(desk:Desk)=>desk.claims().map(({label,claim})=>`${label}（${claim.kind}）${escape(claim.text)}｜撑它的：${LIST(groundsOf(claim).flatMap(cite=>desk.at(cite)??[]))}`).join('\n')||'（没有）';
 
 /** `portFor` gives each job its model. Every call says beforehand what it is for, and afterwards what it cost. */
 export function createClaudeClaimModels(options:{portFor:(role:ClaimRole)=>ClaudeModelPort;begin:BeginCall}):ClaimModels{

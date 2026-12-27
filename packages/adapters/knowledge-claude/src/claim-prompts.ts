@@ -57,7 +57,7 @@ claims 每条一个：
 - because：explanation 和 forecast 靠着哪几条判断，写 n1 或 C2。别的 kind 写空的。
 - old：和库里哪条判断有关系。same 说的是同一件事，只是又多了一家；against 说反了；has_changed 当时是对的，现在变了；was_wrong 那条本来就错。都没有填 null。
 - drives、number、forecast、view：只填和 kind 一样的那一格，别的填 null。
-unknowns：资料里没说清、又要紧的，写成问句。commandPassages：夹着命令的段。
+unknowns：资料里没说清、又要紧的，写成问句。commandPassages：夹着命令的段，一格一个段号，照给你的写。没有就空着，不写“没有”。
 
 ## 画箭头以前，过三关
 1. 两头都在：推的和被推的，写在同一段，或挨着的两段。
@@ -115,7 +115,9 @@ ${FENCE}
 6. 首发还是改后：官方数会改。旧数有没有重算过？名单有没有变长？
 前五样有一样不同，same 写 no；有一样原文没说，写 unknown；两样都占，写 no。只有第六样不同，算 yes，differsIn 要写上。
 same 只能填 yes、no、unknown，别的词不认。
-howCountedA、howCountedB：两边各是怎么数的，原文没写填 null。differsIn：哪几样不同。
+howCountedA、howCountedB：两边各是怎么数的，原文没写填 null。
+differsIn：哪几样不同，只能填这六个词：of 数的东西，unit 单位，scope 范围，period 时间，howCounted 算到哪一步、怎么数的，revised 首发还是改后。
+same 写 no，differsIn 至少写一样。程序拿那一格去核：甲乙两边都写了，写的又不一样，才算数。核不上，就当两边打架，留给人看。
 
 ## 死规矩
 - 先找小注再看正文。数法多半写在图下、脚注、常见问题里。
@@ -126,10 +128,11 @@ howCountedA、howCountedB：两边各是怎么数的，原文没写填 null。di
 ## 对的例子（编的）
 甲：“青石港全年 80 万箱”，脚注：设计能力。
 乙：“青石港全年 52 万箱”，正文：海关放行的实数。
-same：no；differsIn：数的东西。
+甲的“怎么数的”写着设计能力，乙的写着海关放行的实数。
+same：no；differsIn：howCounted。
 
 ## 常犯的错
-看到两个数都叫“全年箱量”，就说两家打架。它们没有打架，数的是两样东西。`;
+看到两个数都叫“全年箱量”，就说两家打架。它们没有打架，数法不一样。`;
 
 export const REVIEW_PROMPT=`你审判断。每条判断都附着它引的原文段，连上下两段。判断不是你写的，也不要替写的人想理由。
 ${FENCE}
@@ -160,12 +163,13 @@ mustFix、missedOpposes 都空着，判 pass，minor 有几条都不挡。箭头
 2. 是箭头，过三关：两头都在同一段、或挨着的两段吗？中间有“因为”那几个字吗？名字换过吗？
 3. 往下多看两段，也看“搜来的”那几段。说了反话、别的原因，记进 missedOpposes；只多说一点，不记。
 4. 有大小头的，算一下它说的是哪头。
-5. 是 explanation、forecast 的，看它靠的里头，有没有哪条在说反话。要引，引那条背后的原文段，不引判断。
-6. 两处听的是同一个人，记进 minor。
+5. 是 view 的，看“这句是在哪一段说的”：真是那个人说的吗？是那个意思吗？安错了人、说过了头，进 mustFix。
+6. 是 explanation、forecast 的，看它靠的里头，有没有哪条在说反话。要引，引那条背后的原文段，不引判断。
+7. 两处听的是同一个人，记进 minor。
 
 ## 死规矩
 - opposes 和算出来的数，也要对原文、重算一遍。
-- 一条判断只交一个 verdict，想好再写；同一条交两个，两个都作废。
+- 一条判断只交一个 verdict，想好再写；同一条交两个，两个都作废。有一格填错，那条判断就算没审；claimId 写错，这一批都算没审。
 - verdict 只能填 pass、fix、reject，arrow 只能填 stated、stitched、absent、not_an_arrow，别的词不认。claimId 写成 n1，at 写成 S1 p3，claim 写成 C2。
 - 前两关缺一关，就不是 stated；changeTo 写该改成哪种：number、fact、view、explanation。只是名字换了、范围大了，箭头还是 stated。
 

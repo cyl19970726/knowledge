@@ -67,7 +67,7 @@ const sourceKey=({objectId,versionId}:SourceKey)=>`${objectId}/${versionId}`;
 const citeKey=({sourceRef,passage}:Cite)=>`${sourceKey(sourceRef)}/${passage}`;
 const inForce=({state}:Pick<Claim,'state'>)=>state==='standing'||state==='contested'||state==='needs_review';
 /** What a claim falls with: the passages that support it and, for a view, the one where it was said. */
-const groundsOf=(claim:ClaimDraft):Cite[]=>[...claim.supports,...claim.view?[claim.view.saidIn]:[]];
+export const groundsOf=(claim:Pick<ClaimDraft,'supports'|'view'>):Cite[]=>[...claim.supports,...claim.view?[claim.view.saidIn]:[]];
 const learnedAt=({times,...rest}:WrittenClaim,learned:string):ClaimDraft=>({...rest,times:{...times,learned}});
 /** The draft as it will be kept. A cell that is left out and one set to undefined come out the same, and so do spaces around the words. */
 function parseWritten(value:WrittenClaim):WrittenClaim{
