@@ -92,9 +92,9 @@ Worker 的维护模式须显式开启，并提供确定的项目、空间、用�
 | `KNOWLEDGE_CLAUDE_LOCAL_ENABLED` | `1` 时启用。 |
 | `KNOWLEDGE_CLAUDE_LOCAL_LEDGER_FILE` | 必填，绝对路径。每次调用记一笔：角色、模型、用时、字数、按标价折合的美元（只作参考）。不记资料内容。API 和审阅 agent 要填同一个文件，上限才是合起来算的。 |
 | `KNOWLEDGE_CLAUDE_LOCAL_CALLS_PER_ROUND` / `..._CALLS_PER_DAY` / `..._SECONDS_PER_CALL` | 一圈最多几次、一天最多几次（按 UTC 日）、一次最长几秒。默认 40、200、180。 |
-| `KNOWLEDGE_CLAUDE_LOCAL_MODELS` | 按角色换模型，只收全名 `claude-haiku-5-5` 和 `claude-sonnet-5-6`，例如 `ask=claude-sonnet-5-6`；写简称启动就报错，错误里有该填的全名。默认审稿 `review_agent` 用 `claude-sonnet-5-6`，其余用 `claude-haiku-5-5`。写页和审稿设成同一个，启动就报错，除非这个进程管的每个分库都写在下面的 `KNOWLEDGE_REVIEW_SAME_MODEL_SPACES` 里。 |
+| `KNOWLEDGE_CLAUDE_LOCAL_MODELS` | 按角色换模型，只收全名 `claude-haiku-5-5` 和 `claude-sonnet-5-6`，例如 `ask=claude-sonnet-5-6`；写简称启动就报错，错误里有该填的全名。审稿 `review_agent`、提判断 `claim_write`、画箭头的再审一道 `arrow_review` 默认用 `claude-sonnet-5-6`；其余用 `claude-haiku-5-5`，填每段听谁说的 `source_read`、比数法 `number_compare`、审判断 `claim_review` 也在里面。写页和审稿、提判断和审判断，哪一对设成同一个，启动就报错，除非这个进程管的每个分库都写在下面的 `KNOWLEDGE_REVIEW_SAME_MODEL_SPACES` 里。审判断和画箭头的再审一道也不能是同一个，分库放开了也不行。 |
 | `KNOWLEDGE_CLAUDE_LOCAL_COMMAND` | 命令的位置，默认 `claude`。 |
-| `KNOWLEDGE_CLAUDE_ROLES` | 同上表，但不含 `model_call`：通用模型调用只走 API。 |
+| `KNOWLEDGE_CLAUDE_ROLES` | 同上表，但不含 `model_call`：通用模型调用只走 API。多出 `source_read,claim_write,number_compare,claim_review,arrow_review`，把原件变成判断用的，还没有接到服务上。 |
 
 **从写简称的旧版升上来：**
 
@@ -210,10 +210,11 @@ Worker 只有宿主显式提供 `maintenance.semanticSweep` 和支持 `relation_
 库里自己保管的原件，放进来的同时切成一段一段，记在 `ccl_knowledge_source_passages`。每段是原文的一截，一字不改，段号（`p1`、`p2`……）给出去以后不变意思。只存地址的原件、调用者的反馈都不切。
 
 - 早先放进来的原件，API 启动以后在后台分批补切，要有写入权限（`KNOWLEDGE_WRITER_GRANT_JSON`）。停在半路没关系，下次启动接着来；没补到的，读的时候当场切，段号一样。补切不改 epoch，不让任何页失效。
-- 有一份切不了，就跳过它，接着切别的。跳过的原件号和原因写在服务的错误输出里，下次启动再试一次。
-- 搜的时候会带回两样：还有几份看得到的原件没切完、没搜到（`uncut`）；问得太长，有词没用上（`termsDropped`，最多用 64 个词）。
+- 这一份自己有毛病切不了，就跳过它，接着切别的。跳过的原件号和原因写在服务的错误输出里，下次启动再试一次。
+- 别的错（磁盘满、连接断了）换一份也会碰上，这一趟就停下，错误输出里写一句，下次启动接着来；停下时，前面跳过了哪几份不写。被别人占着的，等一等再试，三次还不行才停。
+- 搜的时候会带回两样：还有几份看得到的原件没切完、没搜到（`uncut`）；问得太长，有词没用上（`termsDropped`，最多用 64 个词，里头带数的最多 24 个）。
 - 这张表是算出来的，删掉可以重切。每份原件记着自己是用哪一版切法切的（`passage_cut`），重切用那一版；空着的算第 1 版。所以切法只能加新版本，不能改老的。
-- 读一份原件、按段号取走 `/read-source`；按一句话搜还只有里面的口，没有 HTTP 接口。
+- 读一份原件、按段号取走 `/read-source`；按一句话搜走 `/search`，上面两样变成回话里的 `warnings`。
 
 ## 原件的特征和独立来源（开发工作树候选）
 
