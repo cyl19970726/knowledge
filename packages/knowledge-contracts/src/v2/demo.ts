@@ -187,14 +187,14 @@ const pages: Page[] = [{
     { id: 's3', text: '新报名的屋顶，防水排到了明年春天。', cites: [cite('news-november#p5')], claim: null },
     { id: 's4', text: '也有不同的说法：再带出两支工队，很快就不用排。', cites: [cite('brief-november#p2')], claim: null },
   ],
-  unknowns: [{ text: dispute.text, questionId: dispute.id }], answer: null,
+  sections: [], unknowns: [{ text: dispute.text, questionId: dispute.id }], answer: null,
 }, {
   ...published(pageRef(topic.text)), kind: 'question', title: topic.text, identity: { key: topic.text, aliases: [] }, now: ['s1'],
   sentences: [
     { id: 's1', text: '眼下最拦着的是能用的屋顶不够，屋顶又被防水和水拦着。', cites: [], claim: claimRef('topic-answer/1') },
     { id: 's2', text: '物业的顾虑也在拦着。', cites: [], claim: claimRef('worry-topic/1') },
   ],
-  unknowns: [{ text: gap.text, questionId: gap.id }], answer: claimRef('topic-answer/1'),
+  sections: [], unknowns: [{ text: gap.text, questionId: gap.id }], answer: claimRef('topic-answer/1'),
 }];
 
 const spent = (calls: number, tokens: number, amount: number): Round['spent'] => ({ modelCalls: { state: 'known', value: calls }, tokens: { state: 'known', value: tokens }, money: { state: 'known', amount, currency: 'CNY', source: SYNTHETIC_NOTICE } });

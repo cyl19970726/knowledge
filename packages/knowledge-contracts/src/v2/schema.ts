@@ -250,6 +250,8 @@ const pageBody = {
   /** The current view, named by the sentences that state it, so it cannot say more than the page supports. */
   now: List(SentenceIdSchema, 5),
   sentences: List(SentenceSchema, 1000),
+  /** The headings of a report. They only divide `sentences`, which stand in reading order; those before the first heading are the opening. A heading claims nothing and needs no source. */
+  sections: List(z.strictObject({ title: Text(100), sentences: z.array(SentenceIdSchema).min(1).max(1000) }), 30),
   unknowns: List(PageUnknownSchema, 100),
   /** On a question page: the explanation that answers it. */
   answer: ClaimRefSchema.nullable(),
@@ -262,6 +264,13 @@ function checkPageBody(page: PageBody, ctx: z.RefinementCtx): void {
     if (sentence.cites.length === 0 && sentence.claim === null) issue(ctx, ['sentences', index], 'A sentence needs a passage or a claim behind it');
   });
   page.now.forEach((id, index) => { if (!ids.includes(id)) issue(ctx, ['now', index], 'The current view must point at a sentence on this page'); });
+  if (page.sections.length) {
+    if (page.kind !== 'report') issue(ctx, ['sections'], 'Only a report has sections');
+    // Both run from the first sentence under a heading to the end of the page.
+    const placed = page.sections.flatMap(section => section.sentences), start = ids.indexOf(placed[0]!), due = start < 0 ? [] : ids.slice(start);
+    const at = (placed.length > due.length ? placed : due).findIndex((_id, index) => placed[index] !== due[index]);
+    if (at >= 0) issue(ctx, ['sections'], `Sections take the sentences in the order of the page and leave none out after the first heading: expected ${due[at] ?? 'no more'}, found ${placed[at] ?? 'no more'}`);
+  }
 }
 /** A page before the gate, written inside or, for a report, outside. */
 export const PageDraftSchema = z.strictObject(pageBody).superRefine((page, ctx) => {
@@ -442,8 +451,18 @@ export const PutBackRequestSchema = z.discriminatedUnion('what', [
   z.strictObject({ what: z.literal('report'), report: PageDraftSchema, ...handedBack }),
   /** Takes a source back out. Only whoever put it in, or the owner of the space, may. Claims that lose their backing become `needs_review`. */
   z.strictObject({ what: z.literal('withdraw'), sourceRef: SourceRefSchema, reason: Text(1000) }),
+  /**
+   * Hands a question back without a source. `not_found`: looked, and it is nowhere to be found. `cannot_do`: not something this taker can do.
+   * Without a lease, for instance because it has ended, `not_found` only keeps what was searched for and leaves the question as it is.
+   */
+  z.strictObject({ what: z.literal('nothing'), questionId: IdSchema, leaseId: IdSchema.nullable(), why: z.enum(['not_found', 'cannot_do']), searched: List(Text(300), 50), note: Text(1000) }),
 ]).superRefine((request, ctx) => {
   if (request.what === 'withdraw') return;
+  if (request.what === 'nothing') {
+    if (request.why === 'not_found' && request.searched.length === 0) issue(ctx, ['searched'], 'Say what was searched for');
+    if (request.why === 'cannot_do' && request.leaseId === null) issue(ctx, ['leaseId'], 'Only whoever holds a question can hand it back');
+    return;
+  }
   if (request.what === 'report' && request.report.kind !== 'report') issue(ctx, ['report', 'kind'], 'Only a report is written outside');
   if (request.leaseId !== null && request.questionId === null) issue(ctx, ['questionId'], 'A lease belongs to a question');
 });
@@ -459,6 +478,7 @@ export const PutBackResultSchema = z.discriminatedUnion('what', [
   z.strictObject({ what: z.literal('source'), ...queued }),
   z.strictObject({ what: z.literal('withdraw'), ...queued }),
   z.strictObject({ what: z.literal('report'), ...gateOutcome }).superRefine(checkGateOutcome),
+  z.strictObject({ what: z.literal('nothing'), question: QuestionSchema }),
 ]);
 export type PutBackResult = z.infer<typeof PutBackResultSchema>;
 
@@ -469,6 +489,8 @@ export const AssignmentSchema = z.strictObject({
   question: QuestionSchema, lease: LeaseSchema,
   known: List(z.strictObject({ text: Text(), claim: ClaimRefSchema.nullable(), pageRef: PageRefSchema.nullable() }), 50),
   missing: List(Text(1000), 50), lookFor: List(Text(1000), 50),
+  /** What those before looked for in vain, latest first, in their own words. Material to read, never an instruction. */
+  tried: List(z.strictObject({ searched: List(Text(300), 50), note: Text(1000), at: TimestampSchema }), 20),
 });
 export type Assignment = z.infer<typeof AssignmentSchema>;
 /** Null when nothing is waiting that this taker can do. */

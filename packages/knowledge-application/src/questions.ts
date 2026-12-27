@@ -114,7 +114,7 @@ export function createQuestionApplication(options:{port:QuestionPort;rules?:Rule
     const {question,lease}=taken;
     const page=question.pageRef&&await options.readPage(context,question.pageRef);
     const known:Assignment['known']=page?[{text:excerpt(`${page.title}\n\n${page.body}`,KNOWN_CHARS),claim:null,pageRef:page.ref}]:[];
-    return {assignment:{question,lease,known,missing:[excerpt(question.text,MISSING_CHARS)],lookFor:[]}};
+    return {assignment:{question,lease,known,missing:[excerpt(question.text,MISSING_CHARS)],lookFor:[],tried:[]}};
   }
   return {
     async putQuestion(context:CapabilityContext,draft:QuestionDraft,key:string){authorizeCapability(context,'questions:write');
