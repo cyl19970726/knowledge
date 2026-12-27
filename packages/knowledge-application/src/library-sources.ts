@@ -10,8 +10,8 @@ import {assertStorable,authorizeSourceWrite,type CapabilityContext} from './sour
 export type SourcePutBack=Omit<Extract<PutBackRequest,{what:'source'}>,'what'>;
 export type PutBackJob=Extract<PutBackResult,{what:'source'}>['job'];
 export interface LibrarySourcePort {
-  /** All of it or nothing: the source, its title, what the sender knows, and the look at the question. The same key answers the same. */
-  put(context:CapabilityContext,input:SourcePutBack,key:string):Promise<KnowledgeRef>;
+  /** All of it or nothing: the source, its title, what the sender knows, and the look at the question. The same key answers the same. What was sent and not stored is said through `warn`. */
+  put(context:CapabilityContext,input:SourcePutBack,key:string,warn:(text:string)=>void):Promise<KnowledgeRef>;
 }
 /** Runs once the source is stored and before the answer goes out. A replayed key runs it again, so one stored source must always lead to one job. */
 export type OnStored=(context:CapabilityContext,stored:{sourceRef:KnowledgeRef}&Pick<SourcePutBack,'questionId'|'leaseId'>)=>Promise<PutBackJob>;
@@ -34,14 +34,19 @@ export function sameSource(stored:SourceUpsert,sent:SourceUpsert):boolean{
   const frozen=({obtainedAt:_at,expectedSourceHead:_head,existingObjectId:_object,publisher:_publisher,publishedAt:_day,...rest}:SourceUpsert)=>digest(rest);
   return frozen(stored)===frozen(sent);
 }
-/** Whoever does not say which version they saw may only send what is there already. What their own side calls that version does not matter then. */
+/** Whoever does not say which version they saw may only send what is there already. What their own side calls that version, who fetched it and what they noted beside it do not matter then: the words are the same. */
 export const sameWithoutVersion=(stored:SourceUpsert,sent:SourceUpsert):boolean=>
-  sameSource({...stored,externalIdentity:{...stored.externalIdentity,externalVersion:sent.externalIdentity.externalVersion}},sent);
+  sameSource({...stored,acquirer:sent.acquirer,limitations:sent.limitations,externalIdentity:{...stored.externalIdentity,externalVersion:sent.externalIdentity.externalVersion}},sent);
+/** The stored source keeps its own limitations. Whoever noted others hears it, or a "heard from somebody else" would be lost without a word. */
+export function warnOfUnsaved(stored:Pick<SourceUpsert,'limitations'>,sent:Pick<SourceUpsert,'limitations'>,warn:(text:string)=>void):void{
+  const unsaved=sent.limitations.filter(text=>!stored.limitations.includes(text)).length;
+  if(unsaved)warn(`库里早有这一份，留的是原来写的 limitations。这回写的有 ${unsaved} 条没存下；要存，就放成新的一版：expectedSourceHead 填现在这一版，externalVersion 换一个，原来的 limitations 一起带上。`);
+}
 /** The ledger keeps the id of a lease beside the question, never in it. */
 export const leaseHolds=({lease}:Pick<Question,'lease'>,held:string|null,leaseId:string,now:Date):boolean=>lease!==null&&held===leaseId&&Date.parse(lease.expiresAt)>now.getTime();
 
 const outside=(context:ReadContext,ref:KnowledgeRef)=>ref.projectId!==context.scope.projectId||ref.spaceId!==context.scope.spaceId;
-export const createPutBack=(options:{port:LibrarySourcePort;onStored?:OnStored})=>async(context:CapabilityContext,request:PutBackRequest,key:string):Promise<PutBackResult>=>{
+export const createPutBack=(options:{port:LibrarySourcePort;onStored?:OnStored})=>async(context:CapabilityContext,request:PutBackRequest,key:string,warn:(text:string)=>void=()=>{}):Promise<PutBackResult>=>{
   if(request.what!=='source')throw new KnowledgeError('PUT_BACK_KIND_UNSUPPORTED',`This library does not take a ${request.what} yet`,501);
   const {what,title,features,questionId,leaseId}=request,source=authorizeSourceWrite(context,request.source);
   assertStorable({title,features});
@@ -54,7 +59,7 @@ export const createPutBack=(options:{port:LibrarySourcePort;onStored?:OnStored})
   // Private-use characters are somebody's letters: some PDFs come out in nothing else.
   if(!/[^\s\p{Cc}\p{Cf}\p{Cs}\p{Cn}\p{Default_Ignorable_Code_Point}]/u.test(source.custody.text))
     throw new KnowledgeError('PUT_BACK_TEXT_REQUIRED','custody.text has nothing to read in it, only blanks',422);
-  const sourceRef=await options.port.put(context,{title,source,features,questionId,leaseId},key);
+  const sourceRef=await options.port.put(context,{title,source,features,questionId,leaseId},key,warn);
   try{return {what,sourceRef,job:await options.onStored?.(context,{sourceRef,questionId,leaseId})??null};
   }catch(cause){throw Object.assign(new KnowledgeError('PUT_BACK_UNFINISHED','The source is stored, but not what follows from it; send the same again with the same key',503),{commitStatus:'committed',cause});}
 };

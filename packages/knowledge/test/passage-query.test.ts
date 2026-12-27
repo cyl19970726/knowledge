@@ -41,6 +41,7 @@ test('the bare number of a measure is no word: a piece of it is dropped, and wha
   // The comma of a clause in front of a number, which the full-width one becomes.
   for(const [query,text] of [['200%','从30涨到90，200% 的涨幅'],['涨了150%','去年20，今年50，150%的增长'],['1,200元','从30涨到50，1,200 美元起'],['12.5亿元','营收从10涨到30，12.5 billion 是船票']] as const)assert.ok(held(query,text).length,query);
   assert.ok(!held('200元','要1,200元').includes('200元'));
+  assert.deepEqual(held('200,000元','要1,200,000美元'),[]);
   assert.deepEqual(held('12月','涨了12%'),[]);assert.ok(held('2026年5月','2026-05-03').includes('2026'));
   assert.deepEqual(['abc 15','abc 14'].map(text=>held('abc 15降价',text).length),[2,1],'one model from the next');
 });
