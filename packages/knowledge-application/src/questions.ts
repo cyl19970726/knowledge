@@ -1,9 +1,9 @@
 import type {z} from 'zod';
-import {DEFAULT_RULES,nameKey,type Assignment,type ClaimRef,type Endpoint,type Lease,type Question,type QuestionDraft,type Rules,type V2_PORTS} from '@commerce/knowledge-contracts/v2';
+import {DEFAULT_RULES,nameKey,type Assignment,type ClaimRef,type Endpoint,type Lease,type PutBackRequest,type Question,type QuestionDraft,type Rules,type V2_PORTS} from '@commerce/knowledge-contracts/v2';
 import type {KnowledgeRef} from '@commerce/knowledge-contracts';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import type {ReadContext} from './index.ts';
-import {authorizeCapability,type CapabilityContext} from './sources.ts';
+import {assertStorable,authorizeCapability,type CapabilityContext} from './sources.ts';
 
 type PortTypes=typeof V2_PORTS;
 type Request<N extends keyof PortTypes>=z.infer<PortTypes[N]['request']>;
@@ -19,6 +19,8 @@ export const DEFAULT_COST_ESTIMATE=5;
 export const DRY_ROUNDS=2;
 /** A question whose digesting ended without a word this many times in a row is put aside, for a person to look at. */
 export const LOST_DIGESTS=3;
+/** So many different identities have to say that they cannot do a question before it is put aside, for a person to look at. */
+export const ENOUGH_CANNOT=3;
 /** Lanes in the order they are served. */
 export const LANE_ORDER:readonly Lane[]=['fix','person','self'];
 const LANE_OF_ORIGIN:Readonly<Record<Origin,Lane>>={person:'person',chat:'person',disputed:'fix',expired:'fix',forecast_due:'fix',unknown:'self',empty_cell:'self'};
@@ -37,11 +39,20 @@ const KNOWN_CHARS=2000,MISSING_CHARS=1000;
  * moves what the program worked out by one step at most, and only with `impactWhy`.
  */
 export type QuestionSeed=Omit<QuestionDraft,'from'|'wrongClaim'>&{from:Origin;impactWhy?:string}&Partial<Pick<Question,'wrongClaim'|'pageRef'|'impact'|'uncertainty'|'costEstimate'>>;
+/** Whoever hands a question back without a source, and what they say about it. */
+export type NothingFound=Omit<Extract<PutBackRequest,{what:'nothing'}>,'what'>;
 export interface QuestionPort {
   /** A null key is for callers inside the service: asking the same question twice merges anyway. */
   put(context:CapabilityContext,seed:QuestionSeed,key:string|null):Promise<Result<'putQuestion'>>;
   /** With a round, at most `perRound` different questions of the self lane are handed out in it. */
   take(context:CapabilityContext,request:Request<'takeQuestion'>,key:string|null,self?:{round:number;perRound:number}):Promise<{question:Question;lease:Lease}|null>;
+  /**
+   * Hands a question back without a source. The words are kept in any case; the question itself only moves with a lease that holds. Whoever may not read the
+   * ledger (`mayRead`), and never had this question, hears that there is none.
+   */
+  nothingFound(context:CapabilityContext,request:NothingFound,key:string,mayRead:boolean):Promise<Question>;
+  /** What was looked for in vain, latest first. */
+  tried(context:ReadContext,questionId:string):Promise<Assignment['tried']>;
   /** `seconds` goes with a renewal and with a question handed back, `foundNew` with a digested question that is to be looked at once more. */
   settle(context:ReadContext,questionId:string,leaseId:string,to:State,extra?:{seconds:number}|{foundNew:boolean}):Promise<Question>;
   list(context:ReadContext,request:Omit<Request<'questions'>,'purpose'>):Promise<Result<'questions'>>;
@@ -85,10 +96,23 @@ export function afterRound(question:Question,{dryRounds,impactWas}:DryCount,foun
   if(dryRounds+1<DRY_ROUNDS)return {question,dryRounds:dryRounds+1,impactWas};
   return {question:{...question,impact:question.impact===3?2:1},dryRounds:0,impactWas:impactWas??question.impact};
 }
+/** Who handed a question back without a source since it was last worth asking, and why. By identity and name, for one identity may have many helpers. */
+export type PassedBy=Readonly<Record<string,NothingFound['why']>>;
+export const takerKey=(principalId:string,taker:string):string=>JSON.stringify([principalId,taker]);
+/** How many identities have said that they cannot do it. One that has many helpers is one, whatever names it gives them, or it could put aside by itself what a person asked. */
+const whoCannot=(passedBy:PassedBy):number=>new Set(Object.keys(stillCannot(passedBy)).map(key=>(JSON.parse(key) as [string,string])[0])).size;
+/** Something new came up: it is worth another look, also to those who found nothing. What somebody cannot do they still cannot. */
+export const stillCannot=(passedBy:PassedBy):PassedBy=>Object.fromEntries(Object.entries(passedBy).filter(([,why])=>why==='cannot_do'));
+/** Looked and found nothing: that was a round without anything new. Not something this taker can do: that says nothing about the question, until enough of them have said it. */
+export function backWithNothing(question:Question,{passedBy,...dry}:DryCount&{passedBy:PassedBy},why:NothingFound['why'],who:string):{question:Question;passedBy:PassedBy}&DryCount{
+  const passed={...passedBy,[who]:why};
+  if(why==='not_found')return {...afterRound(moveQuestion(question,'waiting'),dry,false),passedBy:passed};
+  return {...dry,question:moveQuestion(question,whoCannot(passed)<ENOUGH_CANNOT?'waiting':'parked'),passedBy:passed};
+}
 /** Whether whoever asks again is a person, or found something wrong. The library only wondering again raises nothing. */
 export const asksInEarnest=(from:Origin):boolean=>LANE_OF_ORIGIN[from]!=='self';
-/** All three abilities can do any question today. */
-export const canTake=(_question:Question,can:Request<'takeQuestion'>['can']):boolean=>can.length>0;
+/** Every question today is one to find something out for. Whoever can only write reports has nothing to write yet. */
+export const canTake=(can:Request<'takeQuestion'>['can']):boolean=>can.some(item=>item!=='write_report');
 
 /**
  * Two texts with the same key are the same question. Only three things may differ: full or half width, spaces (several are one; none count at the
@@ -143,7 +167,9 @@ export function createQuestionApplication(options:{port:QuestionPort;rules?:Rule
     if(question.wrongClaim&&!wrong)warn('这道题指着一句判断说不对，这次没读到那句，所以“已经知道的”里没有它。');
     const known:Assignment['known']=[...wrong?[{text:excerpt(wrong.text,KNOWN_CHARS),claim:question.wrongClaim,pageRef:null}]:[],
       ...page?[{text:excerpt(`${page.title}\n\n${page.body}`,KNOWN_CHARS),claim:null,pageRef:page.ref}]:[]];
-    return {assignment:{question,lease,known,missing:[excerpt(question.text,MISSING_CHARS)],lookFor:[],tried:[]}};
+    const tried=await port.tried(context,question.id).catch(unread);
+    if(!tried)warn('前面的人为这道题找过什么，这次没读到，所以“前面找过的”里是空的。');
+    return {assignment:{question,lease,known,missing:[excerpt(question.text,MISSING_CHARS)],lookFor:[],tried:tried??[]}};
   }
   return {
     async putQuestion(context:CapabilityContext,draft:QuestionDraft,key:string,warn:(text:string)=>void=()=>{}){authorizeCapability(context,'questions:write');
@@ -154,6 +180,10 @@ export function createQuestionApplication(options:{port:QuestionPort;rules?:Rule
       if(!merged||question.why===draft.why||context.authorization.actions.includes('questions:read'))return {question,merged};
       warn('这道题早就有人问过。别人为什么问，你看不到，“为什么问”那一格放的是你这次写的。');return {question:{...question,why:draft.why},merged};},
     async takeQuestion(context:CapabilityContext,request:Request<'takeQuestion'>,key:string,warn?:(text:string)=>void){authorizeCapability(context,'questions:take');return take(context,request,key,undefined,warn);},
+    /** Behind `put_back`: whoever could take the question may say that nothing came of it. */
+    async nothingFound(context:CapabilityContext,request:NothingFound,key:string){authorizeCapability(context,'questions:take');
+      assertStorable({searched:request.searched,note:request.note});
+      return port.nothingFound(context,request,key,context.authorization.actions.includes('questions:read'));},
     async questions(context:CapabilityContext,request:Request<'questions'>){authorizeCapability(context,'questions:read');
       if(request.purpose!==context.purpose)throw new KnowledgeError('PURPOSE_MISMATCH','Requested purpose differs from authenticated context',403);
       return port.list(context,request);},
