@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {cutPassages,sourceTitle,type SourcePassage} from '../src/passages.ts';
+import {seededRandom} from '../../../scripts/runtime/test-random.ts';
 
 /** Every text here is synthetic. */
 const MIXED=`# 合成示例：书船
@@ -117,9 +118,10 @@ test('any text is kept whole, including the awkward ones',()=>{
   for(const text of ['x',' ',' '.repeat(50_000),'\n\n\n甲\r\n\r\n乙\r\n','😀'.repeat(20_000),`x${'😀'.repeat(20_000)}`,`${' '.repeat(90_000)}x`,'.'.repeat(99_999)+'a','# '.repeat(9000),
     '# 只有标题\n\n## 还是标题','---\n\n---','\uFEFF甲\u3000\n\u3000\n乙'])assertFaithful(text);
   assert.deepEqual(cutPassages(''),[]);
-  let seed=7;const next=(below:number)=>(seed=(seed*1103515245+12345)%2147483648)%below;
+  const {next,pick}=seededRandom(7),texts=new Set<string>();
   const parts=['甲乙丙','。','，',' ','\n','\n\n','# ','- ','| a | b |\n','1. ','1、','word ','. ','😀','…','”','\t','\r\n','\u3000','长'.repeat(700),'long '.repeat(300)];
-  for(let round=0;round<300;round++)assertFaithful(`甲${Array.from({length:1+next(200)},()=>parts[next(parts.length)]).join('')}`);
+  for(let round=0;round<300;round++)texts.add(`甲${Array.from({length:1+next(200)},()=>pick(parts)).join('')}`);
+  assert.ok(texts.size>290);for(const text of texts)assertFaithful(text);
 });
 
 test('a title is read from the opening passage and never guessed',()=>{

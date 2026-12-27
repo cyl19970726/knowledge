@@ -1,7 +1,8 @@
 import { nameKey } from './map.js';
-import type { Cite, HeardFrom, Source } from './schema.js';
+import type { Cite, HeardFrom, Passage, Source } from './schema.js';
 
-type CountedSource = Pick<Source, 'record' | 'features' | 'passages'>;
+/** Counting needs no `leanedOnBy`, so a caller without the claims at hand can count too. */
+export type CountedSource = Pick<Source, 'record' | 'features'> & { passages: readonly Passage[] };
 /** One text, however many sources carry it. */
 interface Text { id: string; copies: CountedSource[]; publishers: Set<string> }
 /** What is written down about who speaks: in one passage, in a whole text, or in all that one speaker published. */

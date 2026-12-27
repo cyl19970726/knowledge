@@ -68,6 +68,6 @@ export function createPgSourceFeatures(pool:Pool,options:{sources:SourceOwnerPor
     if(!features){const source=await readableSource(pool,context,ref);features=firstFeatures(source.payload,source.text,UNDECLARED);}
     const from=new Map(heard.map(row=>[`p${row.passage}`,row.heard_from]));
     return SourceSchema.parse({record,title:sourceTitle(passages[0]?.text??''),features,
-      passages:passages.filter(item=>!only||only.includes(item.id)).map(({id,text})=>({id,text,heardFrom:from.get(id)??null}))});
+      passages:passages.filter(item=>!only||only.includes(item.id)).map(({id,text})=>({id,text,heardFrom:from.get(id)??null,leanedOnBy:[]}))});
   },
 };}
