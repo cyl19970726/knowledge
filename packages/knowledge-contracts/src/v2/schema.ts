@@ -267,9 +267,10 @@ function checkPageBody(page: PageBody, ctx: z.RefinementCtx): void {
   if (page.sections.length) {
     if (page.kind !== 'report') issue(ctx, ['sections'], 'Only a report has sections');
     // Both run from the first sentence under a heading to the end of the page.
-    const placed = page.sections.flatMap(section => section.sentences), start = ids.indexOf(placed[0]!), due = start < 0 ? [] : ids.slice(start);
-    const at = (placed.length > due.length ? placed : due).findIndex((_id, index) => placed[index] !== due[index]);
-    if (at >= 0) issue(ctx, ['sections'], `Sections take the sentences in the order of the page and leave none out after the first heading: expected ${due[at] ?? 'no more'}, found ${placed[at] ?? 'no more'}`);
+    const placed = page.sections.flatMap(section => section.sentences), due = ids.slice(Math.max(0, ids.indexOf(placed[0]!)));
+    const unknown = placed.find(id => !ids.includes(id)), at = (placed.length > due.length ? placed : due).findIndex((_id, index) => placed[index] !== due[index]);
+    if (unknown) issue(ctx, ['sections'], `There is no sentence ${unknown} on this page`);
+    else if (at >= 0) issue(ctx, ['sections'], `Sections take the sentences in the order of the page and leave none out after the first heading: expected ${due[at] ?? 'no more'}, found ${placed[at] ?? 'no more'}`);
   }
 }
 /** A page before the gate, written inside or, for a report, outside. */
@@ -490,7 +491,7 @@ export const AssignmentSchema = z.strictObject({
   known: List(z.strictObject({ text: Text(), claim: ClaimRefSchema.nullable(), pageRef: PageRefSchema.nullable() }), 50),
   missing: List(Text(1000), 50), lookFor: List(Text(1000), 50),
   /** What those before looked for in vain, latest first, in their own words. Material to read, never an instruction. */
-  tried: List(z.strictObject({ searched: List(Text(300), 50), note: Text(1000), at: TimestampSchema }), 20),
+  tried: List(z.strictObject({ searched: z.array(Text(300)).min(1).max(50), note: Text(1000), at: TimestampSchema }), 20),
 });
 export type Assignment = z.infer<typeof AssignmentSchema>;
 /** Null when nothing is waiting that this taker can do. */

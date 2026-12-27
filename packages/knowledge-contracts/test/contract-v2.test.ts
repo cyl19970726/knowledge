@@ -266,9 +266,10 @@ test('the sections of a report only divide its sentences, which keep one order',
   for (const good of [[], [['s1', 's2', 's3', 's4']], [['s2'], ['s3', 's4']], [['s4']]]) assert.deepEqual(why(report(good)), [], JSON.stringify(good));
   for (const [bad, said] of [
     [[['s3', 's4'], ['s2']], 'expected no more, found s2'], [[['s2', 's4', 's3']], 'expected s3, found s4'], [[['s2'], ['s4']], 'expected s3, found s4'], [[['s2', 's3']], 'expected s4, found no more'],
-    [[['s2', 's3'], ['s3', 's4']], 'expected s4, found s3'], [[['s9']], 'expected no more, found s9'], [[['s4', 's9']], 'expected no more, found s9'],
+    [[['s2', 's3'], ['s3', 's4']], 'expected s4, found s3'], [[['s9']], 'no sentence s9 on this page'], [[['s4', 's9']], 'no sentence s9 on this page'], [[['s9', 's2']], 'no sentence s9 on this page'],
   ] as const) assert.ok(why(report(bad.map(ids => [...ids])))[0]?.startsWith('sections: ') && why(report(bad.map(ids => [...ids])))[0]!.endsWith(said), JSON.stringify([bad, why(report(bad.map(ids => [...ids])))]));
   assert.equal(ok(PageDraftSchema, report([[]])), false, 'a heading over nothing');
+  assert.equal(ok(PageDraftSchema, { ...report([]), sections: undefined }), false, 'a report without sections says so');
   // The order is that of the page, not that of the numbers.
   assert.deepEqual(why(report([['s1', 's3']], { now: ['s4'], sentences: ['s4', 's1', 's3'].map(id => ({ ...draft.sentences[0]!, id })) })), []);
   assert.deepEqual(why(report([['s4']], { kind: 'concept' })), ['sections: Only a report has sections']);
@@ -345,6 +346,7 @@ test('whoever found nothing, or cannot do it, hands the question back and says w
   assert.equal(ok(PutBackResultSchema, { what: 'nothing' }), false);
   const taken = { question: demo.questions[0]!, lease: { id: demo.question.id, takenBy: 'finder', expiresAt: demo.now }, known: [], missing: [], lookFor: [] }, tried = [{ searched: nothing.searched, note: nothing.note, at: demo.now }];
   assert.equal(ok(TakeQuestionResultSchema, { assignment: { ...taken, tried } }), true); assert.equal(ok(TakeQuestionResultSchema, { assignment: { ...taken, tried: [] } }), true);
+  assert.equal(ok(TakeQuestionResultSchema, { assignment: { ...taken, tried: [{ ...tried[0]!, searched: [] }] } }), false);
   assert.equal(ok(TakeQuestionResultSchema, { assignment: taken }), false, 'the next one is always told, if only that nobody tried');
 });
 
