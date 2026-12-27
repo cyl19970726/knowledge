@@ -315,6 +315,22 @@ dbTest('two that come in turn have turns of their own, or what only one of them 
     assert.deepEqual([out.filter((_,turn)=>turn%2===0).includes('难'),out.filter((text,turn)=>turn%2===1&&text==='难').length],[false,3],out.join(''));
   });
 });
+dbTest('the names of one identity that always come in the same order leave nothing undone that only one of them can do',{timeout:90_000},async()=>{
+  await withLibrary(async({clock,context,questions})=>{const {internal}=questions,hand=(turn:number)=>turn%2?'乙手':'甲手',out:string[]=[];
+    for(const [text,extra] of [['难',{from:'person',impact:3}],['易',{from:'person',impact:3}],['自',{impact:2}]] as [string,Partial<QuestionSeed>][])await internal.put(context,seedOf(text,extra));
+    // 甲手 says that it cannot do 难. From then on it always comes first, and by the turns of both together it would always get what people asked.
+    for(let turn=0;turn<48;turn++){const {question,lease}=(await internal.take(context,want({taker:hand(turn)}))).assignment!;clock.at+=MINUTE/2;out.push(`${hand(turn)[0]}${question.text}`);
+      if(turn%2===0&&question.text==='难')await questions.nothingFound(context,{questionId:question.id,leaseId:lease.id,why:'cannot_do',searched:[],note:'合成：我出不了门'},randomUUID());
+      else{await internal.handBack(context,question.id,lease.id);await internal.lookAgain(context,question.id,lease.id,true);}}
+    assert.ok(out.filter(item=>item==='甲难').length<=1,out.join(' '));assert.ok(out.slice(24).filter(item=>item==='乙难').length>=2,out.join(' '));
+  });
+});
+dbTest('a question that a person asks again each time it comes back does not keep the others of its kind waiting',{timeout:90_000},async()=>{
+  await withLibrary(async library=>{const {context,questions:{internal}}=library,ask=(text:string)=>internal.put(context,seedOf(text,{from:'person',impact:3}));let last='';
+    for(const text of ['甲','乙','丙'])await ask(text);
+    const {out,count}=await worked(library,12,text=>{last=text;return true;},async()=>{if(last==='甲')await ask('甲');});assert.deepEqual([out.join(''),count('甲','乙','丙')],['甲甲乙甲丙甲乙甲丙甲乙甲',[7,3,2]]);
+  });
+});
 dbTest('a question that goes out again and again and is never heard of is there for a person to see, until there is a word about it',{timeout:90_000},async()=>{
   await withLibrary(async({pool,clock,context,questions})=>{
     const {internal}=questions,{question}=await internal.put(context,seedOf('合成：谁领谁死',{from:'person',impact:3})),{question:fine}=await internal.put(context,seedOf('合成：好好的'));

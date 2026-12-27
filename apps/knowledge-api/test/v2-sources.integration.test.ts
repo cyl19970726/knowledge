@@ -215,15 +215,25 @@ dbTest('a source handed in for a question needs that question here, and a lease 
   assert.deepEqual(await refused(randomUUID(),null),[422,'QUESTION_UNKNOWN']);assert.deepEqual(await refused(elsewhere.id,null),[422,'QUESTION_UNKNOWN']);
   assert.deepEqual(await refused(one.question.id,randomUUID()),[409,'QUESTION_LEASE_INVALID']);assert.deepEqual(await refused(one.question.id,two.lease.id),[409,'QUESTION_LEASE_INVALID']);
   assert.deepEqual(await everything(pool),before,'a refused one leaves nothing behind');
-  const ledger=await rows(pool,'questions');
-  await stored(send,'finder',handIn({questionId:one.question.id}));
+  const ledger=async()=>(await rows(pool,'questions') as {id:string;came_in:boolean}[]).map(({came_in,...row})=>row).sort((a,b)=>a.id.localeCompare(b.id)),moved=await ledger(),came=async()=>(await pool.query<{id:string}>('SELECT id FROM ccl_knowledge_questions WHERE came_in')).rows.map(({id})=>id);
+  await stored(send,'finder',handIn({questionId:one.question.id}));assert.deepEqual(await came(),[],'nobody is at work on it who brought this one');
   const key=randomUUID(),body=handIn({questionId:one.question.id,leaseId:one.lease.id}),ref=await stored(send,'finder',body,{key});
-  assert.deepEqual(await rows(pool,'questions'),ledger,'the question is not moved on');
+  assert.deepEqual(await ledger(),moved,'the question is not moved on');assert.deepEqual(await came(),[one.question.id]);
   clock.at+=1000*MINUTE;assert.deepEqual(await stored(send,'finder',body,{key}),ref);
   await stored(send,'finder',handIn({questionId:one.question.id,leaseId:one.lease.id}));
   const port=(later:number)=>createPgLibrarySources(pool,{writerGrant:config.writerGrant!,realNow:()=>Date.now()+later}),given=()=>({title:'合成的标题',source:sourceOf(),features:{},questionId:one.question.id,leaseId:one.lease.id}),mine=given(),finder=contextOf('finder'),again=randomUUID(),quiet=()=>undefined;
   const there=await port(0).put(finder,mine,again,quiet);await assert.rejects(port(MINUTE).put(finder,given(),randomUUID(),quiet),(error:{code?:string})=>error.code==='QUESTION_LEASE_INVALID','the minute is over, by the clock on the wall');
   assert.deepEqual(await port(MINUTE).put(finder,mine,again,quiet),there,'a repeat is not judged by a lease that has ended since');
+}));
+
+dbTest('a source is a word about its question also where nobody works sources through',{timeout:90_000},async()=>withLibrary(async({pool,config,contextOf})=>{
+  const writerGrant=config.writerGrant!,context=contextOf('finder'),clock={at:Date.now()},now=()=>new Date(clock.at),realNow=()=>clock.at,questions=createPgQuestions(pool,{writerGrant,now,realNow}),sources=createPgLibrarySources(pool,{writerGrant,realNow});
+  const {question}=await questions.put(context,{text:'合成：谁来都放一份的题',parent:null,about:[],from:'unknown',why:'synthetic',cameFrom:null},null);
+  const out=async(bring:boolean)=>{const {lease}=(await questions.take(context,{taker:'synthetic-finder',can:['find_sources'],leaseSeconds:60},null))!;
+    if(bring)await sources.put(context,{title:'合成的标题',source:sourceOf(),features:{},questionId:question.id,leaseId:lease.id},randomUUID(),()=>undefined);clock.at+=MINUTE;};
+  const stands=async()=>{await questions.list(context,{limit:10});return (await pool.query('SELECT question->>$1 AS state,no_word,came_in,dry_rounds FROM ccl_knowledge_questions',['state'])).rows[0];},fresh={state:'waiting',no_word:null,came_in:false,dry_rounds:0};
+  for(let time=0;time<3;time++)await out(true);assert.deepEqual(await stands(),fresh);
+  await out(false);await out(false);assert.equal((await stands()).no_word.times,2);await out(true);assert.deepEqual(await stands(),fresh,'counted anew');assert.deepEqual(await rows(pool,'digest_jobs'),[],'there was nobody to work them through');
 }));
 
 dbTest('whoever found nothing says so where a source would come in, and no source is written for it',{timeout:90_000},async()=>withLibrary(async({pool,send})=>{

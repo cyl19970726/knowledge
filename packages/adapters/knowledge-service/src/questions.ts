@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
 import {QuestionSchema,type Lease,type Question} from '@commerce/knowledge-contracts/v2';
-import {LANE_ORDER,NO_WORD_TIMES,OWN_WAITING,PERSON_ORIGINS,afterDigest,afterRound,askAgain,asksInEarnest,backWithNothing,canTake,cannotBeDone,comeBack,howManyCannot,impactOf,moveQuestion,newQuestion,nextInTurn,questionKey,questionScope,raiseAgain,takerKey,type CapabilityContext,type Counts,type NothingFound,type PassedBy,type QuestionPort,type QuestionSeed,type ReadContext,type Standing,type Stood} from '@commerce/knowledge-application';
+import {LANE_ORDER,NO_WORD_TIMES,OWN_WAITING,PERSON_ORIGINS,afterDigest,afterRound,askAgain,asksInEarnest,backWithNothing,canTake,cannotBeDone,comeBack,howManyCannot,impactOf,jumps,moveQuestion,newQuestion,nextInTurn,questionKey,questionScope,raiseAgain,takerKey,turnsSoFar,waitedLongest,type CapabilityContext,type Counts,type NothingFound,type PassedBy,type QuestionPort,type QuestionSeed,type ReadContext,type Standing,type Stood,type Takes,type Waiting} from '@commerce/knowledge-application';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {digest} from '@commerce/knowledge-core/utils';
 import {assertKnowledgeWriterAuthority,type KnowledgeWriterGrant} from '@commerce/knowledge-core/writer-authority';
@@ -12,8 +12,8 @@ import {capabilityTransaction,installCapabilityWriterGuards,migrateCapabilityRec
  * One row per question plus one row per change, each holding the whole question as it stood. Neither touches the epoch or the invalidities.
  * `asked_again` keeps who asked a merged question once more, and why: the question itself only has room for the first. `impact_why` is what a model said
  * for moving the impact, `lost_digests` how often in a row digesting it ended without a word, `passed_by` who handed it back without a source.
- * `holder` is whoever has it now, `handed_in` the jobs of the sources that came in under the lease it is out on, and `found_new` whether one of them brought
- * something new. All three belong to that one lease. `no_word` says how many leases in a row ran out without a source or a word, and when the last one did.
+ * `holder` is whoever has it now, `handed_in` the jobs of the sources that came in under the lease it is out on, `came_in` whether any did, also where nobody works sources through, and `found_new` whether one of them brought
+ * something new. All four belong to that one lease. `no_word` says how many leases in a row ran out without a source or a word, and when the last one did.
  * What the library asks by itself says something of the source it came from, so only that source's readers hear of it, see `HEARD`.
  * A change keeps who took the question (`taken_by`, on the change that hands it out and on no other), what somebody said who found nothing or could not do it
  * (`nothing_found`), and `passed_by` and `no_word` as they were after it. Whose turn it is, and how long a question has waited, is read from these changes.
@@ -28,7 +28,7 @@ export async function migrateQuestions(pool:Pool):Promise<void>{
       project_id text NOT NULL,space_id text NOT NULL,question_id text NOT NULL,seq bigint GENERATED ALWAYS AS IDENTITY,
       at timestamptz NOT NULL,round integer,asked_again jsonb,question jsonb NOT NULL,PRIMARY KEY(project_id,space_id,question_id,seq));
     ALTER TABLE ccl_knowledge_questions ADD COLUMN IF NOT EXISTS impact_was integer,ADD COLUMN IF NOT EXISTS impact_why text,ADD COLUMN IF NOT EXISTS lost_digests integer NOT NULL DEFAULT 0,ADD COLUMN IF NOT EXISTS passed_by jsonb NOT NULL DEFAULT '{}',
-      ADD COLUMN IF NOT EXISTS holder text,ADD COLUMN IF NOT EXISTS handed_in text[] NOT NULL DEFAULT '{}',ADD COLUMN IF NOT EXISTS found_new boolean NOT NULL DEFAULT false,ADD COLUMN IF NOT EXISTS no_word jsonb;
+      ADD COLUMN IF NOT EXISTS holder text,ADD COLUMN IF NOT EXISTS handed_in text[] NOT NULL DEFAULT '{}',ADD COLUMN IF NOT EXISTS found_new boolean NOT NULL DEFAULT false,ADD COLUMN IF NOT EXISTS came_in boolean NOT NULL DEFAULT false,ADD COLUMN IF NOT EXISTS no_word jsonb;
     ALTER TABLE ccl_knowledge_question_changes ADD COLUMN IF NOT EXISTS taken_by text,ADD COLUMN IF NOT EXISTS nothing_found jsonb,ADD COLUMN IF NOT EXISTS passed_by jsonb NOT NULL DEFAULT '{}',ADD COLUMN IF NOT EXISTS no_word jsonb;
     CREATE INDEX IF NOT EXISTS ccl_question_changes_taken ON ccl_knowledge_question_changes(project_id,space_id,taken_by,seq) WHERE taken_by IS NOT NULL;
     CREATE OR REPLACE FUNCTION ccl_question_changes_reject_mutation() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'Question changes are append only'; END; $$;
@@ -50,9 +50,11 @@ const HEARD=(question:string,reader:string)=>`(${question}->>'from'<>'unknown' O
   WHERE h.project_id=$1 AND h.space_id=$2 AND h.object_id=${question}#>>'{cameFrom,sourceRef,objectId}' AND h.readers ? ${reader}))`;
 const due=`FROM ccl_knowledge_questions WHERE ${here} AND ${until}<=$3`;
 
-type QuestionRow={question:Question;lease_id:string|null;dry_rounds:number;impact_was:Counts['impactWas'];lost_digests:number;passed_by:PassedBy;handed_in:string[];found_new:boolean;no_word:NoWord|null};
+/** Read off the changes `c` of one question; `persons` are the origins that mean that a person asked. */
+const waited=(persons:string)=>`min(c.seq)::float8 AS asked,max(c.seq) FILTER(WHERE c.taken_by IS NOT NULL)::float8 AS taken,max(c.seq) FILTER(WHERE c.asked_again->>'from'=ANY(${persons}))::float8 AS again`;
+type QuestionRow={question:Question;lease_id:string|null;dry_rounds:number;impact_was:Counts['impactWas'];lost_digests:number;passed_by:PassedBy;handed_in:string[];found_new:boolean;came_in:boolean;no_word:NoWord|null};
 type NoWord={times:number;at:string};
-const ROW='question,lease_id,dry_rounds,impact_was,lost_digests,passed_by,handed_in,found_new,no_word',countsOf=(row:QuestionRow):Counts=>({dryRounds:row.dry_rounds,impactWas:row.impact_was,passedBy:row.passed_by});
+const ROW='question,lease_id,dry_rounds,impact_was,lost_digests,passed_by,handed_in,found_new,came_in,no_word',countsOf=(row:QuestionRow):Counts=>({dryRounds:row.dry_rounds,impactWas:row.impact_was,passedBy:row.passed_by});
 const find=async(db:Pick<PoolClient,'query'>,context:ReadContext,column:'id'|'merge_key',value:string|null)=>
   (await db.query<QuestionRow>(`SELECT ${ROW} FROM ccl_knowledge_questions WHERE ${here} AND ${column}=$3`,[...scoped(context),value])).rows[0];
 type Beside={askedAgain?:object;takenBy?:string;nothingFound?:Pick<NothingFound,'why'|'searched'|'note'>&{taker:string|null;principalId:string}};
@@ -69,7 +71,7 @@ async function save(client:PoolClient,context:ReadContext,value:Question,at:stri
   await client.query(`UPDATE ccl_knowledge_questions SET question=$4,lease_id=CASE WHEN $5 IN ('taken','digesting') THEN COALESCE($6,lease_id) END,
     digest_until=CASE WHEN $5='digesting' THEN COALESCE($7,digest_until) END,dry_rounds=COALESCE($8,dry_rounds),impact_was=CASE WHEN $9::boolean THEN $10::integer ELSE impact_was END,
     lost_digests=COALESCE($11,lost_digests),passed_by=COALESCE($12,passed_by),holder=CASE WHEN $5='taken' THEN COALESCE($13,holder) END,
-    handed_in=CASE WHEN $5 IN ('taken','digesting') THEN handed_in ELSE '{}' END,found_new=found_new AND $5 IN ('taken','digesting'),
+    handed_in=CASE WHEN $5 IN ('taken','digesting') THEN handed_in ELSE '{}' END,found_new=found_new AND $5 IN ('taken','digesting'),came_in=came_in AND $5 IN ('taken','digesting'),
     no_word=CASE WHEN $14::boolean THEN $15::jsonb ELSE no_word END WHERE ${here} AND id=$3`,
     [...scoped(context),question.id,question,question.state,leaseId??null,digestUntil??null,settled?0:counts?.dryRounds??null,!!counts,counts?.impactWas??null,settled?0:lostDigests??null,counts?.passedBy??(settled?{}:null),holder??null,noWord!==undefined,noWord??null]);
   await record(client,context,question,at,round??null,beside);return question;
@@ -94,14 +96,18 @@ async function releaseExpired(client:PoolClient,context:ReadContext,{real,ahead}
   for(const row of (await client.query<QuestionRow&{ended:Date}>(`SELECT ${ROW},${until} AS ended ${due} ORDER BY seq`,[...scoped(context),real])).rows){
     const {question}=row,at=new Date(row.ended.getTime()+ahead).toISOString();
     if(question.state==='taken'&&row.handed_in.length){await handedOver(client,context,row,at);continue;}
-    if(question.state==='taken'){await save(client,context,moveQuestion(question,'waiting'),at,{noWord:{times:(row.no_word?.times??0)+1,at}});continue;}
+    if(question.state==='taken'){await save(client,context,moveQuestion(question,'waiting'),at,{noWord:row.came_in?null:{times:(row.no_word?.times??0)+1,at}});continue;}
     const {question:next,lostDigests,...counts}=afterDigest(question,{...countsOf(row),lostDigests:row.lost_digests},{foundNew:row.found_new,failed:true});
     await save(client,context,next,at,{counts,lostDigests});
   }
 }
-/** For a caller that holds the project's writer transaction, as are the next two. A source was handed in under this lease: once whoever has it is through, the question waits for this one too. */
+/** For a caller that holds the project's writer transaction, as are the next three. A source was handed in under this lease: once whoever has it is through, the question waits for this one too. */
 export async function handIn(client:PoolClient,context:ReadContext,{questionId,leaseId}:{questionId:string;leaseId:string},job:string):Promise<void>{
   await client.query(`UPDATE ccl_knowledge_questions SET handed_in=handed_in||$5::text WHERE ${here} AND id=$3 AND lease_id=$4 AND NOT $5=ANY(handed_in)`,[...scoped(context),questionId,leaseId,job]);
+}
+/** The same where there may be no job: said by whoever stores the source, so that a question that brought one is not taken for one that nobody hears of again. */
+export async function cameIn(client:PoolClient,context:ReadContext,{questionId,leaseId}:{questionId:string;leaseId:string}):Promise<void>{
+  await client.query(`UPDATE ccl_knowledge_questions SET came_in=true WHERE ${here} AND id=$3 AND lease_id=$4`,[...scoped(context),questionId,leaseId]);
 }
 /** Something new came out of this job: every question it was handed in for counts again for what it did before its dry rounds, and one that was put aside is asked again. */
 export async function raiseQuestions(client:PoolClient,context:ReadContext,{job,questionId}:{job:string;questionId:string|null},clocks:Clocks,round:number):Promise<void>{
@@ -203,14 +209,16 @@ export function createPgQuestions(pool:Pool,options:{writerGrant:KnowledgeWriter
         const theirs=`${here} AND question->>'state'='waiting' AND question->>'lane'=ANY($3) AND passed_by->>$4::text IS DISTINCT FROM 'cannot_do' AND ${HEARD('question','$5')}`,mine=[...args,lanes,holder,context.principal.id];
         const open=canTake(request.can)?(await client.query<Pick<Question,'lane'|'impact'>>(`SELECT DISTINCT question->>'lane' AS lane,(question->>'impact')::int AS impact FROM ccl_knowledge_questions WHERE ${theirs}`,mine)).rows:[];
         // Each identity has turns of its own: with one row of turns for all, whoever always comes at the same place in it would never get some kinds, and nobody else may be able to do those.
-        const next=nextInTurn(open,(await client.query<{lane:Question['lane'];times:number}>(`SELECT question->>'lane' AS lane,count(*)::int AS times FROM ccl_knowledge_question_changes
-          WHERE ${here} AND taken_by=$3 GROUP BY 1 ORDER BY max(seq) DESC`,[...args,context.principal.id])).rows);
-        // The one that waited longest: from when it last went out, whoever had it, or from when it was asked if it has not since a person last asked.
-        const question=next&&(await client.query<{question:Question}>(`SELECT question FROM ccl_knowledge_questions q CROSS JOIN LATERAL(
-            SELECT min(c.seq) AS asked,max(c.seq) FILTER(WHERE c.taken_by IS NOT NULL) AS taken,max(c.seq) FILTER(WHERE c.asked_again->>'from'=ANY($8)) AS again
-            FROM ccl_knowledge_question_changes c WHERE c.project_id=q.project_id AND c.space_id=q.space_id AND c.question_id=q.id) w
-          WHERE ${theirs} AND question->>'lane'=$6 AND (question->>'impact')::int=$7
-          ORDER BY CASE WHEN w.taken>COALESCE(w.again,0) THEN w.taken ELSE w.asked END LIMIT 1`,[...mine,next.lane,next.impact,PERSON_ORIGINS])).rows[0]?.question;
+        // Its names share them until one has had enough to have its own.
+        const next=nextInTurn(open,turnsSoFar((await client.query<Takes>(`SELECT question->>'lane' AS lane,question#>>'{lease,takenBy}'=$4 AS own,count(*)::int AS times,max(seq)::float8 AS last FROM ccl_knowledge_question_changes
+          WHERE ${here} AND taken_by=$3 GROUP BY 1,2`,[...args,context.principal.id,request.taker])).rows));
+        const first=next&&waitedLongest((await client.query<Waiting>(`SELECT id,w.* FROM ccl_knowledge_questions q CROSS JOIN LATERAL(SELECT ${waited('$8')} FROM ccl_knowledge_question_changes c
+            WHERE c.project_id=q.project_id AND c.space_id=q.space_id AND c.question_id=q.id) w WHERE ${theirs} AND question->>'lane'=$6 AND (question->>'impact')::int=$7`,[...mine,next.lane,next.impact,PERSON_ORIGINS])).rows,
+          (await client.query<Omit<Waiting,'id'>>(`WITH gone AS(SELECT question_id,seq,taken_by=$6 AND question#>>'{lease,takenBy}'=$7 AS own FROM ccl_knowledge_question_changes
+              WHERE ${here} AND taken_by IS NOT NULL AND question->>'lane'=$3 AND (question->>'impact')::int=$4)
+            SELECT w.* FROM ((SELECT question_id,seq FROM gone ORDER BY seq DESC LIMIT 1) UNION (SELECT question_id,seq FROM gone WHERE own ORDER BY seq DESC LIMIT 1)) l
+            CROSS JOIN LATERAL(SELECT ${waited('$5')} FROM ccl_knowledge_question_changes c WHERE c.project_id=$1 AND c.space_id=$2 AND c.question_id=l.question_id AND c.seq<l.seq) w`,[...args,next.lane,next.impact,PERSON_ORIGINS,context.principal.id,request.taker])).rows.some(jumps));
+        const question=first&&(await find(client,context,'id',first.id)).question;
         if(!question)return {questionId:null,leaseId:null};
         const leaseId=randomUUID(),held={takenBy:request.taker,expiresAt:new Date(time.real.getTime()+request.leaseSeconds*1000).toISOString()};
         await save(client,context,moveQuestion(question,'taken',held),time.now.toISOString(),{leaseId,holder,takenBy:context.principal.id,...self?{round:self.round}:{}});

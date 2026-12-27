@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {randomUUID} from 'node:crypto';
 import {QuestionSchema,TakeQuestionResultSchema,type Question} from '@commerce/knowledge-contracts/v2';
-import {DOUBT_CHARS,doubtSeed,ENOUGH_CANNOT,IMPACT_TURNS,LOST_DIGESTS,OWN_WAITING,PERSON_ORIGINS,afterDigest,cannotBeDone,comeBack,howManyCannot,DEFAULT_COST_ESTIMATE,DEFAULT_UNCERTAINTY,DRY_ROUNDS,QUESTION_MOVES,afterRound,askAgain,asksInEarnest,backWithNothing,canTake,createQuestionApplication,impactOf,moveQuestion,newQuestion,nextInTurn,questionKey,questionScope,settleImpact,stillCannot,takerKey,type Counts,type PassedBy,type QuestionPort,wondered} from '../src/questions.ts';
+import {DOUBT_CHARS,OWN_TURNS,doubtSeed,ENOUGH_CANNOT,IMPACT_TURNS,LOST_DIGESTS,OWN_WAITING,PERSON_ORIGINS,afterDigest,cannotBeDone,comeBack,howManyCannot,jumps,DEFAULT_COST_ESTIMATE,DEFAULT_UNCERTAINTY,DRY_ROUNDS,QUESTION_MOVES,afterRound,askAgain,asksInEarnest,backWithNothing,canTake,createQuestionApplication,impactOf,moveQuestion,newQuestion,nextInTurn,questionKey,questionScope,settleImpact,stillCannot,takerKey,turnsSoFar,waitedLongest,type Counts,type PassedBy,type Waiting,type QuestionPort,wondered} from '../src/questions.ts';
 import type {CapabilityContext} from '../src/sources.ts';
 import {seededRandom} from '../../../scripts/runtime/test-random.ts';
 
@@ -238,16 +238,18 @@ test('a mistake first but not twice running, then people and the library in turn
     [['self 1','self 2'],[['person',1]],'self 2'],[['self 1','self 3'],[['person',1],['self',1]],'self 3'],[['self 1','self 3'],[['person',1],['self',3]],'self 1'],[['self 3','self 2'],[['person',1],['self',3]],'self 3'],[['self 1','self 2'],[['person',1],['self',9]],'self 1'],[['self 1','self 2'],[['person',1],['self',6]],'self 2']] as [string[],[Question['lane'],number][],string|null][])
     assert.equal(next(open,...before),is,`${open.join(', ')} after ${JSON.stringify(before)}`);
 });
+type Item={name:string;question:Question;counts:Counts;line:Waiting};
+/** The ledger in a few lines: what goes out by the real rules, and what comes of it by a script. Who comes is an identity, or one of its names as `甲/one`. */
+function days(rounds:number,first:[string,Question['from'],1|2|3][],outcome:(name:string)=>'new'|'none'|'dead',born:(round:number)=>[string,Question['from'],1|2|3][]=()=>[],who=(_round:number)=>'甲',cannot=(_who:string,_name:string)=>false,askedAgain=(_round:number,_out:string[]):string[]=>[]){
+  let clock=0;const made=([name,from,impact]:[string,Question['from'],1|2|3]):Item=>({name,question:{...make(from),impact},counts:{dryRounds:0,impactWas:null,passedBy:{}},line:{id:name,asked:clock++,taken:null,again:null}}),items=first.map(made),had:{who:string;lane:Question['lane'];at:number}[]=[],out:string[]=[],jumped=new Map<string,boolean>();
+  for(let round=0;round<rounds;round++){items.push(...born(round).map(made));for(const name of askedAgain(round,out))items.find(item=>item.name===name)!.line.again=clock++;
+    const taker=who(round),identity=taker.split('/')[0]!,theirs=had.filter(item=>item.who.split('/')[0]===identity);
+    const open=items.filter(item=>item.question.state==='waiting'&&!cannot(taker,item.name)),next=nextInTurn(open.map(item=>item.question),turnsSoFar(theirs.map(item=>({lane:item.lane,own:item.who===taker,times:1,last:item.at}))));if(!next){out.push('');continue;}
+    const kind=`${next.lane} ${next.impact}`,alike=open.filter(({question})=>question.lane===next.lane&&question.impact===next.impact),first=waitedLongest(alike.map(({line})=>line),[kind,`${kind} ${taker}`].some(key=>jumped.get(key)))!,item=alike.find(({line})=>line===first)!;
+    out.push(item.name);for(const key of [kind,`${kind} ${taker}`])jumped.set(key,jumps(first));item.line.taken=clock++;had.push({who:taker,lane:next.lane,at:item.line.taken});
+    const came=outcome(item.name);if(came!=='dead'){const {question,...counts}=afterRound({...item.question,state:'digesting'},item.counts,came==='new');item.question=question;item.counts=counts;}}
+  return {out,count:(...names:string[])=>out.filter(name=>names.some(start=>name.startsWith(start))).length,parked:items.filter(item=>item.question.state==='parked').map(item=>item.name)};}
 test('nobody waits for ever: not behind one that kills every worker, not behind those that always bring something, not behind a heap of small ones',()=>{
-  type Item={name:string;question:Question;counts:Counts;since:number};
-  /** The ledger in a few lines: what goes out by the real rules, and what comes of it by a script. */
-  function days(rounds:number,first:[string,Question['from'],1|2|3][],outcome:(name:string)=>'new'|'none'|'dead',born:(round:number)=>[string,Question['from'],1|2|3][]=()=>[],who=(_round:number)=>'甲',cannot=(_who:string,_name:string)=>false){
-    let clock=0;const made=([name,from,impact]:[string,Question['from'],1|2|3]):Item=>({name,question:{...make(from),impact},counts:{dryRounds:0,impactWas:null,passedBy:{}},since:clock++}),items=first.map(made),had=new Map<string,Question['lane'][]>(),out:string[]=[];
-    for(let round=0;round<rounds;round++){items.push(...born(round).map(made));const taker=who(round),theirs=had.get(taker)??[];had.set(taker,theirs);
-      const open=items.filter(item=>item.question.state==='waiting'&&!cannot(taker,item.name)),times=[...new Set(theirs)].map(lane=>({lane,times:theirs.filter(name=>name===lane).length})),next=nextInTurn(open.map(item=>item.question),times);if(!next){out.push('');continue;}
-      const item=open.filter(({question})=>question.lane===next.lane&&question.impact===next.impact).sort((a,b)=>a.since-b.since)[0]!;out.push(item.name);theirs.unshift(next.lane);item.since=clock++;
-      const came=outcome(item.name);if(came!=='dead'){const {question,...counts}=afterRound({...item.question,state:'digesting'},item.counts,came==='new');item.question=question;item.counts=counts;}}
-    return {out,count:(...names:string[])=>out.filter(name=>names.some(start=>name.startsWith(start))).length,parked:items.filter(item=>item.question.state==='parked').map(item=>item.name)};}
   const asked:[string,Question['from'],1|2|3][]=[['甲','person',3],['乙','person',3],['丙','person',2]],always=()=>'new' as const,small=(name:string)=>name.startsWith('小')?'none' as const:'new' as const;
   const each=({count}:ReturnType<typeof days>,...names:string[])=>names.map(name=>count(name));
   assert.deepEqual(each(days(60,asked,name=>name==='甲'?'dead':'new'),'甲','乙','丙'),[20,20,20],'one that kills every worker costs its own turns and no more');
@@ -260,4 +262,29 @@ test('nobody waits for ever: not behind one that kills every worker, not behind 
   // Two that come in turn, and one of them cannot do what the other can. Each has turns of its own, so the row of the one does not use up those of the other.
   const pair=days(120,[['难','person',3],['中','person',2],['小','person',1]],always,()=>[],round=>round%2?'乙':'甲',(who,name)=>who==='甲'&&name==='难');assert.ok(pair.count('难')>=20,`the only one who can do it gets it, ${pair.count('难')} times`);
   const every=days(120,[['难','person',3],['中','person',2],['小','person',1]],always,()=>[],round=>round%4===3?'乙':'甲',(who,name)=>who==='甲'&&name==='难');assert.ok(every.count('难')>=10,`also when they come one time in four, ${every.count('难')} times`);
+  // The names of one identity, always one after the other. Sharing their turns to the end, the one would get what people ask each time and the other never.
+  const names=(...order:string[])=>(round:number)=>`甲/${order[round%order.length]}`,only=(who:string,name:string)=>name==='难'&&who!=='甲/two',mixed:[string,Question['from'],1|2|3][]=[['难','person',3],['易','person',3],['自','unknown',2]];
+  const strict=days(120,mixed,always,()=>[],names('one','two'),only);assert.ok(strict.count('难')>=12,`${strict.count('难')} times`);
+  // A new name each time shares the turns of the others, or each would begin with what people asked.
+  const fresh=days(60,mixed,always,()=>[],round=>`甲/${round}`);assert.deepEqual(each(fresh,'难','易','自'),[15,15,30]);
+});
+test('names share their turns until one had twelve, and one that jumps the line does not do so twice running',()=>{
+  const take=(lane:Question['lane'],own:boolean,times:number,last:number)=>({lane,own,times,last});assert.equal(OWN_TURNS,12);
+  assert.deepEqual(turnsSoFar([]),[]);
+  assert.deepEqual(turnsSoFar([take('person',true,11,5),take('person',false,4,9),take('self',false,1,7)]),[{lane:'person',times:15},{lane:'self',times:1}]);
+  assert.deepEqual(turnsSoFar([take('person',true,11,5),take('self',false,1,7)]),[{lane:'self',times:1},{lane:'person',times:11}],'the latest first');
+  assert.deepEqual(turnsSoFar([take('person',true,7,5),take('self',true,5,8),take('person',false,4,9),take('fix',false,3,10)]),[{lane:'self',times:5},{lane:'person',times:7}],'enough of its own, out of whatever lanes');
+  const line=(id:string,asked:number,taken:number|null=null,again:number|null=null):Waiting=>({id,asked,taken,again}),first=(before:boolean,...waiting:Waiting[])=>waitedLongest(waiting,before)?.id;
+  assert.deepEqual([jumps(line('a',1)),jumps(line('a',1,null,3)),jumps(line('a',1,4,3)),jumps(line('a',1,4)),jumps(line('a',1,4,5))],[false,false,false,false,true],'only what went out can come back ahead of its turn');
+  assert.equal(first(false),undefined);assert.equal(first(false,line('a',1,9),line('b',2,8),line('c',7)),'c');assert.equal(first(true,line('a',1,9),line('b',2,8),line('c',7)),'c');
+  assert.equal(first(false,line('a',1,9,10),line('b',2,8)),'a');assert.equal(first(true,line('a',1,9,10),line('b',2,8)),'b');assert.equal(first(false,line('a',1,9,7),line('b',2,8)),'b','it went out since');
+  assert.equal(first(true,line('a',1,9,10)),'a','alone it goes all the same');
+  assert.equal(first(false,line('a',1,9,10),line('b',2,8,11),line('c',5)),'b','of two that jump the one that waited longest, and not the first asked');assert.equal(first(false,line('a',1,9,10),line('b',6,8,11),line('c',5)),'c');
+  // 甲 is asked again each time it comes back: twice at first, for the first time it did not jump, and then every other time. Then three of the four are.
+  const four:[string,Question['from'],1|2|3][]=['甲','乙','丙','丁'].map(name=>[name,'person',3]),always=()=>'new' as const;
+  const one=days(60,four,always,undefined,undefined,undefined,(_,out)=>out.at(-1)==='甲'?['甲']:[]);assert.deepEqual(['甲','乙','丙','丁'].map(name=>one.count(name)),[31,10,10,9],one.out.join(''));
+  const most=days(60,four,always,undefined,undefined,undefined,(_,out)=>out.at(-1)&&out.at(-1)!=='丁'?[out.at(-1)!]:[]);assert.ok(most.count('丁')>=12,`${most.count('丁')} times`);
+  // Between two times that the one comes, the other takes what only it can do, and that never jumps.
+  const between=days(60,[['热','person',3],['他','person',3],['冷','person',3]],always,undefined,round=>`甲/${round%2}`,(who,name)=>(name==='他')===(who==='甲/1'),(_,out)=>out.at(-1)==='他'&&out.includes('热')?['热']:[]);
+  assert.ok(between.count('冷')>=12,`${between.count('冷')} times`);
 });
