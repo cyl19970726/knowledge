@@ -9,7 +9,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: verify-${{ github.event.pull_request.number || github.ref }}
+  # Every push to main has a group of its own: in a shared one, a run still waiting is dropped when the next push comes.
+  group: verify-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
