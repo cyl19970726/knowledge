@@ -37,8 +37,10 @@ async function withLibrary(run:(library:Library)=>Promise<void>){
     const principals=[...library.api.principals!,extra('helper','agent',['ask:write','claims:read','sources:write','sources:revoke']),extra('mute','agent',['claims:read'])],config:KnowledgeApiConfig={...library.api,principals,modelDisclosure:{rightsPolicyIds:[OPEN],allowWikiPages:false}};
     const contextOf=(who:string):CapabilityContext=>{const entry=principals.find(item=>item.tokenSha256===tokenSha256(tokens[who]!))!;return {scope:{projectId,spaceId},principal:entry.principal,purpose,authorization:entry.capabilities};};
     const registry=createPgSourceRegistry(pool,{writerGrant:library.api.writerGrant!,readerIds:principals.map(entry=>entry.principal.id)});
-    await run({pool,config,contextOf,
-      async start(value){const server=await (await createKnowledgeApi({...value,port:0})).listen();servers.push(server);const address=server.address();assert.ok(address&&typeof address!=='string');return `http://127.0.0.1:${address.port}`;},
+    const start=async(value:KnowledgeApiConfig)=>{const server=await (await createKnowledgeApi({...value,port:0})).listen();servers.push(server);const address=server.address();assert.ok(address&&typeof address!=='string');return `http://127.0.0.1:${address.port}`;};
+    // The first start makes the tables that sources go into. No models yet, as in a library that gets them later.
+    await start(config);
+    await run({pool,config,contextOf,start,
       source:async(text,rightsPolicyRef=OPEN)=>(await registry.upsert(contextOf('helper'),SourceUpsertSchema.parse({externalIdentity:{adapterId:'manual',externalObjectId:randomUUID(),externalVersion:'1'},expectedSourceHead:null,sourceSchemaVersion:'document-text@1',
         contentDigest:createHash('sha256').update(text).digest('hex'),custody:{mode:'managed_copy',text},sourceKind:'document',author:null,publisher:'合成船务',acquirer:'v2-ask-test',publishedAt:'2026-05-01T00:00:00.000Z',obtainedAt:'2026-05-02T00:00:00.000Z',
         assertionKind:'source_claim',sourceGroups:[],anchors:[],actualCoverage:[],limitations:['Synthetic test'],rightsPolicyRef}),randomUUID())).ref,
