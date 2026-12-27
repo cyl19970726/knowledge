@@ -516,14 +516,35 @@ export const ReadDraftResultSchema = z.strictObject({
 export type ReadDraftResult = z.infer<typeof ReadDraftResultSchema>;
 
 export const MapRequestSchema = z.strictObject({ questionId: IdSchema, asOf: TimestampSchema.optional() });
+/**
+ * Why a stored source has not become claims yet: a model is at it now (`being_done`), it waits its turn in the open round (`in_line`), a later round
+ * takes it (`next_round`), the calls or rounds of the day are used up (`day_used_up`), the models cannot be asked and are tried again later
+ * (`models_unavailable`), or it was given up until a person looks at it and hands it in again (`needs_person`).
+ */
+export const UnfinishedWhySchema = z.enum(['being_done', 'in_line', 'next_round', 'day_used_up', 'models_unavailable', 'needs_person']);
+/** `job` is the one that `put_back` answered with. `reason` is the code of what went wrong last, never words of the source; null when nothing did. */
+export const UnfinishedItemSchema = z.strictObject({
+  job: IdSchema, sourceRef: SourceRefSchema, state: z.enum(['queued', 'running', 'failed']), why: UnfinishedWhySchema, reason: z.string().regex(/^[A-Z][A-Z0-9_]{0,99}$/).nullable(),
+}).superRefine((item, ctx) => {
+  if ((item.state === 'failed') !== (item.why === 'needs_person')) issue(ctx, ['why'], 'One that was given up, and only that, waits for a person');
+  if ((item.state === 'running') !== (item.why === 'being_done')) issue(ctx, ['why'], 'One that is running, and only that, is being done');
+});
+export type UnfinishedItem = z.infer<typeof UnfinishedItemSchema>;
+/**
+ * The stored sources that are not worked through to the end, of those that the caller may read, whatever question they were stored for. Only `count` 0
+ * means that no source is in hand; which questions are open is told by `questions`. `items` holds the first 100: what waits for a person, then what is running, then the rest in the order it is served.
+ * Whoever stored a source, got a job for it and may read it finds it here until it is done.
+ */
+export const UnfinishedSchema = z.strictObject({ count: Int(1_000_000), items: List(UnfinishedItemSchema, 100) })
+  .superRefine(({ count, items }, ctx) => { if (items.length !== Math.min(count, 100)) issue(ctx, ['items'], 'All of them are listed, or the first 100'); });
+export type Unfinished = z.infer<typeof UnfinishedSchema>;
 export const RoundsRequestSchema = z.strictObject({ questionId: IdSchema, limit: z.int().min(1).max(100) });
 /**
  * The latest `limit` rounds, oldest first. Rounds are numbered for the whole space, one open at a time; `questionId` picks which `changes` are told, never which rounds.
- * The library has nothing in hand when the latest round has ended, or there is none, and no question is left that it may take now. A round that
- * stops at a limit ends as well, but what it leaves in line is still work in hand; its `spent` beside `limits` shows that. What a stored source
- * sets off belongs to a round like everything else, and that round is open before `put_back` answers.
+ * That the latest round has ended does not mean that the work is done: a round also ends when a limit is reached or the models cannot be asked.
+ * `unfinished` says what is left.
  */
-export const RoundsResultSchema = z.strictObject({ rounds: List(RoundSchema, 100), limits: RulesSchema.shape.limits });
+export const RoundsResultSchema = z.strictObject({ rounds: List(RoundSchema, 100), limits: RulesSchema.shape.limits, unfinished: UnfinishedSchema });
 
 /**
  * Everything in the space that the caller may read, a part at a time: whatever came in first is listed first. Claims are listed

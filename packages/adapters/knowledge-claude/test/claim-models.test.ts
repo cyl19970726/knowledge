@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {z} from 'zod';
-import {ComparisonSchema,ProposalSchema,ReadingSchema,ReviewSchema,createDesk,quoteIsThere,type ProposedClaim,type WrittenClaim} from '@commerce/knowledge-application';
+import {ComparisonSchema,ProposalSchema,ReadingSchema,ReviewSchema,createDesk,quoteIsThere,type BeginCall,type ProposedClaim,type WrittenClaim} from '@commerce/knowledge-application';
 import {COMPARE_PROMPT,MEND_PROMPT,PROPOSE_PROMPT,READ_PROMPT,REVIEW_PROMPT} from '../src/claim-prompts.ts';
-import {createClaudeClaimModels,type BeginCall,type ClaimRole} from '../src/claim-models.ts';
+import {CLAIM_ROLES,createClaudeClaimModels,createLocalLibraryModels,type ClaimRole} from '../src/claim-models.ts';
 import type {ClaudeModelPort,ModelCallInput,ModelCallResult} from '../src/model-port.ts';
 
 /** Every text and name here is made up, and no model is called. */
@@ -39,6 +39,13 @@ test('every job goes to its own model, and every call says its lane and what it 
   assert.deepEqual(seen.map(call=>call.system),[READ_PROMPT,PROPOSE_PROMPT,MEND_PROMPT,COMPARE_PROMPT,REVIEW_PROMPT,REVIEW_PROMPT]);
   const [first,second]=[seen[4]!,seen[5]!];assert.deepEqual([second.cachedPrefix,second.prompt],[first.cachedPrefix,first.prompt],'the second reviewer gets the same question, and no word of what the first one said');
   assert.ok(seen[2]!.prompt.includes('日子错了（S1 p2：“要等两年”）。改成：两年')&&seen[2]!.prompt.includes('- 少一格'));
+});
+test('a library is signed by whoever writes the claims and whoever checks them, and each round keeps its own ports',async()=>{
+  const asked:string[]=[],{begin,begun}=counted(),models=createLocalLibraryModels((role,round)=>{asked.push(`${role} ${round}`);return fake(`model-of-${role}`,[{verdicts:[]}]).port;});
+  assert.deepEqual([models.writer,models.reviewer,asked],['model-of-claim_write','model-of-claim_review',['claim_write null','claim_review null']]);
+  await models.forRound('synthetic/3',begin).recheck({desk:laid(),show:[],claims:[]});
+  assert.deepEqual([asked.slice(2),begun],[['arrow_review synthetic/3'],['recheck model-of-arrow_review']]);
+  assert.deepEqual([...CLAIM_ROLES].sort(),['arrow_review','claim_review','claim_write','number_compare','source_read']);
 });
 test('what a source says stays inside its fence, and the reviewer is not told who wrote a claim',async()=>{
   const writer=fake('small',[claims]),reviewer=fake('large',[{verdicts:[]}]),desk=laid(),models=createClaudeClaimModels({portFor:role=>role==='claim_write'?writer.port:reviewer.port,begin:counted().begin});

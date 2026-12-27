@@ -5,7 +5,7 @@ import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {groundsOf,type ClaimSubmission,type WrittenClaim} from './claims.ts';
 import type {ReadContext} from './index.ts';
 import type {CapabilityContext} from './sources.ts';
-import type {SourcePassagePort} from './source-reading.ts';
+import {MAX_QUERY_CHARS,type SourcePassagePort} from './source-reading.ts';
 import type {SourceFeaturePort} from './source-features.ts';
 import {asChecked,bothWays,checkedAs,countedApart,createDesk,deskSource,distinct,draftClaim,heldAgainst,judgeVerdict,notHeldAgainst,opposed,passageNamed,plain,quoteIsThere,sentenceOf,
   type CheckedDraft,type Comparison,type Desk,type DeskSource,type Judgement,type Misfit,type Problem,type Proposal,type ProposedClaim,type Reading,type Verdict} from './claim-writing.ts';
@@ -34,7 +34,7 @@ export interface ClaimModels {
 }
 export interface NamedSubmission extends ClaimSubmission {id:string;made:ClaimRef}
 /** Everything that did not become a claim, and why; and who checked an arrow the second time. Kept for people to look at and never shown to a model again. */
-export interface DigestNote {kind:'void_finding'|'needs_person'|'dropped'|'refused'|'commands_in_source'|'not_in_source'|'compared'|'rechecked'|'too_many'|'misfit';text:string;detail:unknown}
+export interface DigestNote {kind:'void_finding'|'needs_person'|'dropped'|'refused'|'commands_in_source'|'not_in_source'|'compared'|'rechecked'|'too_many'|'misfit'|'unknown'|'same_family';text:string;detail:unknown}
 export interface DigestResult {submissions:NamedSubmission[];notes:DigestNote[];
   /** Open points the writer named. They become questions once the ledger of questions takes part in a round. */
   unknowns:string[];
@@ -125,7 +125,9 @@ export function createSourceDigest(options:SourceDigestOptions){
   async function layOut(context:ReadContext,desk:Desk,source:Source,part:Source['passages']):Promise<Claim[]>{
     const own=source.record.ref.objectId,claims=(await standing(context)).filter(claim=>claim.state==='standing'||claim.state==='contested');
     const found=new Map<string,{cite:Cite;score:number}>();
-    for(const {text} of part)for(const hit of (await passages.search(context,text,FOUND_PER_CLAIM)).hits){
+    // A long table is one passage, and its beginning says what it is about. Half a character is none.
+    const asQuery=(text:string)=>text.slice(0,MAX_QUERY_CHARS).replace(/[\uD800-\uDBFF]$/,'');
+    for(const {text} of part)for(const hit of (await passages.search(context,asQuery(text),FOUND_PER_CLAIM)).hits){
       if(hit.sourceRef.objectId===own)continue;
       const cite={sourceRef:hit.sourceRef,passage:hit.passage},before=found.get(key(cite));
       found.set(key(cite),{cite,score:(before?.score??0)+hit.score});}

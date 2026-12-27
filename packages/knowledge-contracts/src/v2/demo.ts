@@ -1,6 +1,6 @@
 import { confidenceOf } from './confidence.js';
 import { buildDriverMap, momentsOfChange } from './map.js';
-import { DEFAULT_RULES, type Actor, type Cite, type Claim, type ClaimDraft, type ClaimRef, type DriverMap, type Endpoint, type Page, type Question, type Round, type Rules, type Source, type SourceFeatures, type StateChange } from './schema.js';
+import { DEFAULT_RULES, type Actor, type Cite, type Claim, type ClaimDraft, type ClaimRef, type DriverMap, type Endpoint, type Page, type Question, type Round, type Rules, type Source, type SourceFeatures, type StateChange, type Unfinished } from './schema.js';
 
 /**
  * SYNTHETIC. The topic and every source, quotation, name, date and number below are made up for tests and for building the web.
@@ -222,6 +222,11 @@ const rounds: Round[] = [
     change('claim_needs_review', 'birds-harvest/1', '只有一份日记说过，半年没有人再看。'), { kind: 'question_added', text: gap.text, why: gap.why, claim: null, pageRef: null, questionId: gap.id },
   ] },
 ];
+/** One source is being read in the round that is still running, and one was given up. */
+const unfinished: Unfinished = { count: 2, items: [
+  { job: uuid(9, 2), sourceRef: sourceRef('chat'), state: 'failed', why: 'needs_person', reason: 'MODEL_DISCLOSURE_FORBIDDEN' },
+  { job: uuid(9, 1), sourceRef: sourceRef('water-december'), state: 'running', why: 'being_done', reason: null },
+] };
 /** One line for each time the state of a claim moved, oldest first. */
 const changes = DAYS.flatMap((_, index) => SCRIPT.flatMap((item): StateChange[] => {
   const round = index + 1, was = item.round < round ? stateIn(item, round - 1) : null, now = item.round <= round ? stateIn(item, round) : null, next = successorOf(item, round);
@@ -235,7 +240,7 @@ export interface Demo {
   notice: string; now: string; rules: Rules; question: Question; questions: Question[]; sources: Source[];
   /** Every version of every claim, in the state it has now. */
   claims: Claim[];
-  pages: Page[]; rounds: Round[]; changes: StateChange[]; map: DriverMap;
+  pages: Page[]; rounds: Round[]; unfinished: Unfinished; changes: StateChange[]; map: DriverMap;
   /** One for each round, oldest first. The last one is now, and its map is `map`. */
   moments: DemoMoment[];
 }
@@ -250,5 +255,5 @@ export function createDemo(): Demo {
     moments.push({ round, asOf: asOf(round), claims, questions, map: buildDriverMap({ ...input, goBackTo }) });
   }
   return structuredClone({ notice: SYNTHETIC_NOTICE, now: asOf(NOW_ROUND), rules, question: topic, questions: questionsIn(NOW_ROUND),
-    sources: sources.map(({ name, passages, ...source }) => ({ ...source, passages: passages.map(passage => ({ ...passage, leanedOnBy: leaningOn(`${name}#${passage.id}`) })) })), claims: claimsIn(NOW_ROUND), pages, rounds, changes, map: moments.at(-1)!.map, moments });
+    sources: sources.map(({ name, passages, ...source }) => ({ ...source, passages: passages.map(passage => ({ ...passage, leanedOnBy: leaningOn(`${name}#${passage.id}`) })) })), claims: claimsIn(NOW_ROUND), pages, rounds, unfinished, changes, map: moments.at(-1)!.map, moments });
 }

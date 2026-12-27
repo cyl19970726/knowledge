@@ -38,9 +38,9 @@ async function storedVersion(client:PoolClient,{scope,principal}:CapabilityConte
     throw new KnowledgeError('SOURCE_VERSION_CONFLICT','This version of the source is already stored and differs from what was sent',409);
   return refOf(named);
 }
-export function createPgLibrarySources(pool:Pool,options:{writerGrant:KnowledgeWriterGrant;readerIds?:readonly string[];now?:()=>Date}):LibrarySourcePort{return{
+export function createPgLibrarySources(pool:Pool,options:{writerGrant:KnowledgeWriterGrant;readerIds?:readonly string[];realNow?:()=>number}):LibrarySourcePort{return{
   put:(context,input,key,warn)=>capabilityTransaction(pool,context,'sources:put-back',key,input,options.writerGrant,async(client,id)=>{
-    await assertQuestion(client,context,input,options.now?.()??new Date());
+    await assertQuestion(client,context,input,new Date(options.realNow?.()??Date.now()));
     const there=await storedVersion(client,context,input.source),ref=there??(await upsertSourceInTransaction(client,context,input.source,id,options)).ref;
     // Who names no version has not seen what is there by now, so what somebody put right stays.
     const held=await storedFeatures(client,ref),seen=there===null||input.source.expectedSourceHead!==null;

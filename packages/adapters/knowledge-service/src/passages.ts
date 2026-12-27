@@ -6,8 +6,9 @@ import {cutPassages,sourceTitle,type SourcePassage} from '@commerce/knowledge-co
 import {planPassageQuery} from '@commerce/knowledge-core/passage-query';
 import {assertKnowledgeWriterAuthority,type KnowledgeWriterGrant} from '@commerce/knowledge-core/writer-authority';
 import {installCapabilityWriterGuards} from './transaction.ts';
+import {MAX_QUERY_CHARS} from '@commerce/knowledge-application';
 
-const MAX_QUERY=2000,MAX_HITS=100;
+const MAX_QUERY=MAX_QUERY_CHARS,MAX_HITS=100;
 export type VersionKey=Pick<KnowledgeRef,'projectId'|'spaceId'|'objectId'|'versionId'>;
 export const cuttable=`v.payload #>> '{custody,mode}'='managed_copy' AND v.payload->>'sourceKind' IS DISTINCT FROM 'caller_feedback'`;
 /** A null `passage_cut` marks a source stored before cuts were recorded: it belongs to cut 1 whatever the current version is. */
