@@ -293,8 +293,8 @@ export const QuestionSchema = z.strictObject({
   id: IdSchema, text: Text(), parent: IdSchema.nullable(), pageRef: PageRefSchema.nullable(),
   /** The things this question is about; the driver map hangs an unanswered question next to the first one it shows. */
   about: List(EndpointSchema, 10),
-  /** The claim a person pointed at and called wrong. */
-  wrongClaim: ClaimRefSchema.nullable(),
+  /** The claim a person pointed at and called wrong. Left out in questions stored before this cell existed. */
+  wrongClaim: ClaimRefSchema.nullable().default(null),
   from: QuestionOriginSchema, lane: LaneSchema,
   /** Proposed by a model. */
   impact: WeightSchema,
@@ -497,7 +497,7 @@ export const RoundsRequestSchema = z.strictObject({ questionId: IdSchema, limit:
  */
 export const RoundsResultSchema = z.strictObject({ rounds: List(RoundSchema, 100), limits: RulesSchema.shape.limits });
 
-/** Everything in the space that the caller may read, a part at a time. */
+/** Everything in the space that the caller may read, a part at a time: whatever came in first is listed first, and a newer version keeps the place of the first. */
 export const ListRequestSchema = z.strictObject({ purpose: Purpose, asOf: TimestampSchema.optional(), cursor: Text(500).optional(), limit: z.int().min(1).max(200) });
 const nextCursor = Text(500).nullable();
 export const ClaimsResultSchema = z.strictObject({ claims: List(ClaimSchema, 200), nextCursor });

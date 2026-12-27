@@ -285,6 +285,8 @@ test('a person can say which claim is wrong, and that goes into the fix lane', (
   assert.equal(ok(QuestionDraftSchema, { ...said, wrongClaim: { id } }), false, 'one exact version');
   assert.deepEqual(['fix', 'person'].map(lane => ok(QuestionSchema, { ...asked, wrongClaim, lane })), [true, false]);
   assert.equal(ok(QuestionSchema, { ...grown, wrongClaim, lane: 'self' }), false);
+  const { wrongClaim: _later, ...early } = asked!;
+  assert.equal(QuestionSchema.parse(early).wrongClaim, null, 'a question stored before this cell existed is still read');
 });
 
 test('a source says what leans on it, and pages and sources can be listed', () => {
