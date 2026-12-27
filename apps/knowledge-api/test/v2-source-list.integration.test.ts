@@ -22,13 +22,13 @@ const sha=(text:string)=>createHash('sha256').update(text).digest('hex');
 const EVERYONE=['library-writer','library-reviewer','library-person','synthetic-outsider','synthetic-both'];
 interface Hand {space?:string;readers?:string[];after?:KnowledgeRef;externalId?:string;text?:string;publisher?:string;custody?:SourceUpsert['custody'];sourceKind?:string}
 
-async function withLibrary(run:(library:Awaited<ReturnType<typeof open>>['library'])=>Promise<void>){
+async function withLibrary(run:(library:Awaited<ReturnType<typeof open>>['library'])=>Promise<void>,writable=true){
   const admin=new pg.Pool({connectionString:url!,max:2}),schema=`v2_source_list_${randomUUID().replaceAll('-','')}`;
   await admin.query(`CREATE SCHEMA "${schema}"`);const pool=new pg.Pool({connectionString:url!,max:10,options:`-c search_path=${schema}`}),servers:Server[]=[];
-  try{await run((await open(pool,servers)).library);}
+  try{await run((await open(pool,servers,writable)).library);}
   finally{for(const server of servers)await new Promise(resolve=>server.close(resolve));await pool.end();await admin.query(`DROP SCHEMA "${schema}" CASCADE`);await admin.end();}
 }
-async function open(pool:pg.Pool,servers:Server[]){
+async function open(pool:pg.Pool,servers:Server[],writable:boolean){
   const opened=await openEmptyLibrary(pool,{purposes:[purpose,'exam']}),{projectId,spaceId}=opened,writerGrant=opened.api.writerGrant!;
   const tokens:Record<string,string>=Object.fromEntries([...Object.entries(opened.tokens).map(([role,token])=>[`library-${role}`,token]),...['synthetic-outsider','synthetic-both'].map(id=>[id,`synthetic-${randomUUID()}`])]);
   const guest=(id:string,spaceIds=[spaceId]):ApiPrincipal=>({tokenSha256:tokenSha256(tokens[id]!),principal:{id,clientInstallationId:id,projectId,spaceIds,purposes:[purpose],actor:{kind:'agent',model:'synthetic-model'}},
@@ -36,7 +36,7 @@ async function open(pool:pg.Pool,servers:Server[]){
   const principals=[...opened.api.principals!,guest('synthetic-outsider'),guest('synthetic-both',[spaceId,OTHER_SPACE])];
   const start=async(writable:boolean)=>{const api=await createKnowledgeApi(writable?{...opened.api,principals,port:0}:{pool,principals,port:0}),server=await api.listen();servers.push(server);
     const address=server.address();assert.ok(address&&typeof address!=='string');return `http://127.0.0.1:${address.port}`;};
-  const base=await start(true);
+  const base=await start(writable);
   const contextOf=(space=spaceId):CapabilityContext=>{const entry=principals.find(item=>item.principal.id==='library-writer')!;
     return {scope:{projectId,spaceId:space},principal:{...entry.principal,spaceIds:[spaceId,OTHER_SPACE]},purpose,authorization:{...entry.capabilities,actions:[...entry.capabilities.actions,'sources:revoke']}};};
   const registry=(readerIds:string[])=>createPgSourceRegistry(pool,{writerGrant,readerIds});
@@ -52,7 +52,7 @@ async function open(pool:pg.Pool,servers:Server[]){
   const library={pool,start,send,list,publish,
     /** Every page to the end, so many at a time. */
     async walk(who:string,limit:number,between?:(page:number)=>Promise<unknown>){const all:SourceLine[]=[],sizes:number[]=[];
-      for(let cursor:string|undefined,page=0;;page++){const part=await list(who,{limit,...cursor?{cursor}:{}});all.push(...part.sources);sizes.push(part.sources.length);
+      for(let cursor:string|undefined,page=0;;page++){assert.ok(page<50,'the pages go round in circles');const part=await list(who,{limit,...cursor?{cursor}:{}});all.push(...part.sources);sizes.push(part.sources.length);
         if(part.nextCursor===null)return {all,sizes};cursor=part.nextCursor;await between?.(page);}},
     async source(options:Hand={}):Promise<KnowledgeRef>{
       const text=options.text??`# 青石港合成公告 ${randomUUID()}\n\n合成的第一段。\n\n合成的第二段。`;
@@ -110,6 +110,17 @@ dbTest('a source stored before there were titles, features or passages is listed
   assert.deepEqual((await list()).sources,before);
 }));
 
+dbTest('a title given beside the source is the one listed',options,async()=>withLibrary(async({source,list,sql})=>{
+  await source({text:'# 青石港合成公告\n\n合成的一段。'});await sql("UPDATE ccl_knowledge_source_features SET title='另填的合成标题'");
+  assert.deepEqual((await list()).sources.map(line=>line.title),['另填的合成标题']);
+}));
+
+dbTest('a library that never kept claims lists its sources with none leaning',options,async()=>withLibrary(async({pool,source,list})=>{
+  const ref=await source();
+  assert.equal((await pool.query("SELECT to_regclass('ccl_knowledge_claims') AS there")).rows[0].there,null);
+  assert.deepEqual((await list()).sources.map(line=>[line.sourceRef,line.leaningClaims]),[[ref,0]]);
+},false));
+
 dbTest('leaning claims: each once, without the replaced and the withdrawn, and only those this reader may read',options,async()=>withLibrary(async({source,list,publish,replace,settle})=>{
   const first=await source({externalId:'a'}),other=await source(),shut=await source({readers:['library-writer','library-reviewer','library-person']});
   await publish(draftOf('合成两段都靠',[at(first),at(first,2)]));
@@ -124,6 +135,15 @@ dbTest('leaning claims: each once, without the replaced and the withdrawn, and o
   assert.deepEqual(await counts('library-person'),[0,1,0],'what leaned on the older words does not lean on the new ones');
 }));
 
+dbTest('a claim that moved to another source leaves the first, and an earlier moment counts what stood then',options,async()=>withLibrary(async({source,list,publish,replace,settle})=>{
+  const first=await source(),second=await source(),counts=async(body:object={})=>(await list('library-person',body)).sources.map(line=>line.leaningClaims);
+  const moment=async()=>{await new Promise(resolve=>setTimeout(resolve,20));const now=new Date().toISOString();await new Promise(resolve=>setTimeout(resolve,20));return now;};
+  const none=await moment(),old=await publish(draftOf('合成原说法',[at(first)])),one=await moment();
+  const next=await replace(old,draftOf('合成改靠别处',[at(second)])),moved=await moment();
+  await settle(next);
+  assert.deepEqual([await counts({asOf:none}),await counts({asOf:one}),await counts({asOf:moved}),await counts()],[[0,0],[1,0],[0,1],[0,0]]);
+}));
+
 dbTest('pages neither repeat nor miss while sources come in, and an earlier moment lists what was there',options,async()=>withLibrary(async({source,walk,list,send,publish})=>{
   const made:KnowledgeRef[]=[];for(let n=0;n<5;n++)made.push(await source({externalId:`s${n}`}));
   const before=new Date().toISOString();await new Promise(resolve=>setTimeout(resolve,20));
@@ -131,8 +151,26 @@ dbTest('pages neither repeat nor miss while sources come in, and an earlier mome
   const {all}=await walk('library-person',2,async page=>{if(page)return;late.push((await source()).objectId);await source({externalId:'s0',after:made[0]});await source({externalId:'s3',after:made[3]});});
   assert.deepEqual(ids(all),[...made.map(ref=>ref.objectId),...late]);
   assert.deepEqual((await list('library-person',{asOf:before})).sources.map(line=>line.sourceRef),made,'as they stood then');
-  const {nextCursor}=await list('library-person',{limit:2});
-  for(const [who,body,options] of [['synthetic-both',{},{space:OTHER_SPACE}],['library-person',{asOf:before},{}]] as const)
-    assert.equal((await send(who,{...body,cursor:nextCursor},options)).body.code,'INVALID_CURSOR');
-  assert.equal((await send('library-person',{cursor:'synthetic'})).body.code,'INVALID_CURSOR');
+}));
+
+dbTest('a cursor opens one list for one reader, and carries nothing from which to count what is closed',options,async()=>withLibrary(async({source,list,send})=>{
+  const made:KnowledgeRef[]=[];for(let n=0;n<3;n++)made.push(await source());await source({space:OTHER_SPACE});
+  const {nextCursor}=await list('synthetic-both',{limit:2}),held=JSON.parse(Buffer.from(nextCursor!,'base64url').toString());
+  assert.deepEqual([Object.keys(held),held.after],[['binding','after'],made[1]!.objectId]);
+  const mine=(await list('library-person',{limit:2})).nextCursor,refused=async(who:string,body:object,options:{space?:string}={})=>{const answer=await send(who,body,options);return [answer.status,answer.body.code];};
+  const invalid=[400,'INVALID_CURSOR'];
+  assert.deepEqual(await refused('synthetic-both',{cursor:nextCursor},{space:OTHER_SPACE}),invalid,'another space');
+  assert.deepEqual(await refused('library-person',{cursor:mine,purpose:'exam'}),invalid,'another purpose');
+  assert.deepEqual(await refused('library-reviewer',{cursor:mine}),invalid,'another reader');
+  assert.deepEqual(await refused('library-person',{cursor:mine,asOf:new Date().toISOString()}),invalid,'another moment');
+  for(const after of ['\0','synthetic',1,null])
+    assert.deepEqual(await refused('synthetic-both',{cursor:Buffer.from(JSON.stringify({...held,after})).toString('base64url')}),invalid,JSON.stringify(after));
+  assert.deepEqual(await refused('library-person',{cursor:'synthetic'}),invalid);
+}));
+
+dbTest('a source taken back between two pages, also the one the cursor stands on, costs no other its place',options,async()=>withLibrary(async({source,walk,withdraw})=>{
+  const made:KnowledgeRef[]=[];for(let n=0;n<6;n++)made.push(await source());
+  // The first page ends on the second source and the second on the fourth: one is taken back under the cursor, one that has been listed and one still to come.
+  const {all}=await walk('library-person',2,async page=>{if(page===0)await withdraw(made[1]!);if(page===1){await withdraw(made[0]!);await withdraw(made[4]!);}});
+  assert.deepEqual(ids(all),[0,1,2,3,5].map(n=>made[n]!.objectId));
 }));
