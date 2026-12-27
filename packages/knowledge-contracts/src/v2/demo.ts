@@ -1,6 +1,6 @@
 import { confidenceOf } from './confidence.js';
 import { buildDriverMap, momentsOfChange } from './map.js';
-import { DEFAULT_RULES, type Actor, type Cite, type Claim, type ClaimDraft, type ClaimRef, type DriverMap, type Endpoint, type Page, type Question, type Round, type Rules, type Source, type SourceFeatures, type StateChange, type Unfinished } from './schema.js';
+import { DEFAULT_RULES, PLACE_WHOLE, type Actor, type Cite, type Claim, type ClaimDraft, type ClaimRef, type DriverMap, type Endpoint, type Page, type Placement, type Question, type Round, type Rules, type Source, type SourceFeatures, type StateChange, type Unfinished } from './schema.js';
 
 /**
  * SYNTHETIC. The topic and every source, quotation, name, date and number below are made up for tests and for building the web.
@@ -164,6 +164,12 @@ function claimIn(item: Script, round: number): Claim {
     replacedBy: next ? claimRef(next.key) : null, replacedWhy: next?.replaces![1] ?? null, reviewedBy: reviewer, judgedBy: null,
   };
 }
+/** Where two of the lines land, said apart from what their sources call it: one in the whole of the topic, one in a part of it. */
+const PLACED: [key: string, round: number, where: string, what: string, cause: string][] = [
+  ['worry-topic/1', 2, PLACE_WHOLE, '更多楼开不了', '物业怕出事'], ['water-roof/1', 4, '两个街区', '屋顶用不起来', '水接不上'],
+];
+const placementsIn = (round: number) => PLACED.filter(item => item[1] <= round).map(([key, at, where, what, cause]): Placement =>
+  ({ claim: claimRef(key), questionId: uuid(6, 1), lands: true, where, what, cause, sure: true, by: writer, reviewedBy: reviewer, wrong: null, at: learnedIn(at) }));
 const claimsIn = (round: number) => SCRIPT.filter(item => item.round <= round).map(item => claimIn(item, round));
 /** The claims that lean on one passage now. */
 const leaningOn = (at: string): ClaimRef[] => SCRIPT.filter(item => item.supports.includes(at) && stateIn(item, NOW_ROUND) !== 'replaced').map(item => claimRef(item.key));
@@ -234,8 +240,8 @@ const changes = DAYS.flatMap((_, index) => SCRIPT.flatMap((item): StateChange[] 
   return [{ claim: claimRef(item.key), from: was, to: now, at: learnedIn(round), because: next ? { claim: claimRef(next.key) } : now === 'contested' ? { sourceRef: cite(item.opposes![0]!).sourceRef } : null }];
 }));
 
-/** What a reader saw at the end of one round: the claims in force then, the questions, and the map. */
-export interface DemoMoment { round: number; asOf: string; claims: Claim[]; questions: Question[]; map: DriverMap }
+/** What a reader saw at the end of one round: the claims in force then, where they land, the questions, and the map. */
+export interface DemoMoment { round: number; asOf: string; claims: Claim[]; placements: Placement[]; questions: Question[]; map: DriverMap }
 export interface Demo {
   notice: string; now: string; rules: Rules; question: Question; questions: Question[]; sources: Source[];
   /** Every version of every claim, in the state it has now. */
@@ -249,10 +255,10 @@ export function createDemo(): Demo {
   const rules: Rules = { ...DEFAULT_RULES, limits: { ...DEFAULT_RULES.limits, moneyPerDay: { amount: 30, currency: 'CNY' } } };
   const moments: DemoMoment[] = [];
   for (let round = 1; round <= NOW_ROUND; round++) {
-    const claims = claimsIn(round).filter(claim => claim.state !== 'replaced'), questions = questionsIn(round);
-    const input = { question: topic, claims, questions, previous: moments.at(-1) ?? null, asOf: asOf(round), round, staleBasis: rules.staleBasis };
+    const claims = claimsIn(round).filter(claim => claim.state !== 'replaced'), placements = placementsIn(round), questions = questionsIn(round);
+    const input = { question: topic, claims, placements, questions, previous: moments.at(-1) ?? null, asOf: asOf(round), round, staleBasis: rules.staleBasis };
     const goBackTo = momentsOfChange([...moments.map(moment => moment.map), buildDriverMap({ ...input, goBackTo: [] })]);
-    moments.push({ round, asOf: asOf(round), claims, questions, map: buildDriverMap({ ...input, goBackTo }) });
+    moments.push({ round, asOf: asOf(round), claims, placements, questions, map: buildDriverMap({ ...input, goBackTo }) });
   }
   return structuredClone({ notice: SYNTHETIC_NOTICE, now: asOf(NOW_ROUND), rules, question: topic, questions: questionsIn(NOW_ROUND),
     sources: sources.map(({ name, passages, ...source }) => ({ ...source, passages: passages.map(passage => ({ ...passage, leanedOnBy: leaningOn(`${name}#${passage.id}`) })) })), claims: claimsIn(NOW_ROUND), pages, rounds, unfinished, changes, map: moments.at(-1)!.map, moments });

@@ -1,6 +1,6 @@
 // Turns the map into sentences for the panel, the phone view and screen readers.
 import type { Claim, ClaimRef, DriverMap, Endpoint, MapEdge, MapNode, PageKind, Question, Round, Source, Weight } from '@commerce/knowledge-contracts/v2';
-import { lineId } from './layout.ts';
+import { labelOf, lineId } from './layout.ts';
 import type { Why } from './library.ts';
 import type { Stop } from './past.ts';
 import type { HomeData } from './types.ts';
@@ -55,7 +55,7 @@ export function oddsWord(odds: number): string {
   return `${tens ? `${digit[tens]}成` : half ? '半成' : '不到半成'}${tens && half % 2 ? '五' : ''}`;
 }
 
-export const nameIn = (map: DriverMap, id: string): string => map.nodes.find(node => node.id === id)?.name ?? id;
+export const nameIn = (map: DriverMap, id: string): string => { const node = map.nodes.find(node => node.id === id); return node ? labelOf(node) : id; };
 
 const segmenter = new Intl.Segmenter('zh', { granularity: 'word' });
 /** Chinese has no spaces, so a line can break inside a word. These are the pieces to keep whole. */
@@ -67,9 +67,9 @@ function relation(from: string, to: string, direction: MapEdge['direction']): st
   if (direction === 'comes_before') return spaced(`先有${from}，后有${to}`);
   return spaced(`${from}${DIRECTION[direction]}${to}`);
 }
-export function relationOf(map: DriverMap, edge: Pick<MapEdge, 'from' | 'to' | 'direction'>): string {
+export function relationOf(map: DriverMap, edge: Pick<MapEdge, 'from' | 'to' | 'direction' | 'what'>): string {
   const name = (id: string) => id === topicOf(map).id ? `「${nameIn(map, id)}」` : nameIn(map, id);
-  return relation(name(edge.from), name(edge.to), edge.direction);
+  return `${relation(name(edge.from), name(edge.to), edge.direction)}${edge.what ? `：${edge.what}` : ''}`;
 }
 /** The same words from the claim alone, for a line that is not on the map. The topic is known by its page or by what it is about, as on the map. */
 export function relationIn(data: HomeData, { from, to, direction }: NonNullable<Claim['drives']>): string {
@@ -86,7 +86,8 @@ export function sentenceOf(map: DriverMap, edge: MapEdge, claim: Claim | undefin
 }
 export function nodeSentence(map: DriverMap, node: MapNode): string {
   if (node.kind === 'unknown') return `${node.name}。没人查过。挨着${nameIn(map, node.near!)}。`;
-  const into = map.edges.filter(edge => edge.to === node.id).length, out = map.edges.filter(edge => edge.from === node.id).length;
+  const into = linesOnto(map, node.id).length, out = map.edges.filter(edge => edge.from === node.id).length;
+  if (node.kind === 'place') return `${node.name}，这道题里的一处。${into} 条线通到它。`;
   return node.kind === 'topic' ? `你给的选题：${node.name}。${into} 条线通到它。` : `${node.name}。${into} 条线通到它，它通到 ${out} 处。`;
 }
 /** Opposing sources are counted apart from the supporting ones. */
@@ -128,12 +129,16 @@ export function momentWord(date: string, stops: Pick<Stop, 'asOf'>[]): string {
 
 const heavierFirst = (a: MapEdge, b: MapEdge) => b.weight - a.weight || (lineId(a) < lineId(b) ? -1 : 1);
 export const linesInto = (map: DriverMap, id: string): MapEdge[] => map.edges.filter(edge => edge.to === id).sort(heavierFirst);
+/** The places that are a part of it. They have no line to it. */
+export const partsOf = (map: DriverMap, id: string): MapNode[] => map.nodes.filter(node => node.partOf === id);
+/** What drives it, itself or one of its places. */
+export const linesOnto = (map: DriverMap, id: string): MapEdge[] => [id, ...partsOf(map, id).map(part => part.id)].flatMap(at => linesInto(map, at)).sort(heavierFirst);
 export const linesOut = (map: DriverMap, id: string): MapEdge[] => map.edges.filter(edge => edge.from === id).sort(heavierFirst);
 export const asksOf = (map: DriverMap, id: string): MapNode[] => map.nodes.filter(node => node.near === id);
 
 const topOf = (edges: MapEdge[]): MapEdge[] => edges.filter(edge => edge.weight === edges[0].weight);
 /** What weighs most on the topic, whether it pushes or holds back. What merely came before has no weight to compare. */
-export const heaviest = (map: DriverMap): MapEdge[] => topOf(linesInto(map, topicOf(map).id).filter(edge => edge.direction !== 'comes_before'));
+export const heaviest = (map: DriverMap): MapEdge[] => topOf(linesOnto(map, topicOf(map).id).filter(edge => edge.direction !== 'comes_before'));
 /** What holds a thing back hardest. */
 export const holding = (map: DriverMap, id: string): MapEdge[] => topOf(linesInto(map, id).filter(edge => edge.direction === 'holds_back'));
 /** 甲、乙和丙. */

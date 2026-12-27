@@ -1,7 +1,7 @@
-// Arrow keys follow the lines. Left: what drives it. Right: what it drives. Up and down: the neighbour.
+// Arrow keys follow the lines. Left: what drives it. Right: what it drives. Up and down: the neighbour. An open question and a place have no line of their own to follow.
 import type { DriverMap } from '@commerce/knowledge-contracts/v2';
 import { lineId, type Layout } from './layout.ts';
-import { linesInto, linesOut, topicOf } from './words.ts';
+import { linesInto, linesOut, partsOf, topicOf } from './words.ts';
 
 export type Spot = { kind: 'node' | 'line'; id: string };
 
@@ -10,12 +10,12 @@ export function step(map: DriverMap, layout: Layout, spot: Spot, key: string): S
   if (key === 'Home') return { kind: 'node', id: topicOf(map).id };
   if (spot.kind === 'node') {
     if (key === 'ArrowLeft') {
-      const line = linesInto(map, spot.id)[0], ask = map.nodes.find(node => node.near === spot.id);
+      const line = linesInto(map, spot.id)[0], ask = map.nodes.find(node => node.near === spot.id) ?? partsOf(map, spot.id)[0];
       return line ? { kind: 'line', id: lineId(line) } : ask ? { kind: 'node', id: ask.id } : null;
     }
     if (key === 'ArrowRight') {
-      const asked = map.nodes.find(node => node.id === spot.id)?.near;
-      if (asked) return { kind: 'node', id: asked };
+      const own = map.nodes.find(node => node.id === spot.id), without = own?.near ?? own?.partOf;
+      if (without) return { kind: 'node', id: without };
       const line = [...linesOut(map, spot.id)].sort((a, b) => layer(a.to) - layer(b.to))[0];
       return line ? { kind: 'line', id: lineId(line) } : null;
     }

@@ -8,7 +8,7 @@ import type { Picked } from './picked.ts';
 import { Sheet } from './Sheet.tsx';
 import { AskGlyph, COLOUR, dashOf, Head, widthOf } from './stroke.tsx';
 import type { MapData } from './types.ts';
-import { asksOf, claimOf, linesInto, linesOut, loopsWith, momentWord, nameIn, questionOf, sentenceOf, topicOf, unasked, unsaid, wayTo } from './words.ts';
+import { asksOf, claimOf, linesInto, linesOnto, linesOut, loopsWith, momentWord, nameIn, questionOf, sentenceOf, topicOf, unasked, unsaid, wayTo } from './words.ts';
 
 type Props = { data: MapData; map: DriverMap; trail: string[]; onTrail: (trail: string[]) => void; onPick: (picked: Picked) => void; onPage: OpenPage; onThing: OpenThing };
 
@@ -16,7 +16,7 @@ type Props = { data: MapData; map: DriverMap; trail: string[]; onTrail: (trail: 
 export function PhoneMap({ data, map, trail, onTrail, onPick, onPage, onThing }: Props) {
   const topic = topicOf(map), latest = data.now, steps = trail.filter(id => map.nodes.some(node => node.id === id));
   const focus = map.nodes.find(node => node.id === steps.at(-1)) ?? topic, before = steps.length > 1 ? steps.at(-2)! : topic.id;
-  const lines = linesInto(map, focus.id), asks = asksOf(map, focus.id), onward = linesOut(map, focus.id);
+  const lines = linesOnto(map, focus.id), asks = asksOf(map, focus.id), onward = linesOut(map, focus.id);
   const pitch = Math.min(22, 92 / Math.max(1, lines.length)), gutter = pitch * lines.length + 8, lane = (index: number) => gutter - 6 - (index + 0.5) * pitch;
   const [legend, setLegend] = useState(false), unknown = map.nodes.filter(node => node.kind === 'unknown'), towards = new Set(unknown.flatMap(node => wayTo(map, node.near!)));
   return <div className="dm-phone">
@@ -45,11 +45,11 @@ export function PhoneMap({ data, map, trail, onTrail, onPick, onPage, onThing }:
   </div>;
 }
 function LaneCard({ data, map, edge, again, asked, onPick, onFurther }: { data: MapData; map: DriverMap; edge: MapEdge; again: boolean; /** Behind it is something nobody has looked into. */ asked: boolean; onPick: (picked: Picked) => void; onFurther: () => void }) {
-  const node: MapNode = map.nodes.find(item => item.id === edge.from)!, claim = claimOf(data, edge.claim), behind = linesInto(map, node.id).length + asksOf(map, node.id).length;
+  const node: MapNode = map.nodes.find(item => item.id === edge.from)!, topicId = topicOf(map).id, claim = claimOf(data, edge.claim), behind = linesInto(map, node.id).length + asksOf(map, node.id).length;
   return <div className="dm-card">
     <button type="button" className="dm-say" data-focus={`line:${lineId(edge)}`} aria-label={sentenceOf(map, edge, claim, unsaid(data))} onClick={() => onPick({ kind: 'line', id: lineId(edge) })}>
-      <strong>{node.name}{edge.changed && <b className="dm-new">变</b>}{loopsWith(map, edge).length > 0 && <em>圈里</em>}</strong>{claim?.text ?? unsaid(data)}</button>
-    {again ? <span className="dm-again">绕回来了</span> : behind > 0 && <button type="button" className="dm-further" data-focus={`further:${node.id}`} aria-label={`往后看，谁在推${node.name}${asked ? '，后面有没人查过的' : ''}`} onClick={onFurther}>{asked && <b aria-hidden="true">?</b>}{behind}<i aria-hidden="true">›</i></button>}
+      <strong>{nameIn(map, node.id)}{edge.changed && <b className="dm-new">变</b>}{loopsWith(map, edge).length > 0 && <em>圈里</em>}</strong>{edge.what && <span className="dm-what">{edge.to === topicId ? '' : `${nameIn(map, edge.to)}：`}{edge.what}</span>}{claim?.text ?? unsaid(data)}</button>
+    {again ? <span className="dm-again">绕回来了</span> : behind > 0 && <button type="button" className="dm-further" data-focus={`further:${node.id}`} aria-label={`往后看，谁在推${nameIn(map, node.id)}${asked ? '，后面有没人查过的' : ''}`} onClick={onFurther}>{asked && <b aria-hidden="true">?</b>}{behind}<i aria-hidden="true">›</i></button>}
   </div>;
 }
 function rail(edge: MapEdge, x: number): CSSProperties {

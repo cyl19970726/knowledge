@@ -15,7 +15,7 @@ type Options = {
   near?: Placed;
 };
 
-const NODE_H = 46, LINE_H = 21, WIDEST = 180, TOPIC_W = 188, TOPIC_H = 132, GATE_H = 16, MARGIN = 8;
+const NODE_H = 46, LINE_H = 21, WHAT_H = 18, WHAT_SIZE = 14 / 17, WIDEST = 180, TOPIC_W = 188, TOPIC_H = 132, GATE_H = 16, MARGIN = 8;
 const GAP = 20, GAP_LINKED = 58, GUTTER = 56;
 const EVEN_PULL = 0.5;
 const byText = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
@@ -32,15 +32,22 @@ export function linesOf(map: DriverMap): Line[] {
 }
 
 const textWidth = (text: string) => [...text].reduce((sum, letter) => sum + (letter.charCodeAt(0) > 0x2e7f ? 17 : 9.5), 0);
+/** What a box says: the short name of a cause where it has one. The panel shows the whole. */
+export const labelOf = (node: MapNode): string => node.short ?? node.name;
+/** Under the name of a cause: what comes of it where it lands. */
+export const whatOf = (map: DriverMap, node: MapNode): string | null => [...new Set(map.edges.filter(edge => edge.from === node.id).flatMap(edge => edge.what ?? []))].join('；') || null;
 const inset = (node: MapNode) => node.kind === 'unknown' ? 56 : 30;
-const nodeWidth = (node: MapNode) => Math.min(WIDEST, Math.max(116, Math.ceil(textWidth(node.name)) + inset(node)));
+const nodeWidth = (map: DriverMap) => (node: MapNode) => Math.min(WIDEST, Math.max(116, Math.ceil(Math.max(textWidth(labelOf(node)), textWidth(whatOf(map, node) ?? '') * WHAT_SIZE)) + inset(node)));
 /** A long name wraps once, then is cut; the panel shows it in full. */
-const nodeHeight = (node: MapNode, w: number) => NODE_H + (textWidth(node.name) > w - inset(node) + 2 ? LINE_H : 0);
+const nodeHeight = (map: DriverMap, node: MapNode, w: number) => {
+  const what = textWidth(whatOf(map, node) ?? '') * WHAT_SIZE, room = w - inset(node) + 2;
+  return NODE_H + (textWidth(labelOf(node)) > room ? LINE_H : 0) + (what > room ? 2 : what ? 1 : 0) * WHAT_H;
+};
 
 export function columnsFor(frames: DriverMap[], width: number): Column[] {
   const depth = Math.max(...frames.flatMap(map => map.nodes.map(node => node.layer)));
   const widths = Array.from({ length: depth + 1 }, (_, layer) => layer === 0 ? TOPIC_W
-    : Math.max(116, ...frames.flatMap(map => map.nodes.filter(node => node.layer === layer).map(nodeWidth))));
+    : Math.max(116, ...frames.flatMap(map => map.nodes.filter(node => node.layer === layer).map(nodeWidth(map)))));
   const filled = widths.reduce((a, b) => a + b, 0) + 2 * MARGIN;
   // Leave room for an arrow between columns. On a narrow screen the map grows and scrolls instead of overlapping.
   const gutter = depth === 0 ? 0 : Math.max(GUTTER, (width - filled) / depth);
@@ -56,7 +63,7 @@ export function seatsFor(map: DriverMap, asked: Size, frames: DriverMap[] = [map
   const items: Box[][] = columns.map(() => []);
   for (const node of [...map.nodes].sort((a, b) => byText(a.id, b.id))) {
     const { x, w } = columns[node.layer];
-    items[node.layer].push({ id: node.id, layer: node.layer, x, w, y: 0, h: node.kind === 'topic' ? TOPIC_H : nodeHeight(node, w) });
+    items[node.layer].push({ id: node.id, layer: node.layer, x, w, y: 0, h: node.kind === 'topic' ? TOPIC_H : nodeHeight(map, node, w) });
   }
   const gates = new Map<string, string[]>();
   for (const line of lines) {

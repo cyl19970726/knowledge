@@ -22,14 +22,14 @@ const placed=(hours:number,{id,version}:Claim,where:string,change:Partial<Placem
 const things=(map:ReturnType<typeof read>)=>map!.nodes.slice(1).map(node=>node.name).sort(),stops=(map:ReturnType<typeof read>)=>map!.goBackTo.map(stop=>[(Date.parse(stop.asOf)-T0)/HOUR,stop.round]);
 
 test('read row by row, the ledgers of the demo give the very maps the demo shows after each of its rounds',()=>{
-  const claims:Stood<Claim>[]=[],questions:Stood<Question>[]=[];
+  const claims:Stood<Claim>[]=[],questions:Stood<Question>[]=[],places=demo.moments.at(-1)!.placements.map(value=>({at:value.at,value}));
   demo.moments.forEach((moment,index)=>{
     const before=demo.moments[index-1],moved=<T extends {id:string}>(now:readonly T[],then:readonly T[]|undefined)=>now.filter(item=>!then?.some(old=>JSON.stringify(old)===JSON.stringify(item))).map(value=>({at:moment.asOf,value}));
     // A moment lists what is in force. Whatever has left it was replaced.
     for(const claim of before?.claims??[])if(!moment.claims.some(item=>item.version===claim.version))claims.push({at:moment.asOf,value:{...claim,state:'replaced'}});
     claims.push(...moved(moment.claims,before?.claims));questions.push(...moved(moment.questions,before?.questions));
   });
-  const history={rounds:demo.rounds,claims,places:[],questions},options={questionId:topicId,now:demo.now,staleBasis:demo.rules.staleBasis};
+  const history={rounds:demo.rounds,claims,places,questions},options={questionId:topicId,now:demo.now,staleBasis:demo.rules.staleBasis};
   const utc=(map:DriverMap)=>({...map,goBackTo:map.goBackTo.map(stop=>({...stop,asOf:new Date(stop.asOf).toISOString()}))});
   for(const {asOf,map} of [{asOf:null,map:demo.map},...demo.moments])assert.deepEqual(utc(mapFrom(history,{...options,asOf})!),utc(map),`as of ${asOf}`);
 });

@@ -8,7 +8,7 @@ import { JustChanged } from './Guard.tsx';
 import { AskGlyph, KindGlyph, LineGlyph } from './stroke.tsx';
 import { thingOf } from './things.ts';
 import type { HomeData, MapData, ReadSource, Ref } from './types.ts';
-import { asksOf, claimOf, heaviest, holding, LAYER, linesInto, linesOut, listed, loopEdges, loopsWith, nameIn, questionOf, relationOf, topicOf, unasked, underReview, unsaid } from './words.ts';
+import { asksOf, claimOf, heaviest, holding, LAYER, linesOnto, linesOut, listed, loopEdges, loopsWith, nameIn, questionOf, relationOf, topicOf, unasked, underReview, unsaid } from './words.ts';
 
 /** Opens a page, at a sentence if one is given: a sentence id, or the key of the claim it states. */
 export type OpenPage = (page: Ref, said?: string) => void;
@@ -79,7 +79,7 @@ export const verdictThen = (map: DriverMap, latest: DriverMap): string => {
   return is.length ? `那时以为影响最大的${then}，现在看${now}。` : `那时以为影响最大的${then}，现在不算了。`;
 };
 function Overview({ data, map, onPick }: PanelProps) {
-  const latest = data.now, into = linesInto(map, topicOf(map).id);
+  const latest = data.now, into = linesOnto(map, topicOf(map).id);
   if (map !== latest) return <Then {...{ data, map, latest, onPick }} />;
   return <>
     <h2><Verdict map={map} /></h2>
@@ -108,7 +108,7 @@ const Go = ({ node, said, onPage, onThing }: { node: MapNode; said?: string } & 
 function LineDetail({ readSource, onSource, data, map, edge, onPick, onPage, onThing, onAgain }: PanelProps & { edge: MapEdge }) {
   const claim = claimOf(data, edge.claim), further = <>
     {loopsWith(map, edge).map(index => <button key={index} type="button" className="dm-loop-go" data-focus={`loop:${index}`} onClick={() => onPick({ kind: 'loop', id: String(index) })}>看它绕的那个圈</button>)}
-    <div className="dm-actions">{[edge.from, edge.to].map(id => map.nodes.find(node => node.id === id)!).filter(node => node.pageRef || node.kind !== 'topic').map(node => <Go key={node.id} {...{ node, onPage, onThing }} said={lineId(edge)} />)}</div>
+    <div className="dm-actions">{[edge.from, edge.to].map(id => map.nodes.find(node => node.id === id)!).filter(node => node.pageRef || node.kind === 'thing').map(node => <Go key={node.id} {...{ node, onPage, onThing }} said={lineId(edge)} />)}</div>
   </>;
   return <>
     <h2>{claim?.text ?? relationOf(map, edge)}</h2>
@@ -117,10 +117,10 @@ function LineDetail({ readSource, onSource, data, map, edge, onPick, onPage, onT
   </>;
 }
 function NodeDetail({ data, map, node, onPick, onPage, onThing }: PanelProps & { node: MapNode }) {
-  const into = linesInto(map, node.id), out = linesOut(map, node.id), asks = asksOf(map, node.id);
+  const into = linesOnto(map, node.id), out = linesOut(map, node.id), asks = asksOf(map, node.id);
   return <>
     <h2>{node.name}</h2>
-    <div className="dm-actions"><Go {...{ node, onPage, onThing }} /></div>
+    {node.kind !== 'place' && <div className="dm-actions"><Go {...{ node, onPage, onThing }} /></div>}
     {into.length > 0 && <Rows title={intoTitle(into)}>{into.map(edge => <ClaimRow key={lineId(edge)} label="from" {...{ data, map, edge, onPick }} />)}</Rows>}
     {asks.length > 0 && <Rows title="它后面没人查过">{asks.map(item => <AskRow key={item.id} {...{ data, onPick }} node={item} />)}</Rows>}
     {out.length > 0 && <Rows title={outTitle(out)}>{out.map(edge => <ClaimRow key={lineId(edge)} label="to" {...{ data, map, edge, onPick }} />)}</Rows>}

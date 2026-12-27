@@ -28,21 +28,22 @@ test('the synthetic home map has the layers, lines, loop and changes it was desi
   const { map } = demo, name = names(map);
   const layer = (at: number) => map.nodes.filter(node => node.layer === at).map(node => node.name).sort();
   assert.deepEqual(layer(0), ['城市屋顶菜园往哪走']);
-  assert.deepEqual(layer(1), ['收成', '种菜的人', '能用的屋顶', '物业的顾虑'].sort());
+  assert.deepEqual(layer(1), ['收成', '种菜的人', '能用的屋顶', '物业的顾虑', '两个街区'].sort());
   assert.deepEqual(layer(2), ['改造的钱', '共享的种植箱', '楼板承重', '漏水的官司', '防水层', '楼顶的水'].sort());
-  assert.deepEqual(layer(3), ['上一轮阳台种菜热', '园艺达人的动向', '楼顶的水谁来接？'].sort());
-  assert.deepEqual([map.nodes.length, map.edges.length, map.hidden, map.underReview], [14, 15, 0, 1]);
+  assert.deepEqual(layer(3), ['园艺达人的动向', '楼顶的水谁来接？'].sort());
+  assert.deepEqual([map.nodes.length, map.edges.length, map.hidden, map.underReview], [14, 14, 1, 1], 'the place took the seat of what mattered least');
+  assert.deepEqual(map.edges.filter(edge => edge.what).map(edge => [name.get(edge.from), name.get(edge.to), edge.what, map.nodes.find(node => node.id === edge.from)!.short]).sort(), [['楼顶的水', '两个街区', '屋顶用不起来', '水接不上'], ['物业的顾虑', '城市屋顶菜园往哪走', '更多楼开不了', '物业怕出事']].sort());
   assert.deepEqual(map.loops.map(loop => loop.map(id => name.get(id))), [['收成', '种菜的人', '改造的钱', '能用的屋顶']]);
   assert.deepEqual(map.edges.filter(edge => edge.changed).map(edge => name.get(edge.from)).sort(), ['防水层', '楼顶的水'].sort());
-  assert.deepEqual(map.edges.filter(edge => !edge.solid).map(edge => name.get(edge.from)).sort(), ['上一轮阳台种菜热', '园艺达人的动向'].sort());
-  assert.deepEqual(map.nodes.filter(node => node.changed).map(node => node.name).sort(), ['楼顶的水', '楼顶的水谁来接？'].sort());
+  assert.deepEqual(map.edges.filter(edge => !edge.solid).map(edge => name.get(edge.from)), ['园艺达人的动向']);
+  assert.deepEqual(map.nodes.filter(node => node.changed).map(node => node.name).sort(), ['两个街区', '楼顶的水', '楼顶的水谁来接？'].sort());
   const gap = map.nodes.find(node => node.kind === 'unknown')!;
   assert.equal(name.get(gap.near!), '楼顶的水');
   assert.equal(map.edges.some(edge => edge.from === gap.id || edge.to === gap.id), false, 'no line without a passage behind it');
 });
 
 test('the demo can be read as it was at each of its four moments', () => {
-  assert.deepEqual(demo.moments.map(({ map }) => [map.round, map.nodes.length, map.edges.length, map.loops.length, map.underReview]), [[1, 6, 6, 0, 0], [2, 8, 9, 0, 0], [3, 13, 15, 1, 0], [4, 14, 15, 1, 1]]);
+  assert.deepEqual(demo.moments.map(({ map }) => [map.round, map.nodes.length, map.edges.length, map.loops.length, map.underReview]), [[1, 6, 6, 0, 0], [2, 8, 9, 0, 0], [3, 13, 15, 1, 0], [4, 14, 14, 1, 1]]);
   assert.deepEqual(demo.moments.map(({ map }) => map.goBackTo.map(moment => moment.round)), [[1], [1, 2], [1, 2, 3], [1, 2, 3, 4]]);
   assert.deepEqual(demo.map, last.map);
   assert.deepEqual(demo.map.goBackTo.map(moment => moment.asOf), demo.moments.map(moment => moment.asOf));
@@ -53,9 +54,9 @@ test('the demo can be read as it was at each of its four moments', () => {
 
 test('the same claims give the same map, byte for byte, in any order', () => {
   const input = { question: demo.question, asOf: demo.now, round: 2, goBackTo: [], staleBasis: 'hide' as const };
-  const expected = JSON.stringify(buildDriverMap({ ...input, claims: demo.claims, questions: demo.questions, previous: before }));
-  for (let seed = 1; seed <= 50; seed++) assert.equal(JSON.stringify(buildDriverMap({ ...input, claims: shuffled(demo.claims, seed), questions: shuffled(demo.questions, seed),
-    previous: { claims: shuffled(before.claims, seed), questions: shuffled(before.questions, seed) } })), expected);
+  const expected = JSON.stringify(buildDriverMap({ ...input, claims: demo.claims, placements: last.placements, questions: demo.questions, previous: before }));
+  for (let seed = 1; seed <= 50; seed++) assert.equal(JSON.stringify(buildDriverMap({ ...input, claims: shuffled(demo.claims, seed), placements: shuffled(last.placements, seed), questions: shuffled(demo.questions, seed),
+    previous: { claims: shuffled(before.claims, seed), placements: shuffled(before.placements, seed), questions: shuffled(before.questions, seed) } })), expected);
   const crowd = Array.from({ length: 60 }, (_, index) => drive(named(`n${index % 30}`), named(index % 4 ? `n${(index * 7) % 30}` : 'topic'), {}, 'pushes', (index % 3 + 1) as 1 | 2 | 3))
     .filter(claim => claim.drives!.from.name !== claim.drives!.to.name);
   const crowded = JSON.stringify(build(crowd));

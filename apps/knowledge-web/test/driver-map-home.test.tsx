@@ -86,7 +86,7 @@ test('the sample claims and pages keep the contract rules', () => {
 });
 
 test('arrow keys alone reach every node and every line from the topic', () => {
-  for (const { maps } of samples) for (const map of maps) {
+  for (const { maps } of [...samples, { maps: [demo.data.now] }]) for (const map of maps) {
     const layout = layoutMap(map, SIZE, { frames: [maps.at(-1)!, map] }), first: Spot = { kind: 'node', id: topicOf(map).id }, seen = new Map([[`node:${first.id}`, first]]);
     for (const spot of seen.values()) for (const key of ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home']) {
       const next = step(map, layout, spot, key);
@@ -438,6 +438,28 @@ test('every view of the contract demo draws', () => {
     assert.ok(page.sentences.every(sentence => !sentence.claim || Date.parse(sureClaim(demo.data, sentence.claim).times.learned) <= Date.parse(asOf)), `${name} on ${asOf} says nothing learned later`);
     assert.doesNotMatch(draw({ at: asOf, page: pageRef.objectId }, true, demo), /undefined|NaN|没读到/);
   }
+});
+
+test('a line that lands in a part of the topic is drawn to that place with what comes of it, and is found from the topic without a line between them', () => {
+  const { data } = demo, map = data.now, topic = topicOf(map), place = map.nodes.find(node => node.kind === 'place')!, line = map.edges.find(edge => edge.to === place.id)!, cause = map.nodes.find(node => node.id === line.from)!;
+  assert.equal(map.edges.some(edge => edge.from === place.id), false);
+  const markup = draw({}, true, demo), box = (id: string) => markup.split('<button').find(part => part.includes(`data-spot="node:${id}"`))!.replaceAll('<wbr/>', '');
+  assert.ok(box(place.id).includes('<span>两个街区</span>') && box(place.id).includes('aria-label="两个街区，这道题里的一处。1 条线通到它。"'));
+  assert.ok(box(cause.id).includes('<span>水接不上</span><small>屋顶用不起来</small>'), 'the short name, and under it what comes of it');
+  assert.equal(relationOf(map, line), '水接不上拦着两个街区：屋顶用不起来');
+  // What lands in a part of the topic counts with what lands in the whole of it.
+  assert.ok(asideOf(markup).includes('data-focus="line:' + lineId(line)) && verdict(map).join('').includes('水接不上'));
+  const opened = asideOf(draw({ picked: { kind: 'node', id: place.id } }, true, demo));
+  assert.ok(opened.includes('<h2>两个街区</h2>') && opened.includes(sureClaim(data, line.claim).text));
+  assert.doesNotMatch(opened, /靠什么|这张页/, 'no page and no claim is called by the name of a place');
+  assert.ok(asideOf(draw({ picked: { kind: 'node', id: cause.id } }, true, demo)).includes(`<h2>${cause.name}</h2>`), 'the panel has the whole name');
+  const phone = draw({}, false, demo);
+  assert.ok(phone.includes('<span class="dm-what">两个街区：屋顶用不起来</span>') && phone.includes('<span class="dm-what">更多楼开不了</span>'), 'the place is said where it is not the whole topic');
+  // Nothing hangs on the topic but a place: there is still something to say.
+  const only = { ...map, nodes: [topic, place, cause], edges: [line], loops: [] };
+  assert.match(verdict(only).join(''), /影响最大的是水接不上/);
+  assert.deepEqual(step(only, layoutMap(only, SIZE), { kind: 'node', id: topic.id }, 'ArrowLeft'), { kind: 'node', id: place.id });
+  assert.deepEqual(step(only, layoutMap(only, SIZE), { kind: 'node', id: place.id }, 'ArrowRight'), { kind: 'node', id: topic.id });
 });
 
 test('nothing asks for typing and no value is left blank', () => {
