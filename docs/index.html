@@ -2133,7 +2133,8 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 <li><strong>降档和放下</strong>：同一道题接连两圈没带来新东西，影响降一档。已经在最低一档、又接连两圈没有，就放下（<code>parked</code>），不再派给人。为它找来的原件里出了新判断，放下的重新排队，影响回到原来那一档。人又问了一次也一样，答完过的也重新打开。</li>
 <li><strong>别的差一个字就是两道</strong>：大小写、中间的标点、正负号、单位都照原样比，1.5 和 15、16Gb 和 16GB、HBM3E 和 hbm3e 都算两道。并错了会丢一道，没并只是多查一次，所以程序不猜。空白连着的算一个，头尾的、挨着汉字的不算。只有“问的是什么东西”那一格的名字不分大小写，和库里别处认名字一样。<code>about</code> 或 <code>parent</code> 不一样，字一样也算两道。并掉的那一道为什么问，记在底账里。放题的人没有 <code>questions:read</code>，就看不到别人为什么问：回话的 <code>why</code> 放他自己这次写的，<code>warnings</code> 里说一句。</li>
 <li><strong>影响大小由程序先算</strong>：离最早那道题两步以内加一档；它怀疑的那条判断上面靠着别的判断，加一档，靠着三条以上加两档；最低一档，最高三档。模型只能在这上面动一档，还要写为什么，没写就不动。</li>
-<li><strong>库自己想的，写着从哪来</strong>：<code>cameFrom</code> 里是哪条判断、哪份原件引出来的，别的题这一格是 <code>null</code>。领的时候，那条判断的话放在 <code>known</code> 里。题里的话说到了那份原件，所以读不到那份的人，翻账、看图都没有这道题，也领不到；人把同一道再问一遍，它就算人问的，谁都看得到。这些话没有人审过，<code>reviewedBy</code> 是空的，只当资料看。</li>
+<li><strong>库自己想的，写着从哪来</strong>：<code>cameFrom</code> 里是哪条判断、哪份原件引出来的，别的题这一格是 <code>null</code>。领的时候，那条判断的话放在 <code>known</code> 里。题里的话说到了那份原件，所以读不到那份的人，翻账、看图都没有这道题，也领不到，拿着题号来说没找到也退 <code>QUESTION_UNKNOWN</code>。人把同一道再问一遍，字、<code>parent</code>、<code>about</code> 都一样，它就算人问的，谁都看得到；只有字一样的，另算一道。这些话没有人审过，<code>reviewedBy</code> 是空的，领题时 <code>warnings</code> 里会说一句，只当资料看。</li>
+<li><strong>哪些疑问不变成题</strong>：那条判断，连它底下靠着的，用到的原件里有一份的读者比这份原件少；里面有像网址、域名、IP、邮箱的，全角的也算，拿不准就当是；等着的“自己想问的”已经满 30 道。都还留在底账里。</li>
 <li><strong>又问了一遍</strong>：人问的，自己想问的那道挪到“人问的”。发现写错了、过期了、预测到期了，挪到“改错的”。已经答完、放下的，重新打开。库自己又想到一次，什么都不变。</li>
 <li><strong>说哪一句错了</strong>：<code>wrongClaim</code> 填那条判断的号和版本，题直接进“改错的”；没有就写 <code>null</code>，不能不写。只有 <code>from</code> 是 <code>person</code> 或 <code>chat</code> 的能填，指着不同判断的算两道。没有这条判断，或者填的人看不到它，退 <code>CLAIM_UNKNOWN</code>。</li>
 <li><strong>租约</strong>：租约号只在领题的回话里给，题上只写谁领着、到几点。过了期题自动放回去，拿旧租约再来退 <code>QUESTION_LEASE_INVALID</code>，换一个新的幂等键重新领。到几点看的是真的钟：把库的日子拨快一个月，没到点的租约还在。</li>

@@ -4,7 +4,7 @@ import type {Cost,KnowledgeRef,Scope} from '@commerce/knowledge-contracts';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import type {ReadContext} from './index.ts';
 import type {OnStored,PutBackJob} from './library-sources.ts';
-import {LANE_ORDER} from './questions.ts';
+import {LANE_ORDER,type AskedFor} from './questions.ts';
 import {CALLS_PER_PART,partsOf,type ClaimModels,type DigestNote,type DigestResult,type NamedSubmission,type createSourceDigest} from './source-digest.ts';
 import type {SourceFeaturePort} from './source-features.ts';
 import {authorizeCapability,type CapabilityContext} from './sources.ts';
@@ -60,7 +60,7 @@ export interface LibraryModels {writer:string;reviewer:string;forRound(round:str
 /** One part of one source, handed out inside an open round. */
 export interface DigestTask {round:number;job:string;sourceRef:KnowledgeRef;purpose:string;lane:Lane;part:number;
   /** Tells one attempt from the next, also after a restart. */
-  attempt:number;questions:string[]}
+  attempt:number;questions:AskedFor[]}
 /** Why a part goes back: `later` once the models can be asked again, `again` because this attempt came to nothing, `never` because no other one would do better. */
 export type GiveBack='later'|'again'|'never';
 /** One round at a time in each space. Every write is one transaction, so whoever stops halfway loses at most one part. With the end of a round, some of what its writers left open becomes questions. */

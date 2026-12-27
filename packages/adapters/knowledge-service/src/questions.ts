@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
 import {QuestionSchema,type Lease,type Question} from '@commerce/knowledge-contracts/v2';
-import {LANE_ORDER,NO_WORD_TIMES,PERSON_ORIGINS,afterDigest,afterRound,askAgain,asksInEarnest,backWithNothing,canTake,cannotBeDone,comeBack,howManyCannot,impactOf,moveQuestion,newQuestion,nextInTurn,questionKey,questionScope,raiseAgain,takerKey,type CapabilityContext,type Counts,type NothingFound,type PassedBy,type QuestionPort,type QuestionSeed,type ReadContext,type Standing,type Stood} from '@commerce/knowledge-application';
+import {LANE_ORDER,NO_WORD_TIMES,OWN_WAITING,PERSON_ORIGINS,afterDigest,afterRound,askAgain,asksInEarnest,backWithNothing,canTake,cannotBeDone,comeBack,howManyCannot,impactOf,moveQuestion,newQuestion,nextInTurn,questionKey,questionScope,raiseAgain,takerKey,type CapabilityContext,type Counts,type NothingFound,type PassedBy,type QuestionPort,type QuestionSeed,type ReadContext,type Standing,type Stood} from '@commerce/knowledge-application';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {digest} from '@commerce/knowledge-core/utils';
 import {assertKnowledgeWriterAuthority,type KnowledgeWriterGrant} from '@commerce/knowledge-core/writer-authority';
@@ -155,7 +155,7 @@ async function enter(client:PoolClient,context:ReadContext,seed:QuestionSeed,tim
   return {questionId:question.id,merged:false};
 }
 /**
- * For a caller that holds the project's writer transaction: what was left open in a round becomes questions of the library's own, so many new ones at most. The most important
+ * For a caller that holds the project's writer transaction: what was left open in a round becomes questions of the library's own, so many new ones at most, and none beyond `OWN_WAITING`. The most important
  * come first, and of two alike the one that came first. Each stands on its own, so the same words are the same question here, whatever they hang on.
  */
 export async function askDoubts(client:PoolClient,context:ReadContext,doubts:readonly QuestionSeed[],{round,atMost}:{round:number;atMost:number},clocks:Clocks):Promise<void>{
@@ -163,10 +163,11 @@ export async function askDoubts(client:PoolClient,context:ReadContext,doubts:rea
   const time=read(clocks);await releaseExpired(client,context,time);
   const there=new Map((await client.query<{id:string;text:string}>(`SELECT id,question->>'text' AS text FROM ccl_knowledge_questions WHERE ${here} ORDER BY seq DESC`,scoped(context))).rows.map(({id,text})=>[questionKey(text),id]));
   const weighed:{seed:QuestionSeed;impact:number}[]=[];for(const seed of doubts)weighed.push({seed,impact:impactOf(await standingOf(client,context,seed))});
-  let added=0;
+  const waiting=Number((await client.query(`SELECT count(*) AS n FROM ccl_knowledge_questions WHERE ${here} AND question->>'state'='waiting' AND question->>'lane'='self'`,scoped(context))).rows[0].n);
+  let room=Math.min(atMost,OWN_WAITING-waiting);
   for(const {seed} of weighed.sort((one,other)=>other.impact-one.impact)){
-    const words=questionKey(seed.text),same=there.get(words);if(same===undefined&&added>=atMost)continue;
-    const {questionId,merged}=await enter(client,context,seed,time,{round,same});if(!merged){added++;there.set(words,questionId);}
+    const words=questionKey(seed.text),same=there.get(words);if(same===undefined&&room<=0)continue;
+    const {questionId,merged}=await enter(client,context,seed,time,{round,same});if(!merged){room--;there.set(words,questionId);}
   }
 }
 
@@ -225,7 +226,8 @@ export function createPgQuestions(pool:Pool,options:{writerGrant:KnowledgeWriter
     nothingFound:(context,{questionId,leaseId,why,searched,note},key,mayRead)=>once(context,'questions:nothing-found',key,{questionId,leaseId,why,searched,note},async client=>{
       const time=clocks(),at=time.now.toISOString(),{id:principalId}=context.principal;await releaseExpired(client,context,time);
       const row=await find(client,context,'id',questionId),held=leaseId!==null&&row?.lease_id===leaseId;
-      const known=!!row&&(held||mayRead||!!(await client.query(`SELECT 1 FROM ccl_knowledge_question_changes WHERE ${here} AND question_id=$3 AND taken_by=$4 LIMIT 1`,[...scoped(context),questionId,principalId])).rowCount);
+      const heard=mayRead&&!!(await client.query(`SELECT 1 FROM ccl_knowledge_questions WHERE ${here} AND id=$3 AND ${HEARD('question','$4')}`,[...scoped(context),questionId,principalId])).rowCount;
+      const known=!!row&&(held||heard||!!(await client.query(`SELECT 1 FROM ccl_knowledge_question_changes WHERE ${here} AND question_id=$3 AND taken_by=$4 LIMIT 1`,[...scoped(context),questionId,principalId])).rowCount);
       if(!known)throw new KnowledgeError('QUESTION_UNKNOWN','There is no such question here',404);
       const {question}=row,taker=held?question.lease?.takenBy??null:null,words={why,searched,note,taker,principalId};
       if(leaseId===null){

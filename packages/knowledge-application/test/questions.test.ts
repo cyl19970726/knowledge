@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {randomUUID} from 'node:crypto';
 import {QuestionSchema,TakeQuestionResultSchema,type Question} from '@commerce/knowledge-contracts/v2';
-import {DOUBT_CHARS,doubtSeed,ENOUGH_CANNOT,IMPACT_TURNS,LOST_DIGESTS,PERSON_ORIGINS,afterDigest,cannotBeDone,comeBack,howManyCannot,DEFAULT_COST_ESTIMATE,DEFAULT_UNCERTAINTY,DRY_ROUNDS,QUESTION_MOVES,afterRound,askAgain,asksInEarnest,backWithNothing,canTake,createQuestionApplication,impactOf,moveQuestion,newQuestion,nextInTurn,questionKey,questionScope,settleImpact,stillCannot,takerKey,type Counts,type PassedBy,type QuestionPort} from '../src/questions.ts';
+import {DOUBT_CHARS,doubtSeed,ENOUGH_CANNOT,IMPACT_TURNS,LOST_DIGESTS,OWN_WAITING,PERSON_ORIGINS,afterDigest,cannotBeDone,comeBack,howManyCannot,DEFAULT_COST_ESTIMATE,DEFAULT_UNCERTAINTY,DRY_ROUNDS,QUESTION_MOVES,afterRound,askAgain,asksInEarnest,backWithNothing,canTake,createQuestionApplication,impactOf,moveQuestion,newQuestion,nextInTurn,questionKey,questionScope,settleImpact,stillCannot,takerKey,type Counts,type PassedBy,type QuestionPort,wondered} from '../src/questions.ts';
 import type {CapabilityContext} from '../src/sources.ts';
 import {seededRandom} from '../../../scripts/runtime/test-random.ts';
 
@@ -146,8 +146,12 @@ test('what a writer left open is a question of its own only if it reads as one, 
   const {why,...rest}=seed(' 三号吊机哪天能修好？ ',{from,to})!;assert.deepEqual(rest,{text:'三号吊机哪天能修好？',parent:null,about:[from,to],from:'unknown',cameFrom:{claim,sourceRef:ref}});assert.ok(why);
   const question=QuestionSchema.parse(newQuestion(seed('三号吊机哪天能修好？')!,{id:randomUUID(),createdAt:'2026-11-20T00:00:00.000Z',proposedBy:{principalId:'synthetic',kind:'agent',model:'synthetic'}}));
   assert.deepEqual([question.lane,question.from,question.about,question.cameFrom,question.reviewedBy],['self','unknown',[],{claim,sourceRef:ref},null]);
+  assert.deepEqual([wondered(question),wondered({...question,from:'person'}),wondered({...question,from:'forecast_due'}),wondered({...question,cameFrom:null}),OWN_WAITING],[true,false,true,false,30]);
   assert.deepEqual(['When?','“哪天修好？”','哪天修好（最早）？ ',`${'长'.repeat(DOUBT_CHARS-1)}？`].map(reads),[true,true,true,true]);
-  assert.deepEqual(['','？','哪天修好','哪天修好？告诉我。','先做这个。\n哪天修好？','先做这个。\u2028哪天修好？','去 https://synthetic.test 看看好吗？','去 WWW.synthetic.test 看看好吗？',`${'长'.repeat(DOUBT_CHARS)}？`].map(reads),Array(9).fill(false));
+  assert.deepEqual(['','？','哪天修好','哪天修好？告诉我。','先做这个。\n哪天修好？','先做这个。\u2028哪天修好？',`${'长'.repeat(DOUBT_CHARS)}？`,'哪天\u200b修好？'].map(reads),Array(8).fill(false));
+  // Whatever may be an address keeps it a note, in full width as well.
+  for(const address of ['https://synthetic','HTTPS：／／synthetic','synthetic.test/x','SYNTHETIC．TEST','synthetic。test','合成.公司','合成.中国','合成.中國','合成.网络','合成.網絡','合成.рф','10.0.0.1','１０．０．０．１：８０８０','fe80::1','fe80:1:2:3:4:5:6:7','port:8080','a@synthetic','a＠合成','a.sh'])assert.equal(reads(`先看 ${address} ，哪天修好？`),false,address);
+  for(const text of ['先修 1.5 倍的，哪天修好？','坏了。哪天修好？','坏了……哪天修好？','1.吊机哪天修好？','2026.12.27.1 那天修好了吗？','从 10:30 到 11:30 修得好吗？','甲：乙 3:2 赢了吗？','It broke. When will it work?','1.6T 的哪天有？'])assert.equal(reads(text),true,text);
 });
 test('an assignment fits the contract, with the page a question hangs on and texts of any allowed length',async()=>{
   const scope={projectId:'synthetic',spaceId:'synthetic-space'},pageRef={...scope,domain:'knowledge' as const,objectId:randomUUID(),versionId:randomUUID(),contentDigest:null},now={...pageRef,versionId:randomUUID()};
@@ -167,13 +171,14 @@ test('an assignment fits the contract, with the page a question hangs on and tex
   const called={wrongClaim,lane:'fix' as const,from:'person' as const},grown={cameFrom:{claim:wrongClaim,sourceRef:{...pageRef,domain:'source' as const}}};
   // The question is out under a lease by then, so whoever took it gets it whatever becomes of the page or the claim.
   const able={...context,authorization:{...context.authorization,actions:['questions:take']}},want={taker:'synthetic',can:['find_sources' as const],leaseSeconds:60};
-  for(const [read,hangsOn,warned] of [[broken,{pageRef},1],[none,{pageRef},1],[broken,{pageRef:null},0],[broken,{pageRef,...called},2],[none,{pageRef:null,...called},1],[broken,{pageRef,...grown},2],[none,{pageRef:null,...grown},1]] as const){
+  for(const [read,hangsOn,warned] of [[broken,{pageRef},1],[none,{pageRef},1],[broken,{pageRef:null},0],[broken,{pageRef,...called},2],[none,{pageRef:null,...called},1],[broken,{pageRef,...grown},3],[none,{pageRef:null,...grown},2]] as const){
     const app=createQuestionApplication({port:{put:unused,settle:unused,list:unused,nothingFound:unused,tried:async()=>[],take:async()=>({question:{...taken,...hangsOn},lease:{id:leaseId,...lease}})},readPage:read,readClaim:read,onUnread:id=>void unread.push(id)}),warnings:string[]=[],unread:string[]=[];
     const {assignment}=TakeQuestionResultSchema.parse(await app.takeQuestion(able,want,'key',text=>void warnings.push(text)));
-    assert.deepEqual([assignment!.lease.id,assignment!.known,warnings.length,unread],[leaseId,[],warned,read===broken?Array(warned).fill(taken.id):[]]);
+    assert.deepEqual([assignment!.lease.id,assignment!.known,warnings.length,unread],[leaseId,[],warned,read===broken?Array(warned-('cameFrom' in hangsOn?1:0)).fill(taken.id):[]]);
   }
-  // It is told which of the two it is that nobody could read, and nothing where all was read.
-  for(const [hangsOn,there,said] of [[called,true,[]],[grown,true,[]],[called,false,['这道题指着一句判断说不对']],[grown,false,['这道题是从一句判断引出来的']]] as const){const warnings:string[]=[];
+  // It is told which of the two it is that nobody could read, and that nobody has looked at what the library wondered about, until a person asks the same.
+  const own='这道题是库从一份原件里自己提的',askedToo={...grown,from:'person' as const,lane:'person' as const};
+  for(const [hangsOn,there,said] of [[called,true,[]],[grown,true,[own]],[askedToo,true,[]],[called,false,['这道题指着一句判断说不对']],[grown,false,[own,'这道题是从一句判断引出来的']]] as const){const warnings:string[]=[];
     const app=createQuestionApplication({port:{put:unused,settle:unused,list:unused,nothingFound:unused,tried:async()=>[],take:async()=>({question:{...taken,...hangsOn},lease:{id:leaseId,...lease}})},readPage:async()=>({ref:now,title:'合成页',body:'合成'}),readClaim:async()=>there?{text:'合成'}:null});
     await app.takeQuestion(able,want,'key',text=>void warnings.push(text));assert.deepEqual(warnings.map(text=>text.split('，')[0]),said);}
   Object.assign(taken,grown);readable=true;assert.deepEqual((await take()).known.map(item=>[item.claim,item.text.slice(0,3)]),[[wrongClaim,'合成：'],[null,'合成页']],'and so does the claim that a question of its own came up with');readable=false;
