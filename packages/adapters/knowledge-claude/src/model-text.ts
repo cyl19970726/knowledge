@@ -23,12 +23,12 @@ const yearOf=(day:string)=>`${Number(day.slice(0,4))} 年`,monthOf=(day:string)=
 type Speaks=Pick<WrittenClaim,'text'>;
 /**
  * Whether somebody has to see the very day: the claim says it in its own words, or the passages say only that it was some time in that month or year, so that whoever wrote the cell guessed the day.
- * With 4 月中旬 in the source, the first of April is a guess. Of the last day 年底 and late April speak well enough.
+ * With 4 月中旬 in the source, the first of April is a guess. Of the last day 年底 and late April speak well enough, and in a claim of one whole year 年底 is that last day and says nothing of the first.
  */
-const toBeSeen=({text}:Speaks,day:string,end:'from'|'to',grounds:readonly string[])=>{
+const toBeSeen=({text}:Speaks,day:string,end:'from'|'to',grounds:readonly string[],wholeYear=false)=>{
   const [year,month,date]=day.split('-').map(Number);
   return readText(text).days.some(item=>item.unit==='day'&&item.month===month&&item.day===date)
-    ||[text,...grounds].some(words=>partsIn(words).some(part=>(part.year===null||part.year===year)&&(part.month??(end==='from'?1:12))===month&&!(end==='to'&&part.late)));
+    ||[text,...grounds].some(words=>partsIn(words).some(part=>(part.year===null||part.year===year)&&(part.month??(end==='from'?1:12))===month&&!(part.late&&(end==='to'||wholeYear&&part.month===null))));
 };
 /**
  * A cell can only hold days, so "from 2019 to 2023" stands in it as 2019-01-01 and 2023-12-31, and whoever holds that against the source finds that nobody said those days.
@@ -36,7 +36,7 @@ const toBeSeen=({text}:Speaks,day:string,end:'from'|'to',grounds:readonly string
  */
 function endsOf(claim:Speaks,{from,to}:Days,grounds:readonly string[]):Days{
   const whole=(begins:string,isEnd:(day:string)=>boolean)=>(from??begins).endsWith(begins)&&(to===null||isEnd(to));
-  const name=from!==null&&toBeSeen(claim,from,'from',grounds)||to!==null&&toBeSeen(claim,to,'to',grounds)?null:whole('-01-01',day=>day.endsWith('-12-31'))?yearOf:whole('-01',isLast)?monthOf:null;
+  const name=from!==null&&toBeSeen(claim,from,'from',grounds,from.endsWith('-01-01')&&to===`${from.slice(0,4)}-12-31`)||to!==null&&toBeSeen(claim,to,'to',grounds)?null:whole('-01-01',day=>day.endsWith('-12-31'))?yearOf:whole('-01',isLast)?monthOf:null;
   return name?{from:from&&name(from),to:to&&name(to)}:{from,to};
 }
 const dueOf=(claim:Speaks,due:string|null,grounds:readonly string[])=>due===null||!isLast(due)||toBeSeen(claim,due,'to',grounds)?due:`${(due.endsWith('-12-31')?yearOf:monthOf)(due)}底`;
