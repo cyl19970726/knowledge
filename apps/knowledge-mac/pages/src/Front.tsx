@@ -21,7 +21,7 @@ export function Front({ data, ways, seen, astray, onAgain }: Given) {
         <h1>{(conclusion?.text ?? topic.text).split(/(?<=[；。！？])/).map((clause, i) => <span key={i} className="clause"><Text>{clause}</Text></span>)}</h1>
         <div className="under">
           {/* A library that has no such port will have none the next time either. */}
-          {conclusion ? <span className="grade">{review ? '原来把握' : '把握'}<Sure level={conclusion.confidence} />{SURE[conclusion.confidence]}<Marks of={review ? ['要重看'] : []} /></span> : lacks.conclusion ? <Lost why={lacks.conclusion} what="答案" onAgain={lacks.conclusion === 'closed' ? undefined : onAgain} /> : <span className="grade">还没有答案</span>}
+          {conclusion ? <span className="grade">把握<Sure level={conclusion.confidence} />{SURE[conclusion.confidence]}<Marks of={review ? ['要重看'] : []} /></span> : lacks.conclusion ? <Lost why={lacks.conclusion} what="答案" onAgain={lacks.conclusion === 'closed' ? undefined : onAgain} /> : <span className="grade">还没有答案</span>}
           {fell && <span>{fell}</span>}
           {conclusion && <button type="button" className="link" aria-pressed={ways.panel?.kind === 'answer'} onClick={() => ways.onOpen({ kind: 'answer' })}>{`靠这 ${conclusion.because.length} 句`}</button>}
           <Read {...{ data, ways, onAgain }} />

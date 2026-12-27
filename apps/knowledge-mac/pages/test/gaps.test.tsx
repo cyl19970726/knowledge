@@ -163,8 +163,8 @@ test('what could not be read once is read when it is asked for again', async () 
 test('an answer that rests on something changed says so beside how sure it is', async () => {
   const beitan = claim('北滩渡口 2025');
   await show(<App library={sample({ claims: having({ ...beitan, state: 'withdrawn' }) })} seen={seen} />);
-  assert.match(text('.under'), /^原来把握低要重看靠的话里，一句撤下了靠这 6 句/); assert.match(text('.columns'), /北滩头班晚 2 小时撤下了/); assert.equal(all('.stroke').length, 3, 'what no longer holds is said, not drawn');
-  await press(called('靠这 6 句')); assert.match(text('.because .grade'), /^原来把握低要重看$/); assert.equal(text('.because .fell'), '靠的话里，一句撤下了'); assert.equal(all('.because .claims .says').length, 6);
+  assert.match(text('.under'), /^把握低要重看靠的话里，一句撤下了靠这 6 句/); assert.match(text('.columns'), /北滩头班晚 2 小时撤下了/); assert.equal(all('.stroke').length, 3, 'what no longer holds is said, not drawn');
+  await press(called('靠这 6 句')); assert.match(text('.because .grade'), /^把握低要重看$/); assert.equal(text('.because .fell'), '靠的话里，一句撤下了'); assert.equal(all('.because .claims .says').length, 6);
   // The claims may have come from before one of them was written.
   await show(<App library={sample({ claims: async () => held(claims.filter(one => one.id !== beitan.id)) })} seen={seen} />); assert.match(text('.under'), /^把握低靠的话里，一句找不到了/, 'which says nothing against it'); assert.match(text('.columns'), /北滩头班晚 2 小时找不到了/); await press(called('靠这 6 句')); assert.match(text('.because'), /有一句找不到了/);
 });

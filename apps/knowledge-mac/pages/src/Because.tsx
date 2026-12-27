@@ -27,7 +27,7 @@ export function Because({ data, book, panel, ways, seen, astray, stage, onClose,
 /** The panels that are a list of sentences. */
 function listOf(panel: Panel, { data, seen, astray }: Pick<Given, 'data' | 'seen' | 'astray'>): Listed | null {
   const { conclusion, versions } = data, plain = (claims: Claim[]) => leansOf(versions, claims);
-  if (panel.kind === 'answer') { const { leans, fell, review } = restsOn(data); return { title: conclusion?.text ?? data.topic.text, grade: conclusion && `${review ? '原来' : ''}把握${SURE[conclusion.confidence]}`, review, fell, head: '靠的是', leans }; }
+  if (panel.kind === 'answer') { const { leans, fell, review } = restsOn(data); return { title: conclusion?.text ?? data.topic.text, grade: conclusion && `把握${SURE[conclusion.confidence]}`, review, fell, head: '靠的是', leans }; }
   if (panel.kind === 'column') return { title: panel.of, grade: after('一共', panel.ids.length, '句'), leans: leansOf(versions, panel.ids.map(claimRefOf)) };
   if (panel.kind === 'fresh') return { title: '你上次看过以后', leans: plain(freshOf(data, seen).map(fresh => fresh.claim)) };
   if (panel.kind === 'lines') return { title: panel.of, grade: more(panel.ids.length, '条'), leans: plain(panel.ids.flatMap(id => claimAt(versions, id) ?? [])) };

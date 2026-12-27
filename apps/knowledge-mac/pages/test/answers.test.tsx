@@ -65,12 +65,12 @@ test('how many sentences fit depends on the room, never fewer than a few, and no
   assert.equal(fitting(says, 300, 0, 3), 3); assert.equal(fitting(says, 300, -500, 3), 3); assert.equal(fitting(says.slice(0, 4), 300, 0, 3), 4); assert.equal(fitting(says.map(say => say.repeat(12)), 300, 420, 1), 4, 'three lines each');
 });
 test('a claim that no longer says what it said is not drawn: it stands in words with what became of it, and the conclusion has to be looked at again', async () => {
-  await open(answers.review()); assert.match(text('.under'), /^原来把握低要重看靠的话里，一句后来改了，一句撤下了靠这 3 句/);
+  await open(answers.review()); assert.match(text('.under'), /^把握低要重看靠的话里，一句后来改了，一句撤下了靠这 3 句/);
   assert.deepEqual(all('.place .name').map(item => item.textContent), ['石桥', '霜汀']); assert.match(sections()[0]!, /东湾一度停卖早票后来改了等雾的占晚开的 70%北滩头班晚 2 小时撤下了/);
   await press(called('东湾一度停卖早票', '.say')); assert.match(text('.because'), /后来改了现在说的是东湾渡口的早票已经恢复了。/);
-  await press(called('靠这 3 句')); assert.match(text('.because .grade'), /^原来把握低要重看$/); assert.equal(text('.because .fell'), '靠的话里，一句后来改了，一句撤下了'); assert.match(text('.because .claims'), /停卖过早票。.*后来改了现在说的是东湾渡口的早票已经恢复了。/);
+  await press(called('靠这 3 句')); assert.match(text('.because .grade'), /^把握低要重看$/); assert.equal(text('.because .fell'), '靠的话里，一句后来改了，一句撤下了'); assert.match(text('.because .claims'), /停卖过早票。.*后来改了现在说的是东湾渡口的早票已经恢复了。/);
   // The library may be the only one to know, or something fell that is only named in a column.
-  const { said, ...rest } = answers.two(); await open({ ...rest, conclusion: async () => ({ ...said, needsReview: true }) }); assert.match(text('.under'), /^原来把握低要重看靠这 3 句/);
+  const { said, ...rest } = answers.two(); await open({ ...rest, conclusion: async () => ({ ...said, needsReview: true }) }); assert.match(text('.under'), /^把握低要重看靠这 3 句/);
   await open(rest); assert.match(text('.under'), /^把握低靠这 3 句/); assert.doesNotMatch(text('.page'), /要重看|原来/);
 });
 test('a share that was taken back is not counted out, and a line that is being looked at again is said, for a drawing cannot say that', async () => {
