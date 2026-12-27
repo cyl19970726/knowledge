@@ -1,5 +1,5 @@
 import type {z} from 'zod';
-import {DEFAULT_RULES,type Assignment,type ClaimRef,type Endpoint,type Lease,type Question,type QuestionDraft,type Rules,type V2_PORTS} from '@commerce/knowledge-contracts/v2';
+import {DEFAULT_RULES,nameKey,type Assignment,type ClaimRef,type Endpoint,type Lease,type Question,type QuestionDraft,type Rules,type V2_PORTS} from '@commerce/knowledge-contracts/v2';
 import type {KnowledgeRef} from '@commerce/knowledge-contracts';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import type {ReadContext} from './index.ts';
@@ -72,42 +72,23 @@ export function afterRound(question:Question,dryRounds:number,foundNew:boolean):
 /** All three abilities can do any question today. */
 export const canTake=(_question:Question,can:Request<'takeQuestion'>['can']):boolean=>can.length>0;
 
-// Signs that carry meaning (5% is not 5, C# is not C, a != b is not a = b) are never treated as punctuation.
-const GAP=/((?:(?![%‰#&@*/\\]|!=)[\s\p{P}])+)/u,PAUSE=/[,.;:?!。、…—–―]/u,UNSPACED=/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
-const spaced=(char:string)=>/[\p{L}\p{M}]/u.test(char)&&!UNSPACED.test(char);
-/** Units that another case turns into another unit: bytes and bits, mega and milli. GB200 is the name of a thing, not a unit. */
-const UNIT=/^(?:[kmgtpe]i?b(?:ps)?|mwh?|mhz)$/iu;
-/** These are units only behind an amount, and so is any single letter. A number that belongs to a name (HBM3E, GPT-4o) is no amount. */
-const UNIT_OF_AMOUNT=/^(?:\p{L}|m[aglmsv]|mah|m?pa|nm)$/iu,AMOUNT=/(?:\p{N}[\p{N}.,]*|[〇零一二三四五六七八九十百千万亿兆两几少])[\s\p{Pd}]*$/u,LETTERS=/(?:[^\P{L}\p{Script=Han}]|\p{M})+/gu;
-function isUnit(word:string,before:string,after:string):boolean{
-  if(UNIT.test(word))return !/^\p{Pd}?\p{N}/u.test(after);
-  const amount=UNIT_OF_AMOUNT.test(word)&&AMOUNT.exec(before);
-  return !!amount&&!/[^\P{L}\p{Script=Han}]\p{Pd}?$/u.test(before.slice(0,amount.index));
-}
-const lowered=(text:string)=>text.replace(LETTERS,(word,at:number)=>isUnit(word,text.slice(Math.max(0,at-40),at),text.slice(at+word.length,at+word.length+2))?word:word.toLowerCase());
 /**
- * Two texts with the same key are the same question: only spaces, full or half width, case and punctuation differ. Units keep their case, with a
- * number before them or not: a price per GB is not a price per Gb.
- * Where dropping a mark could turn one number, sign or sentence into another (1.5 and 15, -$5 and $5, not able and notable, 停？电够 and 停电？够), it stays.
- * The key is stored and unique, so a later change means working out every old one again. When in doubt, two questions stay two.
+ * Two texts with the same key are the same question. Only three things may differ: full or half width, spaces (several are one; none count at the
+ * ends or next to a Chinese character), and question marks, full stops and exclamation marks at the very end. Anything else, a single capital or
+ * comma included, makes another question. Two different questions taken for one lose one of them; one question asked in two ways is only looked up
+ * twice, and whoever proposes the next question can still put them together. So nothing is guessed here.
+ * The key is stored and unique, so a later change means working out every old one again.
  */
 export function questionKey(text:string):string{
-  const plain=lowered(text.replace(/[\uff01-\uffee]+/gu,run=>run.normalize('NFKC')).normalize('NFC')),parts=plain.split(GAP);
-  return parts.map((part,index)=>{
-    if(index%2===0)return part;
-    const next=parts.slice(index+1,index+4).join(''),before=[...parts[index-1]].at(-1)??'',after=[...parts[index+1]][0]??'',marks=part.replace(/\s+/gu,'');
-    if(/\p{N}/u.test(before)&&/\p{N}/u.test(after))return marks||' ';
-    const amount=/^(?:\p{N}|\p{L}{0,3}\p{Sc})/u.test(next)||!spaced(before)&&/^[a-z]{3}\s*\p{N}/iu.test(next),sign=amount&&/[\p{Pd}.]$/u.exec(marks)?.[0];
-    if(sign)return (before&&PAUSE.test(marks.slice(0,-1))?'，':'')+sign;
-    if(!before||!after)return '';
-    // One mark for every pause, a space between two Chinese characters included. It cannot be typed: the comma's full width is folded above.
-    if(PAUSE.test(marks)||!marks&&UNSPACED.test(before)&&UNSPACED.test(after))return '，';
-    return spaced(before)&&spaced(after)?' ':'';
-  }).join('')||plain;
+  // Not NFKC, which would turn 10² into 102.
+  const plain=text.replace(/[\uff01-\uff5e]/gu,char=>String.fromCharCode(char.charCodeAt(0)-0xfee0)).normalize('NFC')
+    .replace(/\s+/gu,' ').replace(/(?<=\p{Script=Han}) | (?=\p{Script=Han})/gu,'').trim();
+  // A text of nothing but marks keeps them.
+  return plain.replace(/[?!.。 ]+$/u,'')||plain;
 }
-/** What a question hangs on. When starts work, asked about one plant and asked about another, are two questions; so is "this is wrong" said of two claims. */
+/** What a question hangs on. When starts work, asked about one plant and asked about another, are two questions; so is "this is wrong" said of two claims. A name is a name here as everywhere else, whatever its case. */
 export function questionScope(seed:Pick<QuestionSeed,'parent'|'about'|'pageRef'|'wrongClaim'>):{parent:string|null;about:string[];wrongClaim?:string}{
-  const thing=({name,pageRef}:Endpoint)=>pageRef?`page:${pageRef.objectId}`:`name:${questionKey(name)}`;
+  const thing=({name,pageRef}:Endpoint)=>pageRef?`page:${pageRef.objectId}`:`name:${nameKey(name)}`;
   // Without a thing it is about, the page it was raised on is the only thing that tells it from the same words elsewhere.
   const about=seed.about.length?seed.about.map(thing):seed.pageRef?[`page:${seed.pageRef.objectId}`]:[];
   return {parent:seed.parent,about:[...new Set(about)].sort(),...seed.wrongClaim?{wrongClaim:`${seed.wrongClaim.id}/${seed.wrongClaim.version}`}:{}};
@@ -130,11 +111,15 @@ export function createQuestionApplication(options:{port:QuestionPort;rules?:Rule
     if(seed.wrongClaim&&!await options.readClaim(context,seed.wrongClaim))throw new KnowledgeError('CLAIM_UNKNOWN','There is no such claim to call wrong',404);
     return port.put(context,seed,key);
   }
-  async function take(context:CapabilityContext,request:Request<'takeQuestion'>,key:string|null,round?:number):Promise<Result<'takeQuestion'>>{
+  async function take(context:CapabilityContext,request:Request<'takeQuestion'>,key:string|null,round?:number,warn:(text:string)=>void=()=>{}):Promise<Result<'takeQuestion'>>{
     const taken=await port.take(context,request,key,round===undefined?undefined:{round,perRound});
     if(!taken)return {assignment:null};
     const {question,lease}=taken;
-    const page=question.pageRef&&await options.readPage(context,question.pageRef),wrong=question.wrongClaim&&await options.readClaim(context,question.wrongClaim);
+    // From here on the question is out under this lease, so nothing that goes wrong may keep it from whoever took it.
+    const page=question.pageRef&&await options.readPage(context,question.pageRef).catch(()=>null);
+    if(question.pageRef&&!page)warn('这道题挂在一张页上，这次没读到那张页，所以“已经知道的”里没有它。');
+    const wrong=question.wrongClaim&&await options.readClaim(context,question.wrongClaim).catch(()=>null);
+    if(question.wrongClaim&&!wrong)warn('这道题指着一句判断说不对，这次没读到那句，所以“已经知道的”里没有它。');
     const known:Assignment['known']=[...wrong?[{text:excerpt(wrong.text,KNOWN_CHARS),claim:question.wrongClaim,pageRef:null}]:[],
       ...page?[{text:excerpt(`${page.title}\n\n${page.body}`,KNOWN_CHARS),claim:null,pageRef:page.ref}]:[]];
     return {assignment:{question,lease,known,missing:[excerpt(question.text,MISSING_CHARS)],lookFor:[]}};
@@ -144,7 +129,7 @@ export function createQuestionApplication(options:{port:QuestionPort;rules?:Rule
       if(LANE_OF_ORIGIN[draft.from]==='person'&&context.principal.actor?.kind!=='human'&&!context.authorization.actions.includes('questions:ask-for-person'))
         throw new KnowledgeError('QUESTION_ORIGIN_FORBIDDEN','Only a person, or whoever may ask for one, can use the person lane',403);
       return put(context,draft,key);},
-    async takeQuestion(context:CapabilityContext,request:Request<'takeQuestion'>,key:string){authorizeCapability(context,'questions:take');return take(context,request,key);},
+    async takeQuestion(context:CapabilityContext,request:Request<'takeQuestion'>,key:string,warn?:(text:string)=>void){authorizeCapability(context,'questions:take');return take(context,request,key,undefined,warn);},
     async questions(context:CapabilityContext,request:Request<'questions'>){authorizeCapability(context,'questions:read');
       if(request.purpose!==context.purpose)throw new KnowledgeError('PURPOSE_MISMATCH','Requested purpose differs from authenticated context',403);
       return port.list(context,request);},
