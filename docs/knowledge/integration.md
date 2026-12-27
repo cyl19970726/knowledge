@@ -233,7 +233,7 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 - **现在只收原件**。`what` 填 `report`、`nothing` 或 `withdraw`，退 `PUT_BACK_KIND_UNSUPPORTED`。只存地址的原件和调用者反馈切不成段，正文全是空白的没东西可读，都退 `PUT_BACK_TEXT_REQUIRED`。
 - **存不下的字先拒**：空字符、半个表情（落单的代理项）数据库存不下，退 `TEXT_NOT_STORABLE`，写明是哪一格、第几个字。老的登记接口也一样。
 - **一起成一起败**：核题、存原件、标题、特征在一个事务里。存好以后才起后面的活；后面的活没起来，回 `PUT_BACK_UNFINISHED`，`commitStatus` 是 `committed`，拿原来的键再送一次就补上。
-- **同一份再送一次**：同一个人、内容没变，就回原来那一份，不出新版本，不让任何页失效。`expectedSourceHead` 填现在这一版，标题和特征照新送的改；填 `null` 也收，但没看过现在是什么样，只补还空着的，不盖已有的。填 `null` 的时候，`acquirer`、`limitations` 和版本的叫法不一样也算同一份，库里留原来写的；这回写的 `limitations` 有没存下的，`warnings` 里会说。内容变了又没写现在是哪一版，退 `SOURCE_HEAD_CONFLICT`，话里写明现在是哪一版，只有放它的人听得到。改了发布者，`record.provenance` 里仍是当初报的，特征里才是新的。发布者和日期也算特征，改了照收；没填的不算改。同一版的内容变了，退 `SOURCE_VERSION_CONFLICT`。
+- **同一份再送一次**：同一个人、内容没变，就回原来那一份，不出新版本，不让任何页失效。`expectedSourceHead` 填现在这一版，标题和特征照新送的改；填 `null` 也收，但没看过现在是什么样，只补还空着的，不盖已有的。填 `null` 的时候，`acquirer`、`limitations` 和版本的叫法不一样也算同一份，库里留原来写的；这回写的 `limitations` 有没存下的，`warnings` 里会说；要存，就放成新的一版，`externalVersion` 换一个，原来的 `limitations` 一起带上。内容变了又没写现在是哪一版，退 `SOURCE_HEAD_CONFLICT`，话里写明现在是哪一版，只有放它的人听得到。改了发布者，`record.provenance` 里仍是当初报的，特征里才是新的。发布者和日期也算特征，改了照收；没填的不算改。同一版的内容变了，退 `SOURCE_VERSION_CONFLICT`。
 - **送新的一版**：靠着上一版的页要重新看，和老的登记接口一样。
 - **特征记在谁名下**：人填的，后来的模型和程序都改不动，别人再送一次也改不动。模型只能改自己填的，人可以改模型填的。没登记型号的智能体不能带特征，退 `FEATURE_MODEL_REQUIRED`。没采用的不会单说，读一次就看得到。
 - **读不到的**：没有这份、撤回了、不在读者名单里，回的都是同一句 `NOT_FOUND`。这一段是听另一份原件说的、而那一份读不到，`heardFrom` 就空着，`limitations` 里写“另有出处，你看不到”，不给它的号。

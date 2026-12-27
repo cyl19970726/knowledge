@@ -40,7 +40,7 @@ export const sameWithoutVersion=(stored:SourceUpsert,sent:SourceUpsert):boolean=
 /** The stored source keeps its own limitations. Whoever noted others hears it, or a "heard from somebody else" would be lost without a word. */
 export function warnOfUnsaved(stored:Pick<SourceUpsert,'limitations'>,sent:Pick<SourceUpsert,'limitations'>,warn:(text:string)=>void):void{
   const unsaved=sent.limitations.filter(text=>!stored.limitations.includes(text)).length;
-  if(unsaved)warn(`库里早有这一份，留的是原来写的 limitations。这回写的有 ${unsaved} 条没存下；要存，就写明现在是哪一版，放成新的一版。`);
+  if(unsaved)warn(`库里早有这一份，留的是原来写的 limitations。这回写的有 ${unsaved} 条没存下；要存，就放成新的一版：expectedSourceHead 填现在这一版，externalVersion 换一个，原来的 limitations 一起带上。`);
 }
 /** The ledger keeps the id of a lease beside the question, never in it. */
 export const leaseHolds=({lease}:Pick<Question,'lease'>,held:string|null,leaseId:string,now:Date):boolean=>lease!==null&&held===leaseId&&Date.parse(lease.expiresAt)>now.getTime();

@@ -76,7 +76,7 @@ test('the same source is the same words from the same place, whenever it was fet
 
 test('notes that were sent along and not stored are said, and nothing is said when none is lost',()=>{
   const said=(there:string[],sent:string[])=>{const heard:string[]=[];warnOfUnsaved({limitations:there},{limitations:sent},text=>void heard.push(text));return heard;};
-  assert.deepEqual(said(['一','二'],['二','三','四']),['库里早有这一份，留的是原来写的 limitations。这回写的有 2 条没存下；要存，就写明现在是哪一版，放成新的一版。']);
+  assert.deepEqual(said(['一','二'],['二','三','四']),['库里早有这一份，留的是原来写的 limitations。这回写的有 2 条没存下；要存，就放成新的一版：expectedSourceHead 填现在这一版，externalVersion 换一个，原来的 limitations 一起带上。']);
   for(const sent of [['一','二'],['二','一'],['一'],[]])assert.deepEqual(said(['一','二'],sent),[],JSON.stringify(sent));
 });
 
