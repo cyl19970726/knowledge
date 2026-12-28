@@ -87,8 +87,9 @@ export const tookDown=async(client:Queryable,args:readonly string[],{asOf=null}:
   WHERE x.project_id=$1 AND x.space_id=$2 AND x.standing->>'state'='needs_review' AND x.because IS NOT NULL AND ($3::timestamptz IS NULL OR x.at<=$3::timestamptz) AND NOT EXISTS(SELECT 1 FROM ccl_knowledge_claim_changes y
     WHERE y.project_id=$1 AND y.space_id=$2 AND y.claim_id=x.claim_id AND y.claim_version=x.claim_version AND y.seq>x.seq AND y.standing->>'state'<>'needs_review' AND ($3::timestamptz IS NULL OR y.at<=$3::timestamptz))`,[...args,asOf])).rows.map(row=>row.key));
 /** This time, but never before the last row: a clock that was set back would otherwise change what an earlier moment looked like. */
-export async function momentOf(client:PoolClient,context:ReadContext,now:Date):Promise<Date>{
-  const last=(await client.query<{at:Date|null}>(`SELECT GREATEST((SELECT max(at) FROM ccl_knowledge_claim_changes WHERE ${here}),(SELECT max(at) FROM ccl_knowledge_placements WHERE ${here}),(SELECT max(at) FROM ccl_knowledge_conclusions WHERE ${here}),(SELECT max(at) FROM ccl_knowledge_chains WHERE ${here})) AS at`,scoped(context))).rows[0]!.at;
+export const momentOf=(client:PoolClient,context:ReadContext,now:Date)=>momentIn(client,scoped(context),now);
+export async function momentIn(client:Pick<PoolClient,'query'>,args:readonly [string,string],now:Date):Promise<Date>{
+  const last=(await client.query<{at:Date|null}>(`SELECT GREATEST((SELECT max(at) FROM ccl_knowledge_claim_changes WHERE ${here}),(SELECT max(at) FROM ccl_knowledge_placements WHERE ${here}),(SELECT max(at) FROM ccl_knowledge_conclusions WHERE ${here}),(SELECT max(at) FROM ccl_knowledge_chains WHERE ${here})) AS at`,[...args])).rows[0]!.at;
   return new Date(Math.max(now.getTime(),last?.getTime()??0));
 }
 /** The pages of this space lend their names, and so does whatever a source says was renamed, so that one speaker under two names counts as one. */

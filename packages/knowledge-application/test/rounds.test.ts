@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
 import type {Cost} from '@commerce/knowledge-contracts';
 import {DEFAULT_RULES,type Claim,type Source} from '@commerce/knowledge-contracts/v2';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
@@ -169,15 +170,16 @@ test('a sentence alone opens a round where no source waits, and models that coul
   state.toConclude.length=0;const from=log.length;await round.tick();await round.idle();assert.deepEqual(log.slice(from),['open','write false']);
 });
 test('a topic is put together before anybody says what it comes down to, and what goes wrong with that holds the sentences up only where no model can be asked',async()=>{
-  const claims=Array.from({length:6},(_,index)=>({claim:{id:`c${index}`,version:'v1',text:`第 ${index} 处码头晚了`,kind:'fact',scope:null,state:'standing',confidence:'low',times:{published:null},supports:[{sourceRef:{objectId:String(index),versionId:'v'},passage:'p1'}],opposes:[],because:[]} as unknown as Claim,place:null}));
-  const shared={claims,round:1,part:0,attempt:3,lane:'person' as const,shown:[],before:null},question=(id:string)=>({id,text:'合成的题？',about:[],from:'person'}) as never,join=():JoinTask=>({...shared,question:question('q1'),earlier:[],job:'conclusion:joining:q1',turn:'j1'}),say=():ConclusionTask=>({...shared,claims:claims.slice(0,1),question:question('q1'),withColumns:false,job:'conclusion:q1',turn:'t1'});
+  const q1=randomUUID();
+  const claims=Array.from({length:6},(_,index)=>({claim:{id:randomUUID(),version:randomUUID(),text:`第 ${index} 处码头晚了`,kind:'fact',scope:null,state:'standing',confidence:'low',times:{published:null},supports:[{sourceRef:{objectId:String(index),versionId:'v'},passage:'p1'}],opposes:[],because:[]} as unknown as Claim,place:null}));
+  const shared={claims,round:1,part:0,attempt:3,lane:'person' as const,shown:[],before:null,beyond:new Map()},question=(id:string)=>({id,text:'合成的题？',about:[],from:'person'}) as never,join=():JoinTask=>({...shared,question:question(q1),earlier:[],job:`conclusion:joining:${q1}`,turn:'j1'}),say=():ConclusionTask=>({...shared,claims:claims.slice(0,1),question:question(q1),withColumns:false,job:`conclusion:${q1}`,turn:'t1'});
   const operations:string[]=[],answers={join:{things:[{name:'缺人',note:null,from:[]},{name:'码头晚了',note:null,from:[]}],lines:[{from:'缺人',to:'码头晚了',direction:'pushes',because:[1,2],said:false}],sentences:[]},checkJoin:{parts:[{part:1,ok:true,wrong:null}]},conclude:{answer:'有些晚了。',because:[1],columns:[],nearest:[]},checkConclusion:{parts:[{part:1,ok:true,wrong:null}]}};
   const work=async(answer:(step:string)=>void=()=>undefined)=>{const made=runner([{}],undefined,{models:begin=>Object.fromEntries(Object.entries(answers).map(([step,value])=>[step,async()=>{const {call,end}=await begin({step:step as keyof typeof answers,model:'m'});operations.push(call.operationId);answer(step);await end({cost:cost(),modelReturned:'m'});return {value,misfits:[],model:`${step}-back`};}]))});
     made.state.toJoin.push(join());made.state.toConclude.push(say());return made;},run=async(...given:Parameters<typeof work>)=>{const made=await work(...given);await made.round.tick();await made.round.idle();return made;};
-  const good=await run();assert.deepEqual([good.log.slice(3),operations],[['join conclusion:joining:q1 1 lines','conclude conclusion:q1 有些晚了。','done'],['conclusion:joining:q1/0/3/1','conclusion:joining:q1/0/3/2','conclusion:q1/0/3/1','conclusion:q1/0/3/2']]);
-  const lost=(code:string)=>`join conclusion:joining:q1 没串成，下一圈再串：${code}`;
+  const good=await run();assert.deepEqual([good.log.slice(3),operations],[[`join conclusion:joining:${q1} 1 lines`,`conclude conclusion:${q1} 有些晚了。`,'done'],[`conclusion:joining:${q1}/0/3/1`,`conclusion:joining:${q1}/0/3/2`,`conclusion:${q1}/0/3/1`,`conclusion:${q1}/0/3/2`]]);
+  const lost=(code:string)=>`join conclusion:joining:${q1} 没串成，下一圈再串：${code}`;
   for(const [code,both] of [['PROVIDER_OUTPUT_INVALID',true],['MODEL_RATE_LIMITED',false]] as const){const {log,state:{joined:[one]},reports}=await run(step=>{if(step==='join')throw failed(code);});
-    assert.deepEqual([log.slice(3),one!.failed,one!.unasked,one!.row,reports.length],[[lost(`${code}: synthetic`),...both?['conclude conclusion:q1 有些晚了。']:[],'done'],true,!both,null,1],code);assert.match(reports[0]!,/^Putting together what stands under q1 came to nothing: /);}
+    assert.deepEqual([log.slice(3),one!.failed,one!.unasked,one!.row,reports.length],[[lost(`${code}: synthetic`),...both?[`conclude conclusion:${q1} 有些晚了。`]:[],'done'],true,!both,null,1],code);assert.match(reports[0]!,/^Putting together what stands under \S+ came to nothing: /);}
   let stop!:()=>Promise<void>;const stopped=await work(()=>{void stop();});stop=()=>stopped.round.stop();await stopped.round.tick();await stopped.round.idle();assert.deepEqual([stopped.log.slice(3),stopped.state.joined.map(({stopped,unasked})=>[stopped,unasked])],[[lost('SERVICE_STOPPED: The service was stopped'),'done'],[[true,true]]]);
   const gone=await work(()=>{gone.state.lost.abort();});await gone.round.tick();await gone.round.idle();assert.deepEqual([gone.log.slice(3),gone.reports],[[],[]]);
 });

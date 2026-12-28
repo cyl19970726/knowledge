@@ -2,7 +2,7 @@ import {randomUUID} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
 import type {Cost,Scope} from '@commerce/knowledge-contracts';
 import {DEFAULT_RULES,type Claim,type ClaimRef,type Question,type Round,type Rules,type StateChange,type Unfinished,type UnfinishedItem} from '@commerce/knowledge-contracts/v2';
-import {CALLS_PER_CONCLUSION,CALLS_PER_JOIN,CALLS_PER_PART,CALLS_TO_CONCLUDE,LANE_ORDER,ProviderOutputError,ROUNDS_TO_CONCLUDE,areTwoFamilies,doubtSeed,isNoAnswer,isOfNoUse,lanesOpen,limitReached,notConcluded,notJoined,rulesIn,sumCost,wondered,type CallsByLane,type DigestNote,type DigestTask,type Half,type Lane,type ReadContext,type RoundPort,type ShownClaim} from '@commerce/knowledge-application';
+import {CALLS_PER_CONCLUSION,CALLS_PER_PART,CALLS_TO_CONCLUDE,CALLS_TO_JOIN,LANE_ORDER,ProviderOutputError,ROUNDS_TO_CONCLUDE,areTwoFamilies,doubtSeed,isNoAnswer,isOfNoUse,lanesOpen,limitReached,notConcluded,notJoined,rulesIn,sumCost,wondered,type CallsByLane,type DigestNote,type DigestTask,type Half,type Lane,type ReadContext,type RoundPort,type ShownClaim} from '@commerce/knowledge-application';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {assertKnowledgeWriterAuthority,type KnowledgeWriterGrant} from '@commerce/knowledge-core/writer-authority';
 import {asReader,hiddenFromSome,publishInto,restateInto} from './claims.ts';
@@ -18,13 +18,13 @@ const MAX_FAILURES=2,MAX_UNFINISHED=3,TOLD_CHANGES=500,TOLD_JOBS=100;
  * Rounds and the jobs worked off in them. A job is one version of one source, so handing it in again finds the same one. `failures` counts what is
  * held against a part, `tries` every start of one, `unfinished` how often it was worked through and is not done; it then waits until `after_round` is
  * over. `to_place` is set while only the arrows of a source are left to be placed: its claims are in, and it is never given up over that. `stopped_at` is when work on it last stopped, done or not. `reason` is a code and what it means; only the code is told outside. `stopped` says why a round ended with work left, by one of the words
- * below or by the code of what kept the models from being asked. `concluded` counts how many of the two sentences a round may write were given out, `writing` is the one that somebody has now, with what it is written from, or that a stop broke off, and `given_back` says that one had its turn again because the process that had it died. `joined` says that the round gave out a topic to be put together, and `joining` whose turn that is now. What a call was for stays beside what it cost, dated by the real clock. Notes are only added to.
+ * below or by the code of what kept the models from being asked. `concluded` counts how many of the two sentences a round may write were given out, `writing` is the one that somebody has now, with what it is written from, or that a stop broke off, and `given_back` says that one had its turn again because the process that had it died. `joined` says that the round gave out a topic to be put together, and `joining` is that one, kept as `writing` is. What a call was for stays beside what it cost, dated by the real clock. Notes are only added to.
  */
 export async function migrateRounds(pool:Pool):Promise<void>{
   await pool.query(`CREATE TABLE IF NOT EXISTS ccl_knowledge_rounds(
       project_id text NOT NULL,space_id text NOT NULL,round integer NOT NULL CHECK(round>0),started_at timestamptz NOT NULL,ended_at timestamptz,
       step text NOT NULL,restated boolean NOT NULL DEFAULT false,stopped text,PRIMARY KEY(project_id,space_id,round));
-    ALTER TABLE ccl_knowledge_rounds ADD COLUMN IF NOT EXISTS concluded integer NOT NULL DEFAULT 0,ADD COLUMN IF NOT EXISTS writing jsonb,ADD COLUMN IF NOT EXISTS given_back boolean NOT NULL DEFAULT false,ADD COLUMN IF NOT EXISTS joined boolean NOT NULL DEFAULT false,ADD COLUMN IF NOT EXISTS joining text;
+    ALTER TABLE ccl_knowledge_rounds ADD COLUMN IF NOT EXISTS concluded integer NOT NULL DEFAULT 0,ADD COLUMN IF NOT EXISTS writing jsonb,ADD COLUMN IF NOT EXISTS given_back boolean NOT NULL DEFAULT false,ADD COLUMN IF NOT EXISTS joined boolean NOT NULL DEFAULT false,ADD COLUMN IF NOT EXISTS joining jsonb;
     CREATE UNIQUE INDEX IF NOT EXISTS ccl_knowledge_rounds_one_open ON ccl_knowledge_rounds(project_id,space_id) WHERE ended_at IS NULL;
     CREATE TABLE IF NOT EXISTS ccl_knowledge_digest_jobs(
       project_id text NOT NULL,space_id text NOT NULL,id text NOT NULL,seq bigint GENERATED ALWAYS AS IDENTITY,object_id text NOT NULL,version_id text NOT NULL,
@@ -51,7 +51,11 @@ type JobRow={id:string;object_id:string;version_id:string;purpose:string;questio
 type LeftRow=Pick<JobRow,'id'|'object_id'|'version_id'|'lane'>&{state:UnfinishedItem['state'];after_round:number|null;reason:string|null;digest:string;count:number};
 /** Nothing but a code gets out, whatever stands in the row. */
 const codeOf=(reason:string|null)=>reason&&(/^[A-Z][A-Z0-9_]{0,99}(?=:|$)/.exec(reason)?.[0]??'UNEXPECTED_ERROR');
-type RoundRow={round:number;started_at:Date;ended_at:Date|null;step:NonNullable<Round['step']>;restated:boolean;concluded:number;writing:{turn:string;question:string;shown:readonly ShownClaim[];stopped?:true}|null;given_back:boolean;joined:boolean;joining:string|null};
+/** Something that a round may open for, and how many calls it needs. */
+type Due={lane:Lane;calls:number};
+/** What somebody has now, with what it is written from, or what a stop broke off. */
+type HasNow={turn:string;question:string;shown:readonly ShownClaim[];stopped?:true};
+type RoundRow={round:number;started_at:Date;ended_at:Date|null;step:NonNullable<Round['step']>;restated:boolean;concluded:number;writing:HasNow|null;given_back:boolean;joined:boolean;joining:HasNow|null};
 type ChangeRow={round:number;id:string;version:string;text:string;why:'was_wrong'|'has_changed'|'more_support'|'more_opposition'|null;from_state:string|null;to_state:string;because:StateChange['because'];question_id:string|null};
 const here='project_id=$1 AND space_id=$2',argsOf=(scope:Scope):[string,string]=>[scope.projectId,scope.spaceId];
 /** Why a round may end with work left, but for the models. */
@@ -125,19 +129,21 @@ export function createPgRounds(pool:Pool,options:{writerGrant:KnowledgeWriterGra
   }
   const mayStart=async(db:Db,args:string[],now:Date)=>await roundsLeft(db,args,now)&&!!await waiting(db,args,lanesOpen(await callsToday(db,args),limits));
   /** Whether a round of this size could ever put a topic together and still say what it comes down to. */
-  const joins=limits.modelCallsPerRound>=CALLS_PER_JOIN+CALLS_TO_CONCLUDE;
-  /** Whether the day still has the calls for a whole sentence, or for putting a topic together, which takes as many. */
-  async function dayHasASentence(db:Db,args:string[],lane:Lane):Promise<boolean>{const used=await callsToday(db,args),usedByOthers=used.fix+used.self;
-    return !limitReached({used:usedByOthers+used.person,usedByOthers,usedBySelf:used.self,amount:CALLS_PER_CONCLUSION,cap:limits.modelCallsPerDay,lane,personShare:limits.personShare});}
+  const joins=limits.modelCallsPerRound>=CALLS_TO_JOIN;
+  /** Whether the day still has the calls for a whole sentence. */
+  const dayHasASentence=(db:Db,args:string[],lane:Lane)=>dayHas(db,args,{lane,calls:CALLS_PER_CONCLUSION});
+  async function dayHas(db:Db,args:string[],{lane,calls}:Due):Promise<boolean>{const used=await callsToday(db,args),usedByOthers=used.fix+used.self;
+    return !limitReached({used:usedByOthers+used.person,usedByOthers,usedBySelf:used.self,amount:calls,cap:limits.modelCallsPerDay,lane,personShare:limits.personShare});}
   /** Everything is worked out again as it stands now, once in a round. */
   const lookAgain=async(client:PoolClient,context:ReadContext,round:number,now:Date)=>{await restateInto(client,context,{now,rules:rulesIn(rules,sameModelSpaces,context.scope),round,questionId:null});
     await client.query(`UPDATE ccl_knowledge_rounds SET restated=true WHERE ${here} AND round=$3`,[...argsOf(context.scope),round]);};
-  /** By space: how far its ledgers went when somebody last looked for a topic to be put together or a sentence that is overdue, and the lane of what they found. It takes all claims to say so, and nothing else comes of it until something is added. */
-  const looked=new Map<string,{upTo:string;lane:Lane|null}>();
-  async function overdue(client:PoolClient,context:ReadContext):Promise<Lane|null>{
+  /** By space: how far its ledgers went when somebody last looked for a topic to be put together or a sentence that is overdue, and what they found. It takes all claims to say so, and nothing else comes of it until something is added. */
+  const looked=new Map<string,{upTo:string;due:readonly Due[]}>();
+  async function overdue(client:PoolClient,context:ReadContext):Promise<readonly Due[]>{
     const args=argsOf(context.scope),key=args.join('/'),{upTo}=(await client.query<{upTo:string}>(`SELECT jsonb_build_array(${['claim_changes','question_changes','conclusions','chains','digest_notes'].map(name=>`(SELECT max(seq) FROM ccl_knowledge_${name} WHERE ${here})`)})::text AS "upTo"`,args)).rows[0]!;
-    const known=looked.get(key);if(known?.upTo===upTo)return known.lane;
-    const read=await underQuestions(client,context),lane=(joins&&await joinDue(client,context,read)||await conclusionDue(client,context,{round:null,topics:true,owed:true},read))?.question.lane??null;looked.set(key,{upTo,lane});return lane;
+    const known=looked.get(key);if(known?.upTo===upTo)return known.due;
+    const read=await underQuestions(client,context),chain=joins?await joinDue(client,context,read):null,sentence=await conclusionDue(client,context,{round:null,topics:true,owed:true},read);
+    const due=[...chain?[{lane:chain.question.lane,calls:CALLS_TO_JOIN}]:[],...sentence?[{lane:sentence.question.lane,calls:CALLS_PER_CONCLUSION}]:[]];looked.set(key,{upTo,due});return due;
   }
   /** What is not worked through to the end, of what this reader may read, and why each of them is not. */
   async function unfinished(db:Db,args:string[],{scope,principal}:ReadContext,now:Date):Promise<Unfinished>{
@@ -165,10 +171,10 @@ export function createPgRounds(pool:Pool,options:{writerGrant:KnowledgeWriterGra
         ORDER BY (question->>'impact')::int DESC,seq LIMIT 5`,id?[...args,id]:args)).rows.map(({question})=>({text:question.text,wondered:wondered(question)}));
   }
   /** For whoever is alone in the space: a sentence that somebody still has was left by a process that died, or by a service that was stopped. The second is no fault of anybody's. After the first it has its turn once more, but not again and again, or it could kill every process that comes. */
-  async function takeUp(db:Db,args:string[]):Promise<void>{
+  async function takeUp(db:Db,args:[string,string],now:Date):Promise<void>{
     const round=await openRound(db,args);
-    // Nothing is known of what was being put together. The next round has it again.
-    if(round?.joining)await db.query(`UPDATE ccl_knowledge_rounds SET joining=NULL WHERE ${here} AND round=$3`,[...args,round.round]);
+    if(round?.joining){const {question,shown,stopped}=round.joining;await db.query(`UPDATE ccl_knowledge_rounds SET joining=NULL WHERE ${here} AND round=$3`,[...args,round.round]);
+      if(!stopped){await joinInto(db,args,{question:{id:question},shown},{round:round.round,row:null,failed:true},now);await keepNote(db,args,{round:round.round,job:`${JOIN_JOB}${question}`,part:0},notJoined(question,`没串成，下一圈再串：${WORKER_ENDED}`));}}
     if(!round?.writing)return;
     const {writing:{question,shown,stopped},given_back:before}=round,again=!!stopped||!before;
     await db.query(`UPDATE ccl_knowledge_rounds SET writing=NULL,concluded=concluded-$4,given_back=$5 WHERE ${here} AND round=$3`,[...args,round.round,again?1:0,before||!stopped]);
@@ -195,7 +201,7 @@ export function createPgRounds(pool:Pool,options:{writerGrant:KnowledgeWriterGra
       if(await openRound(client,args))return true;
       // A source that waits takes the sentences along with it.
       if(!await roundsLeft(client,args,now,{forSentence:true})||await waiting(client,args,lanesOpen(await callsToday(client,args),limits)))return false;
-      const lane=await overdue(client,context);if(!lane||!await dayHasASentence(client,args,lane))return false;
+      let has=false;for(const due of await overdue(client,context))has||=await dayHas(client,args,due);if(!has)return false;
       await startRound(client,args,now);await lookAgain(client,context,(await openRound(client,args))!.round,now);return true;
     }),
     async alone(scope,run){
@@ -206,7 +212,7 @@ export function createPgRounds(pool:Pool,options:{writerGrant:KnowledgeWriterGra
       try{
         held=(await client.query<{held:boolean}>(`SELECT pg_try_advisory_lock(${lock}) AS held`,[key])).rows[0]!.held;if(!held)return false;
         // Nobody else is at work, so whatever still says so was left by a process that died. That counts against the part, or it could kill the next one too.
-        await write(scope,async(db,args,now)=>{await takeUp(db,args);await db.query(`UPDATE ccl_knowledge_digest_jobs SET state=CASE WHEN failures+1<$3 THEN 'queued' WHEN to_place THEN 'done' ELSE 'failed' END,to_place=to_place AND failures+1<$3,failures=failures+1,stopped_at=$4,
+        await write(scope,async(db,args,now)=>{await takeUp(db,args,now);await db.query(`UPDATE ccl_knowledge_digest_jobs SET state=CASE WHEN failures+1<$3 THEN 'queued' WHEN to_place THEN 'done' ELSE 'failed' END,to_place=to_place AND failures+1<$3,failures=failures+1,stopped_at=$4,
           reason='${WORKER_ENDED}' WHERE ${here} AND state='running'`,[...args,MAX_FAILURES,now]);});
         await run(lost.signal,look);return true;
       }finally{
@@ -219,8 +225,8 @@ export function createPgRounds(pool:Pool,options:{writerGrant:KnowledgeWriterGra
       // Before the round may end: a question belongs to the round in which the last of its sources was worked through.
       await takeBack(client,context,options,(await openRound(client,args))?.round??null);
       for(let round=await openRound(client,args);round;round=await openRound(client,args)){
-        // Whoever goes on with it begins with the sentence that a stop broke off.
-        if(round.writing?.stopped)return null;
+        // Whoever goes on with it begins with what a stop broke off.
+        if(round.writing?.stopped||round.joining?.stopped)return null;
         if(!round.restated)await lookAgain(client,context,round.round,now);
         const {job,left}=await partFor(client,args,round.round);
         if(!job){await endRound(client,context,round.round,now,await waiting(client,args,LANE_ORDER,round.round)?'day':await waiting(client,args,LANE_ORDER)?'unfinished':null);return null;}
@@ -292,16 +298,16 @@ export function createPgRounds(pool:Pool,options:{writerGrant:KnowledgeWriterGra
       const round=await openRound(client,args);
       // While a source waits that the day still has room for, what it brings would only have to be put together once more.
       if(!joins||!round?.restated||round.joined||round.writing||await waiting(client,args,lanesOpen(await callsToday(client,args),limits)))return null;
-      if(await callsIn(client,args,round.round)+CALLS_PER_JOIN+CALLS_TO_CONCLUDE>limits.modelCallsPerRound)return null;
-      const due=await joinDue(client,context);if(!due||!await dayHasASentence(client,args,due.question.lane))return null;
+      if(await callsIn(client,args,round.round)+CALLS_TO_JOIN>limits.modelCallsPerRound)return null;
+      const due=await joinDue(client,context);if(!due||!await dayHas(client,args,{lane:due.question.lane,calls:CALLS_TO_JOIN}))return null;
       const {id,lane}=due.question,turn=randomUUID(),job=`${JOIN_JOB}${id}`;
-      await client.query(`UPDATE ccl_knowledge_rounds SET joined=true,joining=$4 WHERE ${here} AND round=$3`,[...args,round.round,turn]);
+      await client.query(`UPDATE ccl_knowledge_rounds SET joined=true,joining=$4 WHERE ${here} AND round=$3`,[...args,round.round,{turn,question:id,shown:due.shown}]);
       const {calls}=(await client.query<{calls:number}>(`SELECT count(*)::int AS calls FROM ccl_knowledge_round_calls WHERE ${here} AND job_id=$3`,[...args,job])).rows[0]!;
       return {...due,round:round.round,job,part:0,attempt:calls+1,lane,turn};
     }),
     join:(context,task,{row,submissions,notes,failed=false,unasked=false},stopped=false)=>write(context.scope,async(client,args,now)=>{
       const round=await openRound(client,args);if(round?.round!==task.round)throw new KnowledgeError('ROUND_ENDED','The round that this was put together in is over',409);
-      if(round.joining!==task.turn)throw new KnowledgeError('TURN_OVER','Somebody else has this topic by now, or it is done',409);
+      if(round.joining?.turn!==task.turn)throw new KnowledgeError('TURN_OVER','Somebody else has this topic by now, or it is done',409);
       const {question:{id}}=task,told=[...notes];let keeps=row;
       if(row){
         // The same rule as for a claim: what one kind of model wrote, its own kind does not check, unless the owner of the space lets it.
@@ -315,9 +321,9 @@ export function createPgRounds(pool:Pool,options:{writerGrant:KnowledgeWriterGra
         }
       }
       for(const note of told)await keepNote(client,args,task,note);
-      if(!unasked&&!stopped)await joinInto(client,context,task,{round:task.round,row:keeps&&{...keeps,round:task.round},failed},now);
+      if(!unasked&&!stopped)await joinInto(client,args,task,{round:task.round,row:keeps&&{...keeps,round:task.round},failed},now);
       // One that a stop broke off is given out again to whoever goes on with the round.
-      await client.query(`UPDATE ccl_knowledge_rounds SET joining=NULL,joined=NOT $4 WHERE ${here} AND round=$3`,[...args,task.round,stopped]);
+      await client.query(`UPDATE ccl_knowledge_rounds SET joining=CASE WHEN $4 THEN joining||'{"stopped":true}' END,joined=NOT $4 WHERE ${here} AND round=$3`,[...args,task.round,stopped]);
     }),
     toConclude:context=>write(context.scope,async(client,args)=>{
       const round=await openRound(client,args);

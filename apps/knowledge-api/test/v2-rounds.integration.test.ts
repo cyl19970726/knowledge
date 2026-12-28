@@ -351,11 +351,27 @@ dbTest('putting a topic together keeps to the calls of the round, is given out a
     // Four calls for this and eight for two sentences have to be left; and a round that could never have them all has none of it.
     await digest(3);const second=await digest(3);await calls(second,19);assert.equal(await store.toJoin(writer),null);await through();
     await calls(await digest(1),16);assert.equal(await port({modelCallsPerRound:11,modelCallsPerDay:1000,roundsPerDay:100}).toJoin(writer),null);
-    const first=(await store.toJoin(writer))!;assert.equal(first.attempt,1);await calls(first,2);await store.join(writer,first,{...broke,unasked:true},true);const again=(await store.toJoin(writer))!;assert.deepEqual([again.round,again.attempt,again.turn===first.turn,await rows()],[first.round,3,false,[]],'a stop is no try');
+    const first=(await store.toJoin(writer))!;assert.equal(first.attempt,1);await calls(first,2);await store.join(writer,first,{...broke,unasked:true},true);
+    // The service that was stopped still asks for a next source. The round has to be there for whoever comes next.
+    const open=async()=>(await library.pool.query('SELECT 1 FROM ccl_knowledge_rounds WHERE round=$1 AND ended_at IS NULL',[first.round])).rowCount;assert.deepEqual([await store.next(writer),await open()],[null,1]);let again!:JoinTask;await store.alone(writer.scope,async()=>{again=(await store.toJoin(writer))!;});assert.deepEqual([again.round,again.attempt,again.turn===first.turn,await rows()],[first.round,3,false,[]],'a stop is no try');
     await store.join(writer,again,broke);await through();const due=async(spent=0)=>{clock.at+=1000;await calls(await digest(0),spent);return store.toJoin(writer);};
     const once=(await due(18))!;await store.join(writer,once,{...broke,unasked:true});assert.equal((await rows()).length,1,'and neither is one where nobody could be asked');await through();
     const twice=(await due())!;await store.join(writer,twice,broke);await through();assert.deepEqual([(await rows()).map(([,failed])=>failed),await due()],[[true,true],null]);await through();
     await digest(1);const last=(await store.toJoin(writer))!;clock.at+=1000;await store.join(writer,last,joined(last));await through();assert.deepEqual([(await rows()).length,await due()],[3,null],'what came out of it is nothing new');
+  });
+});
+dbTest('a process that dies over a topic has had a try at it, so nobody goes on dying over the same claims, and the last calls of a day go to the sentence',{timeout:90_000},async()=>{
+  await withLibrary(null,async library=>{
+    const {store,writer,topic,digest,joined,rows,notes,calls}=await readyToJoin(library,{modelCallsPerDay:1000,roundsPerDay:100}),{clock,port,pool}=library;
+    const through=async()=>{while(await store.toConclude(writer).then(async due=>{if(due)await store.conclude(writer,due,{row:null,notes:[]});return due;}));await store.next(writer);};
+    // Nobody hears of a process that dies. Whoever comes next finds what it left, and writes it down once.
+    const die=async()=>{let gave:JoinTask|null=null;await store.alone(writer.scope,async()=>{gave=await store.toJoin(writer);});await store.alone(writer.scope,async()=>{assert.equal(await store.toJoin(writer),null,'not in the same round');});await through();return !!gave;};
+    await digest(3);await digest(3);const gave=[await die()];for(let time=0;time<3;time++){await digest(0);gave.push(await die());}
+    assert.deepEqual([gave,await rows(),(await notes()).filter(note=>note.startsWith('not_joined'))],[[true,true,false,false],[[1,true,null],[2,true,null]],Array(2).fill('not_joined 没串成，下一圈再串：WORKER_ENDED: The process working on it ended')]);
+    await digest(1);const task=(await store.toJoin(writer))!;assert.equal(task.question.id,topic,'something new is under it');clock.at+=1000;await store.join(writer,task,joined(task));await through();
+    // Four calls to put it together and eight for the sentences, or none of it is begun, and no round is opened for it either.
+    const last=await digest(1),used=(await pool.query('SELECT count(*)::int AS calls FROM ccl_knowledge_round_calls')).rows[0].calls as number;await calls(last,2);
+    const of=(left:number)=>port({modelCallsPerDay:used+2+left,roundsPerDay:100});assert.equal(await of(11).toJoin(writer),null);const due=(await of(12).toJoin(writer))!;await store.join(writer,due,{row:null,submissions:[],notes:[],unasked:true});assert.ok(await of(11).toConclude(writer));
   });
 });
 dbTest('a library from before topics were put together opens a round for that by itself, once',{timeout:90_000},async()=>{
