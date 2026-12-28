@@ -1,7 +1,8 @@
 // Where everything in the drawing of a chain goes.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { chainOf, stepKey, type ChainDrawing, type Step, type Thing } from '../src/chain.ts';
+import { chainOf, SIZES, stepKey, type ChainDrawing, type Step, type Thing } from '../src/chain.ts';
+import { emsOf } from '../src/figure.ts';
 import { sampleLibrary } from '../src/sample/index.ts';
 import { topicsIn } from '../src/reads.ts';
 
@@ -25,7 +26,11 @@ function levelAt(d: string, across: number): number | null {
 }
 const bumps = ({ things, steps }: ChainDrawing): string[] => [
   ...things.flatMap((a, i) => things.slice(i + 1).filter(b => a.left === b.left && a.top < b.top + b.height && b.top < a.top + a.height).map(b => `${a.id} lies on ${b.id}`)),
-  ...steps.flatMap(step => things.filter(({ id }) => id !== step.from && id !== step.to).flatMap(box => { const y = levelAt(step.d, box.left + 1); return y === null || y < box.top || y > box.top + box.height ? [] : [`${step.key} runs through ${box.id}`]; })),
+  ...steps.flatMap(step => things.filter(({ id }) => id !== step.from && id !== step.to).flatMap(box => {
+    // As far as its words reach. There a line has to run level, and beside them.
+    const words = Math.max(...box.lines.map(line => emsOf(line) * (box.ends ? SIZES.end : SIZES.name)), ...box.notes.map(line => emsOf(line) * SIZES.note));
+    return [0, 0.25, 0.5, 0.75, 1].some(part => { const y = levelAt(step.d, box.left + 1 + part * (Math.min(words, box.width) - 2)); return y !== null && !(y < box.top || y > box.top + box.height); }) ? [`${step.key} runs through ${box.id}`] : [];
+  })),
 ];
 
 test('whatever the chain and however wide the page, no name lies on another and no line runs through one', () => {

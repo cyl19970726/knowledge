@@ -54,10 +54,12 @@ export function Frame({ shell, around = NOTHING, onTold = {}, children }: { shel
 const PART: Record<Part, string> = { questions: '小题', map: '图', rounds: '查的进度', claims: '收下的判断', sources: '原件单子', conclusion: '答案', chain: '图谱' };
 /** The two pages of a topic, as the toolbar calls them. */
 const VIEWS = [{ id: 'topic', text: '头版' }, { id: 'chain', text: '图谱' }] as const;
+/** The drawing that may be wider than its page. */
+const wideIn = (stage: HTMLElement | null) => stage?.querySelector<HTMLElement>('.along');
 /** What came the last time and did not come now. */
 const lostSince = (before: TopicData, now: TopicData): Part[] => (Object.keys(now.lacks) as Part[]).filter(part => !before.lacks[part]);
 function Window({ topics, library, book, seen, shell, again: readAgain }: { topics: TopicLine[]; library: Library; book: Book; seen: Seen; shell: Shell | null; again: () => void }) {
-  const [history, setHistory] = useState<History>(() => steps.begin({ page: 'topic', topic: topics[0]!.id }, topics[0]!.text)), { at, panel, scroll, unfolded } = steps.current(history), stage = useRef<HTMLElement>(null);
+  const [history, setHistory] = useState<History>(() => steps.begin({ page: 'topic', topic: topics[0]!.id }, topics[0]!.text)), { at, panel, scroll, across, unfolded } = steps.current(history), stage = useRef<HTMLElement>(null);
   const data = useRead(() => book.topic(at.topic), at.topic, book), came = steps.cameFrom(history), rest = useRead(book.astray, 'astray', book);
   // Whoever reads a topic again keeps what they were looking at until something came that is at least as whole.
   const had = useRef<TopicData | null>(null), before = had.current?.topic.id === at.topic ? had.current : null, fresh = data.state === 'read' ? data.result : null, lost = fresh && before ? lostSince(before, fresh) : [];
@@ -68,7 +70,7 @@ function Window({ topics, library, book, seen, shell, again: readAgain }: { topi
   // Where the page was is written down on the way out, so that coming back finds it there. A page that was not drawn yet was nowhere.
   const drawn = useRef(false);
   drawn.current = ready !== null;
-  const move = useCallback((step: (history: History) => History) => setHistory(now => step(drawn.current ? steps.left(now, stage.current?.scrollTop ?? 0) : now)), []), waits = useRef(false), again = useCallback(() => { if (!waits.current) readAgain(); }, [readAgain]);
+  const move = useCallback((step: (history: History) => History) => setHistory(now => step(drawn.current ? steps.left(now, stage.current?.scrollTop ?? 0, wideIn(stage.current)?.scrollLeft) : now)), []), waits = useRef(false), again = useCallback(() => { if (!waits.current) readAgain(); }, [readAgain]);
   waits.current = data.state === 'reading';
   const ways: Ways = { panel, onGo: (to, name) => move(now => steps.go(now, to, name)), onOpen: (next: Panel) => move(now => steps.open(now, next)), unfolded, onUnfold: () => move(steps.unfold) }, close = () => move(steps.close);
   const last = ready ? seen(at.topic, ready.asOf) : null, astray = hadAstray.current;
@@ -79,6 +81,8 @@ function Window({ topics, library, book, seen, shell, again: readAgain }: { topi
     const box = stage.current;
     if (!box || !here) return;
     box.scrollTop = scroll ?? 0;
+    const wide = wideIn(box);
+    if (wide) wide.scrollLeft = across;
     // Only on the first arrival: whoever comes back finds the page where they left it.
     if (at.page !== 'source' || at.passage === null || scroll !== null) return;
     // The source may still be on its way. Its passage is looked for until it is there.
@@ -100,7 +104,10 @@ function Window({ topics, library, book, seen, shell, again: readAgain }: { topi
   });
 
   // On the pages of a topic itself there is nothing it is part of, so nothing to go back up to. A library that has no chains has no page for one either.
-  const own = (at.page === 'topic' || at.page === 'chain') && at.topic === root, label = came && !own ? came : null, views = own && ready && ready.lacks.chain !== 'closed' ? [...VIEWS] : [];
+  const own = (at.page === 'topic' || at.page === 'chain') && at.topic === root, label = came && !own ? came : null, hasChains = useRef(false);
+  // One topic is like the other in that, so the buttons stay while the next one is still on its way.
+  if (ready) hasChains.current = ready.lacks.chain !== 'closed';
+  const views = own && hasChains.current && (ready || topics.some(({ id }) => id === at.topic)) ? [...VIEWS] : [];
   const around: Around = { topics: topics.map(({ id, text }) => ({ id, text })), topic: root, views, view: views.length ? at.page : null, back: steps.canBack(history), forward: steps.canForward(history), label: label?.name ?? null, web, panel: panel !== null, synthetic: library.synthetic };
   const onTold: On = { back: () => move(steps.back), forward: () => move(steps.forward), label: () => { if (label) move(now => steps.jump(now, label.index)); }, close, again, web: () => { if (web && shell) shell.web(web); }, topic: id => { const topic = topics.find(item => item.id === id); if (topic) ways.onGo({ page: 'topic', topic: id }, topic.text); },
     view: id => { if (own) ways.onGo({ page: id === 'chain' ? 'chain' : 'topic', topic: at.topic }, id === 'chain' ? '图谱' : ready?.topic.text ?? ''); } };

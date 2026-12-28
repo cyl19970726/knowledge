@@ -7,8 +7,8 @@ const start = begin(TOPIC, '题');
 
 test('going back gives the page as it was left: how far down, and what was open beside it', () => {
   const opened = open(left(start, 120), { kind: 'claim', id: 'c/1' }), away = go(left(opened, 140), SOURCE, '年审'), again = back(away);
-  assert.deepEqual(current(again), { at: TOPIC, name: '题', panel: { kind: 'claim', id: 'c/1' }, scroll: 140, unfolded: false });
-  assert.deepEqual(current(back(again)), { at: TOPIC, name: '题', panel: null, scroll: 120, unfolded: false });
+  assert.deepEqual(current(again), { at: TOPIC, name: '题', panel: { kind: 'claim', id: 'c/1' }, scroll: 140, across: 0, unfolded: false });
+  assert.deepEqual(current(back(again)), { at: TOPIC, name: '题', panel: null, scroll: 120, across: 0, unfolded: false });
   assert.deepEqual(current(forward(again)), current(away));
 });
 test('there is nothing before the first page or after the last', () => {
@@ -29,6 +29,6 @@ test('a new page forgets what lay ahead, and the page one is on is no new page',
 test('the way back by name leads past everything on the page itself', () => {
   const reading = go(go(open(go(start, THING, '北滩'), { kind: 'claim', id: 'a/1' }), SOURCE, '年审'), { ...SOURCE, source: 's2', passage: null }, '月报'), came = cameFrom(reading)!;
   assert.equal(came.name, '北滩');
-  assert.deepEqual(current(jump(reading, came.index)), { at: THING, name: '北滩', panel: { kind: 'claim', id: 'a/1' }, scroll: null, unfolded: false });
+  assert.deepEqual(current(jump(reading, came.index)), { at: THING, name: '北滩', panel: { kind: 'claim', id: 'a/1' }, scroll: null, across: 0, unfolded: false });
   assert.equal(cameFrom(start), null);
 });

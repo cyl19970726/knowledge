@@ -4,7 +4,7 @@ import test from 'node:test';
 import type { Library } from '../src/library.ts';
 import { topicsIn } from '../src/reads.ts';
 import { sampleLibrary } from '../src/sample/index.ts';
-import { all, App, called, fails, key, lost, one, press, sample, seen, show, text } from './samples/window.tsx';
+import { all, App, around, called, fails, later, key, lost, one, press, sample, seen, show, text } from './samples/window.tsx';
 
 const whole = sampleLibrary(), [harbour] = topicsIn(await whole.questions()), chain = (await whole.chain({ questionId: harbour!.id }))!;
 const turn = (more: Partial<Library> = {}) => show(<App library={sample(more)} seen={seen} />).then(() => press(called('图谱', '.views button'))), heads = () => all('.because h4').map(item => item.textContent);
@@ -40,6 +40,30 @@ test('that there is none, that it did not come and that the library has no such 
   await show(<App library={sample({ chain: fails('closed') })} seen={seen} />); assert.equal(all('.views').length, 0); assert.match(text('.page h1'), /^天气在拦/);
   // The names and the lines stand on their own; the sentences are among the claims.
   await turn({ claims: lost }); assert.equal(all('.link-in').length, 9); assert.match(text('.page .lost'), /^收下的判断没读到/); assert.equal(all('.joined').length, 0);
+  await turn({ claims: lost, chain: async () => ({ ...chain, things: [], lines: [] }) }); assert.match(text('.page .lost'), /^收下的判断没读到/); assert.equal(all('.nothing').length, 0, 'nobody can say that there is none');
+});
+test('a sentence that came in after the claims were read is said to be missing, and reading again brings it', async () => {
+  const [one1, two, three] = chain.sentences, gone = { id: '00000000-0000-4000-8000-000000000001', version: '00000000-0000-4000-8000-000000000002' }; let reads = 0;
+  const later = (...first: typeof chain.sentences) => ({ chain: async () => ({ ...chain, sentences: reads++ ? [one1!, two!, three!] : first }) });
+  await turn(later(one1!, gone, { ...gone, version: gone.id })); assert.equal(text('.joined h2'), '接起来才看得出的三句'); assert.equal(text('.joined .lost'), '有两句没读到再读一次'); assert.equal(all('.joined li').length, 1);
+  await press(one('.joined .lost button')); assert.equal(all('.joined .lost').length, 0); assert.equal(all('.joined li').length, 3);
+  reads = 0; await turn({ chain: async () => ({ ...chain, things: [], lines: [], sentences: [gone] }) }); assert.equal(text('.joined .lost'), '没读到再读一次'); assert.equal(all('.nothing').length, 0);
+});
+test('what is open stays open on the same thing when it is put together anew', async () => {
+  // Every round gives out the ids anew, in whatever order the things were written down.
+  const other = (id: string) => `t${10 - Number(id.slice(1))}`, anew = { ...chain, things: [...chain.things].reverse().map(thing => ({ ...thing, id: other(thing.id) })), lines: chain.lines.map(line => ({ ...line, from: other(line.from), to: other(line.to) })) }; assert.equal(chain.things.length, 9);
+  let reads = 0; const { shell, tell, again } = around(), open = async (name: string, css: string) => { reads = 0; await show(<App library={sample({ chain: async () => reads++ ? anew : chain })} {...{ seen, shell }} />); await tell({ do: 'view', id: 'chain' }); await press(called(name, css)); };
+  await open('头班等雾', '.link-in'); const before = text('.because'); await again(); assert.equal(text('.because'), before); assert.equal(one('.link-in[aria-pressed="true"]').getAttribute('aria-label'), '头班等雾');
+  await open('雾散得晚，推着头班等雾', '.stroke'); const step = text('.because'); await again(); assert.equal(text('.because'), step); assert.equal(all('.stroke[data-picked]').length, 1); assert.match(one('.stroke[data-picked]').getAttribute('aria-label') ?? '', /^雾散得晚，推着头班等雾/);
+});
+test('coming back finds a drawing wider than the page where it was moved to', async () => {
+  await turn(); one('.along').scrollLeft = 180; await press(called('头版', '.views button')); await key('[', { metaKey: true }); assert.equal(one('.along').scrollLeft, 180);
+  await press(called('头班等雾', '.link-in')); assert.equal(one('.along').scrollLeft, 180); one('.along').scrollLeft = 60; await key('Escape'); assert.equal(one('.along').scrollLeft, 60);
+});
+test('the two buttons stay while the next topic is on its way', async () => {
+  const { shell, tell, shown } = around(), slow = later<typeof chain>(), [, rooftops] = topicsIn(await whole.questions()), views = () => [shown().views.map(({ text }) => text), shown().view];
+  await show(<App library={sample({ chain: ({ questionId }) => questionId === rooftops!.id ? slow.read() : whole.chain({ questionId }) })} {...{ seen, shell }} />); assert.deepEqual(views(), [['头版', '图谱'], 'topic']);
+  await tell({ do: 'topic', id: rooftops!.id }); assert.match(text('.page'), /正在读这道题/); assert.deepEqual(views(), [['头版', '图谱'], 'topic']); await slow.come(chain); assert.deepEqual(views(), [['头版', '图谱'], 'topic']);
 });
 test('only one half of it may be there, and one that has to be put together anew says so', async () => {
   await turn({ chain: async () => ({ ...chain, sentences: [], needsReview: true }) }); assert.equal(all('.joined').length, 0); assert.equal(all('.stroke').length, 7); assert.equal(text('.under'), '要重看');

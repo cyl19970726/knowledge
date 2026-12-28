@@ -6,19 +6,14 @@ import type { Claim, ClaimRef } from '@commerce/knowledge-contracts/v2';
 import type { Library } from '../src/library.ts';
 import { claimKey, readTopic, topicsIn } from '../src/reads.ts';
 import { sampleLibrary } from '../src/sample/index.ts';
-import type { Shell, Told } from '../src/shell.ts';
+import type { Shell } from '../src/shell.ts';
 import { service, SPACE } from './samples/service.ts';
-import { all, App, called, does, fails, held, key, later, lost, one, press, sample, seen, show, Start, text } from './samples/window.tsx';
+import { all, App, around, called, fails, held, key, later, lost, one, press, sample, seen, show, Start, text } from './samples/window.tsx';
 
 const whole = sampleLibrary(), questions = await whole.questions(), { claims, foundFor } = await whole.claims(), harbour = topicsIn(questions)[0]!, rooftops = topicsIn(questions)[1]!, ROOFTOPS = '城市屋顶菜园往哪走';
 const toRooftops = () => press(called('屋顶菜园', '.topics button')), losts = () => all('.lost').map(item => item.textContent), claim = (words: string) => claims.find(one => one.text.includes(words))!;
 /** The library with nothing but the second topic in it. */
 const alone: Partial<Library> = { questions: async () => questions.filter(question => question.id !== harbour.id && question.parent !== harbour.id) };
-/** The app around the page, of which only the menu item that reads again is used. */
-function around(): { shell: Shell; again: () => Promise<void> } {
-  let tell: ((what: Told) => void) | null = null;
-  return { shell: { begin: async () => ({ library: null }), read: lost, show() {}, web() {}, connect() {}, listen: heard => { tell = heard; return () => { tell = null; }; } }, again: () => does(() => tell!({ do: 'again' })) };
-}
 /** Every version, with some of them put otherwise. */
 const having = (...changed: (Partial<Claim> & ClaimRef)[]) => async () => held([...claims.map(one => ({ ...one, ...changed.find(next => claimKey(next) === claimKey(one)) })), ...changed.filter(next => !claims.some(one => claimKey(one) === claimKey(next))) as Claim[]]);
 

@@ -5,6 +5,7 @@ import type { Claim } from '@commerce/knowledge-contracts/v2';
 import type { ReactNode } from 'react';
 import { NotRead, type Claims, type Library, type Why } from '../../src/library.ts';
 import { sampleLibrary, LAST_LOOKED } from '../../src/sample/index.ts';
+import type { Around, Shell, Told } from '../../src/shell.ts';
 import { fire, openPage, page, type Item } from './browser.ts';
 
 openPage('http://127.0.0.1/');
@@ -34,6 +35,12 @@ export const all = (css: string): Item[] => page.querySelectorAll(css), one = (c
 export const called = (name: string, css = 'button'): Item => { const found = all(css).find(item => item.textContent.includes(name) || item.getAttribute('aria-label')?.includes(name)); assert.ok(found, `nothing called ${name}`); return found; };
 export const does = async (act_: () => void) => { await act(async () => { act_(); }); await settle(); }, press = (item: Item) => does(() => item.click()), key = (name: string, more: object = {}, on: Item = page.body) => does(() => fire(on, 'keydown', { key: name, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...more }));
 export const lost = async (): Promise<never> => { throw new NotRead('failed', 'unplugged'); }, fails = (why: Why) => async (): Promise<never> => { throw new NotRead(why, why); };
+/** The app around the page: what it was shown last, and how it tells the page what was pressed. */
+export function around(): { shell: Shell; tell: (what: Told) => Promise<void>; again: () => Promise<void>; shown: () => Around } {
+  let heard: ((what: Told) => void) | null = null, last: Around | null = null;
+  const tell = (what: Told) => does(() => heard!(what));
+  return { shell: { begin: async () => ({ library: null }), read: lost, show: next => { last = next; }, web() {}, connect() {}, listen: hears => { heard = hears; return () => { heard = null; }; } }, tell, again: () => tell({ do: 'again' }), shown: () => last! };
+}
 /** An answer that comes when the test says so. */
 export function later<Result>(): { read: () => Promise<Result>; come: (result: Result) => Promise<void>; fail: () => Promise<void> } {
   let done: (result: Result) => void, failed: (error: Error) => void;

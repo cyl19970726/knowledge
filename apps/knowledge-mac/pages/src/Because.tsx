@@ -38,9 +38,9 @@ function listOf(panel: Panel, { data, seen, astray }: Pick<Given, 'data' | 'seen
 }
 /** What one thing on the chain, or one step of it, was taken from. Null once it is not there any more. */
 function ofChain(panel: Extract<Panel, { kind: 'link' | 'step' }>, { chain, versions }: TopicData): Listed | null {
-  const thing = (id: string) => chain?.things.find(one => one.id === id), distinct = (refs: ClaimRef[]) => leansOf(versions, refs.filter((ref, i) => refs.findIndex(other => claimKey(other) === claimKey(ref)) === i));
-  if (panel.kind === 'link') { const it = thing(panel.id); return it ? { title: it.name, grade: it.note, leans: distinct([...it.from, ...chain!.lines.filter(line => line.from === it.id || line.to === it.id).flatMap(line => line.because)]) } : null; }
-  const line = chain?.lines.find(one => one.from === panel.from && one.to === panel.to), from = thing(panel.from), to = thing(panel.to);
+  const thing = (name: string) => chain?.things.find(one => one.name === name), distinct = (refs: ClaimRef[]) => leansOf(versions, refs.filter((ref, i) => refs.findIndex(other => claimKey(other) === claimKey(ref)) === i));
+  if (panel.kind === 'link') { const it = thing(panel.name); return it ? { title: it.name, grade: it.note, leans: distinct([...it.from, ...chain!.lines.filter(line => line.from === it.id || line.to === it.id).flatMap(line => line.because)]) } : null; }
+  const from = thing(panel.from), to = thing(panel.to), line = chain?.lines.find(one => one.from === from?.id && one.to === to?.id);
   return line && from && to ? { title: `${from.name}，${DOES_TO[line.direction]}${to.name}`, grade: line.said ? '有原件直说' : '没有哪份直说，是合起来推的', head: '靠的是', leans: distinct(line.because) } : null;
 }
 /** The sentences something leans on. One the library no longer has under that wording is said to be gone, not passed over. */
