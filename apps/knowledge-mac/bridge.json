@@ -7,6 +7,7 @@
     "map": { "path": "/map", "purposeInAddress": true },
     "rounds": { "path": "/rounds", "purposeInAddress": true },
     "conclusions": { "path": "/conclusions", "purposeInAddress": true },
+    "chains": { "path": "/chains", "purposeInAddress": true },
     "claims": { "path": "/claims", "purposeInAddress": false },
     "sources": { "path": "/sources", "purposeInAddress": false },
     "readSource": { "path": "/read-source", "purposeInAddress": false }
@@ -20,7 +21,7 @@
   "toShell": {
     "begin": { "do": "begin" },
     "read": { "do": "read", "port": "map", "body": "{\"questionId\":\"q1\"}" },
-    "show": { "do": "show", "topics": [{ "id": "q1", "text": "渡船为什么晚开" }], "topic": "q1", "back": true, "forward": false, "label": "北滩", "web": null, "panel": false, "synthetic": true },
+    "show": { "do": "show", "topics": [{ "id": "q1", "text": "渡船为什么晚开" }], "topic": "q1", "views": [{ "id": "topic", "text": "头版" }, { "id": "chain", "text": "图谱" }], "view": "chain", "back": true, "forward": false, "label": "北滩", "web": null, "panel": false, "synthetic": true },
     "web": { "do": "web", "address": "https://harbour.example/notice" },
     "connect": { "do": "connect" }
   },
@@ -38,7 +39,8 @@
     "close": { "do": "close" },
     "again": { "do": "again" },
     "web": { "do": "web" },
-    "topic": { "do": "topic", "id": "q1" }
+    "topic": { "do": "topic", "id": "q1" },
+    "view": { "do": "view", "id": "chain" }
   },
   "connections": {
     "good": [

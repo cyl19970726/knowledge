@@ -40,14 +40,17 @@ import WebKit
     required init?(coder: NSCoder) { nil }
 
     func show(_ next: Around) {
+        let before = around.views
         around = next
         topics.show(next)
         // What is there to press depends on the page: no button stands there that does nothing.
         guard let bar = window?.toolbar else { return }
         let wanted = items
+        if before != next.views, let index = bar.items.firstIndex(where: { $0.itemIdentifier == .views }) { bar.removeItem(at: index) }
         for index in bar.items.indices.reversed() where !wanted.contains(bar.items[index].itemIdentifier) { bar.removeItem(at: index) }
         for (index, item) in wanted.enumerated() where index >= bar.items.count || bar.items[index].itemIdentifier != item { bar.insertItem(withItemIdentifier: item, at: index) }
         for item in bar.items where item.itemIdentifier == .label { (item.view as? NSButton)?.title = label }
+        for case let views as NSToolbarItemGroup in bar.items where views.itemIdentifier == .views { views.selectedIndex = viewed }
         bar.validateVisibleItems()
     }
     var isFolded: Bool { split.splitViewItems[0].isCollapsed }
@@ -60,6 +63,7 @@ import WebKit
     func canWiden(_ step: Int) -> Bool { !isFolded && (step > 0 ? wide < Self.most : wide > Self.least) }
     /// One step wider or narrower; none is back to how it was drawn.
     func widen(_ step: Int) { sides.setPosition(step == 0 ? Self.drawn : min(Self.most, max(Self.least, wide + CGFloat(step) * Self.step)), ofDividerAt: 0) }
+    private var viewed: Int { around.views.firstIndex { $0.id == around.view } ?? -1 }
     private var label: String { "回到“\(around.label ?? "")”" }
 
     #if DEBUG
@@ -76,9 +80,9 @@ import WebKit
 
     // MARK: Toolbar
 
-    private var items: [NSToolbarItem.Identifier] { [.toggleSidebar, .sidebarTrackingSeparator, .ways] + (around.label == nil ? [] : [.label]) + [.flexibleSpace] + (around.panel ? [.shut] : around.web == nil ? [] : [.web]) }
+    private var items: [NSToolbarItem.Identifier] { [.toggleSidebar, .sidebarTrackingSeparator, .ways] + (around.views.isEmpty ? [] : [.views]) + (around.label == nil ? [] : [.label]) + [.flexibleSpace] + (around.panel ? [.shut] : around.web == nil ? [] : [.web]) }
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { items }
-    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [.toggleSidebar, .sidebarTrackingSeparator, .ways, .label, .flexibleSpace, .web, .shut] }
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [.toggleSidebar, .sidebarTrackingSeparator, .ways, .views, .label, .flexibleSpace, .web, .shut] }
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
         func symbol(_ name: String, _ says: String) -> NSImage { NSImage(systemSymbolName: name, accessibilityDescription: says)! }
         func button(_ says: String, _ image: String?, _ action: Selector) -> NSToolbarItem {
@@ -95,6 +99,10 @@ import WebKit
             ways.isNavigational = true; ways.controlRepresentation = .expanded
             for (item, says) in zip(ways.subitems, ["后退", "前进"]) { item.toolTip = says }
             return ways
+        case .views:
+            let names = around.views.map(\.text), views = NSToolbarItemGroup(itemIdentifier: id, titles: names, selectionMode: .selectOne, labels: names, target: self, action: #selector(turn(_:)))
+            views.isNavigational = true; views.controlRepresentation = .expanded; views.selectedIndex = viewed
+            return views
         case .label: let item = button(label, nil, #selector(goUp(_:))); item.isNavigational = true; return item
         case .web: return button("看原网页", "eye", #selector(openWeb(_:)))
         case .shut:
@@ -109,11 +117,12 @@ import WebKit
         return true
     }
     @objc private func way(_ sender: NSToolbarItemGroup) { page.tell(sender.selectedIndex == 0 ? .back : .forward) }
+    @objc private func turn(_ sender: NSToolbarItemGroup) { if around.views.indices.contains(sender.selectedIndex) { page.tell(.view(around.views[sender.selectedIndex].id)) } }
     @objc private func goUp(_ sender: Any?) { page.tell(.label) }
     @objc private func openWeb(_ sender: Any?) { page.tell(.web) }
     @objc private func shut(_ sender: Any?) { page.tell(.close) }
 }
-extension NSToolbarItem.Identifier { static let ways = Self("ways"), label = Self("label"), web = Self("web"), shut = Self("shut") }
+extension NSToolbarItem.Identifier { static let ways = Self("ways"), views = Self("views"), label = Self("label"), web = Self("web"), shut = Self("shut") }
 
 /// The two sides. The system drags the border between them; a double click on it puts it back.
 @MainActor private final class Sides: NSSplitView {
@@ -144,7 +153,7 @@ private final class Band: NSView {
 /// The list of topics, set as it was drawn: a heading, and under it each topic, the present one in a box. The letters grow with those of the page.
 @MainActor final class Topics: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
     private let table = NSTableView(), scroll = NSScrollView()
-    private var topics: [Around.Topic] = [], heading = "选题", size: CGFloat = 1, setting = false
+    private var topics: [Around.Named] = [], heading = "选题", size: CGFloat = 1, setting = false
     var onPick: (String) -> Void = { _ in }
 
     override func loadView() {

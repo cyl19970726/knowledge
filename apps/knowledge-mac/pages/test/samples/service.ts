@@ -23,6 +23,7 @@ export function service(library: Library, instead: Partial<Record<Port, () => Re
   const part = (name: string, items: unknown[], { cursor }: { cursor?: string }) => { const from = Number(cursor ?? 0), next = from + PART; return { [name]: items.slice(from, next), nextCursor: next < items.length ? String(next) : null }; };
   const answers: Record<Port, (body: any) => Promise<unknown>> = {
     questions: async body => ({ ...part('questions', await library.questions(), body), turnedDown: [], noWord: [] }), map: body => library.map(body), rounds: async body => ({ ...await library.rounds(body), limits }),
+    chains: async ({ questionIds }) => ({ chains: (await Promise.all(questionIds.map((questionId: string) => library.chain({ questionId })))).flatMap(chain => chain ?? []) }),
     conclusions: async ({ questionIds }) => ({ conclusions: (await Promise.all(questionIds.map((questionId: string) => library.conclusion({ questionId })))).flatMap(said => said ?? []) }),
     claims: async body => { const { claims, foundFor } = await library.claims(), { claims: some, nextCursor } = part('claims', claims, body); return { claims: some, ...foundFor && part('foundFor', foundFor, body), nextCursor }; }, sources: async body => part('sources', await library.sources(), body), readSource: body => library.readSource(body),
   };

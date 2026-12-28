@@ -16,7 +16,7 @@ class Target {
   }
 }
 export class Item extends Target {
-  nodeName: string; namespaceURI = 'http://www.w3.org/1999/xhtml'; parentNode: Item | null = null; childNodes: Item[] = []; nodeValue: string | null = null; named = new Map<string, string>(); tabIndex = -1; scrollTop = 0; clientHeight = 0; clientWidth = 0; offsetTop = 0; offsetHeight = 0;
+  nodeName: string; namespaceURI = 'http://www.w3.org/1999/xhtml'; parentNode: Item | null = null; childNodes: Item[] = []; nodeValue: string | null = null; named = new Map<string, string>(); tabIndex = -1; scrollTop = 0; scrollLeft = 0; clientHeight = 0; clientWidth = 0; offsetTop = 0; offsetHeight = 0;
   style: Record<string, unknown> = { setProperty(name: string, value: string) { this[name] = value; } };
   constructor(readonly nodeType: number, name: string) { super(); this.nodeName = name; }
   get tagName() { return this.nodeName; }

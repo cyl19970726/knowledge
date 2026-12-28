@@ -40,7 +40,9 @@ import UniformTypeIdentifiers
         _ = add("编辑", [item("拷贝", #selector(NSText.copy(_:)), "c"), item("全选", #selector(NSText.selectAll(_:)), "a")])
         // The same key without the shift that a plus sign needs.
         let larger = item("字大一点", #selector(larger(_:)), "=", to: self); larger.isAlternate = false; larger.isHidden = true; larger.allowsKeyEquivalentWhenHidden = true
-        let look = add("查看", [item("后退", #selector(goBack(_:)), "[", to: self), item("前进", #selector(goForward(_:)), "]", to: self), item("收起右边", #selector(closePanel(_:)), "\u{1b}", [], to: self), line(), item("收起左栏", #selector(toggleTopics(_:)), "s", [.command, .control], to: self), item("左栏宽一点", #selector(widen(_:)), "\u{f703}", [.command, .control], to: self), item("左栏窄一点", #selector(narrow(_:)), "\u{f702}", [.command, .control], to: self), item("左栏原来宽窄", #selector(plainWidth(_:)), to: self), line(), item("再读一遍", #selector(readAgain(_:)), "r", to: self), line(),
+        // The pages of a topic. Which there are, and what they are called, the page says.
+        func leaf(_ index: Int, _ title: String) -> NSMenuItem { let leaf = item(title, #selector(goToView(_:)), String(index + 1), [.command, .option], to: self); leaf.tag = index; return leaf }
+        let look = add("查看", [item("后退", #selector(goBack(_:)), "[", to: self), item("前进", #selector(goForward(_:)), "]", to: self), item("收起右边", #selector(closePanel(_:)), "\u{1b}", [], to: self), line(), leaf(0, "头版"), leaf(1, "图谱"), line(), item("收起左栏", #selector(toggleTopics(_:)), "s", [.command, .control], to: self), item("左栏宽一点", #selector(widen(_:)), "\u{f703}", [.command, .control], to: self), item("左栏窄一点", #selector(narrow(_:)), "\u{f702}", [.command, .control], to: self), item("左栏原来宽窄", #selector(plainWidth(_:)), to: self), line(), item("再读一遍", #selector(readAgain(_:)), "r", to: self), line(),
             item("字大一点", #selector(larger(_:)), "+", to: self), larger, item("字小一点", #selector(smaller(_:)), "-", to: self), item("原来大小", #selector(plain(_:)), "0", to: self), line(), item("进入全屏幕", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control])])
         look.autoenablesItems = true
         let shown = NSMenuItem(); shown.submenu = topics; bar.addItem(shown)
@@ -60,6 +62,7 @@ import UniformTypeIdentifiers
         case #selector(goBack(_:)): page.around.back
         case #selector(goForward(_:)): page.around.forward
         case #selector(closePanel(_:)): page.around.panel
+        case #selector(goToView(_:)): { let view = view(item); if let view { item.title = view.text }; item.state = view != nil && view?.id == page.around.view ? .on : .off; return view != nil }()
         case #selector(disconnect(_:)): page.isConnected
         case #selector(widen(_:)): window.canWiden(1)
         case #selector(narrow(_:)): window.canWiden(-1)
@@ -72,6 +75,8 @@ import UniformTypeIdentifiers
     @objc func goBack(_ sender: Any?) { page.tell(.back) }
     @objc func goForward(_ sender: Any?) { page.tell(.forward) }
     @objc func closePanel(_ sender: Any?) { page.tell(.close) }
+    private func view(_ item: NSMenuItem) -> Around.Named? { page.around.views.indices.contains(item.tag) ? page.around.views[item.tag] : nil }
+    @objc func goToView(_ sender: NSMenuItem) { if let view = view(sender) { page.tell(.view(view.id)) } }
     @objc func readAgain(_ sender: Any?) { page.tell(.again) }
     @objc func toggleTopics(_ sender: Any?) { window.fold() }
     @objc func widen(_ sender: Any?) { window.widen(1) }

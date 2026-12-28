@@ -117,7 +117,7 @@ test('the row that is read is the one of the question that was asked for', async
   assert.equal(await library.conclusion({ questionId: harbour.id }), null); assert.deepEqual(played.asked, [{ port: 'conclusions', body: { questionIds: [harbour.id] } }]); assert.equal((await library.conclusion({ questionId: questions[1]!.id }))!.text, said.text);
 });
 test('one sentence without columns stands above the lines and everything taken in; a smaller question has its own, and nobody is said to have asked it who did not', async () => {
-  await open(answers.bare()); assert.match(text('.asked'), /^你问的：是不是天气/); assert.match(text('.page h1'), /^天气在拦/); assert.match(text('.under'), /^把握低靠这 1 句/); assert.deepEqual(all('.columns h2').map(item => item.textContent), ['谁拦着谁', '收下的 10 句']); assert.ok(all('.stroke').length > 0);
+  await open(answers.bare()); assert.match(text('.asked'), /^你问的：是不是天气/); assert.match(text('.page h1'), /^天气在拦/); assert.match(text('.under'), /^把握低靠这 1 句/); assert.deepEqual(all('.columns h2').map(item => item.textContent), ['谁拦着谁', '收下的 13 句']); assert.ok(all('.stroke').length > 0);
   const small = questions.find(question => question.text.startsWith('东湾退掉的早票'))!, { said } = answers.bare();
   await open({ conclusion: async ({ questionId }) => questionId === small.id ? { ...said, questionId, text: '补了多少没有写' } : whole.conclusion({ questionId }) }); assert.match(text('.page h1'), /^天气在拦/); await press(called('东湾退掉的早票', '.ask'));
   assert.equal(text('.asked'), `这道题：${small.text}`); assert.equal(text('.page h1'), '补了多少没有写'); assert.match(text('.under'), /^把握低靠这 1 句/); assert.match(text('.columns'), /收下的 2 句/);

@@ -30,9 +30,12 @@ public enum Said: Equatable, Sendable {
 
 /// What the app shows around the page.
 public struct Around: Equatable, Sendable, Decodable {
-    public struct Topic: Equatable, Sendable, Decodable { public let id: String, text: String }
-    public var topics: [Topic] = []
+    public struct Named: Equatable, Sendable, Decodable { public let id: String, text: String }
+    public var topics: [Named] = []
     public var topic: String?
+    /// The pages of this one topic to turn between, and which of them is open. None where there is nothing to turn to.
+    public var views: [Named] = []
+    public var view: String?
     public var back = false, forward = false
     /// What the way back is called, where there is one to name.
     public var label: String?
@@ -47,7 +50,7 @@ public struct Around: Equatable, Sendable, Decodable {
 /// What the app tells the page to do.
 public enum Tell: Equatable, Sendable {
     case back, forward, label, close, again, web
-    case topic(String)
+    case topic(String), view(String)
     var message: [String: String] {
         switch self {
         case .back: ["do": "back"]
@@ -57,6 +60,7 @@ public enum Tell: Equatable, Sendable {
         case .again: ["do": "again"]
         case .web: ["do": "web"]
         case .topic(let id): ["do": "topic", "id": id]
+        case .view(let id): ["do": "view", "id": id]
         }
     }
     /// JSON is written so that it stays a value inside the script, whatever the id holds.

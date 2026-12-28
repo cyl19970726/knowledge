@@ -14,7 +14,7 @@ test('the front of a topic with an answer: the answer, what it rests on, three c
   assert.deepEqual(all('.place .name').map(item => item.textContent), ['东湾', '北滩', '石桥', '霜汀一处']); assert.deepEqual(all('.cause').map(item => item.textContent), ['雾散得晚', '浪太高', '冬天结冰']);
   assert.equal(all('.stroke[data-direction="holds_back"]').length, 4); assert.equal(all('.stroke[data-contested]').length, 1); assert.match(text('.columns'), /推到明年开春有人不同意/);
   assert.equal(all('.cells[data-held] [data-full]').length, 6); assert.match(text('.columns'), /60%因为船坏了没人修六条船排队/);
-  assert.match(text('.fresh'), /你上次看过以后东湾一度停卖早票北滩头班晚 2 小时/); assert.match(text('.open'), /还没查清东湾退掉的早票.*还有一道/); assert.equal(all('.open .ring').length, 1);
+  assert.match(text('.fresh'), /你上次看过以后一共六句东湾一度停卖早票北滩头班晚 2 小时/); assert.match(text('.open'), /还没查清东湾退掉的早票.*还有一道/); assert.equal(all('.open .ring').length, 1);
 });
 test('none of the words of the program are on any page', async () => {
   await show(<App library={sample()} seen={seen} />);
@@ -124,9 +124,10 @@ test('inside the app the page draws no list and no toolbar: it tells the app, an
   // Whoever brought this source named it by its address.
   const withAddress: Library = sample({ readSource: async request => { const source = await whole.readSource(request); return { ...source, record: { ...source.record, provenance: { externalIdentity: { externalObjectId: 'https://harbour.example/audit' } } as never } }; } });
   await show(<App library={withAddress} seen={seen} shell={shell} />);
-  assert.equal(all('.topics').length + all('.toolbar').length, 0); assert.deepEqual(now().topics.map(topic => topic.text), ['是不是天气真的在拦着青石港的渡船？', '城市屋顶菜园往哪走']); assert.deepEqual({ ...now(), topics: [], topic: null }, { topics: [], topic: null, back: false, forward: false, label: null, web: null, panel: false, synthetic: true });
+  assert.equal(all('.topics').length + all('.toolbar').length, 0); assert.deepEqual(now().topics.map(topic => topic.text), ['是不是天气真的在拦着青石港的渡船？', '城市屋顶菜园往哪走']); assert.deepEqual({ ...now(), topics: [], topic: null }, { topics: [], topic: null, views: [{ id: 'topic', text: '头版' }, { id: 'chain', text: '图谱' }], view: 'topic', back: false, forward: false, label: null, web: null, panel: false, synthetic: true });
+  await tell({ do: 'view', id: 'chain' }); assert.equal(all('.link-in').length, 9); assert.deepEqual([now().view, now().back, now().label], ['chain', true, null]); await tell({ do: 'view', id: 'topic' }); assert.equal(now().view, 'topic');
   await press(called('北滩', '.stroke')); assert.deepEqual([now().panel, now().back, now().label], [true, true, null]);
-  await press(one('.because .origin .link')); assert.deepEqual([now().panel, now().web, now().label], [false, 'https://harbour.example/audit', '是不是天气真的在拦着青石港的渡船？']);
+  await press(one('.because .origin .link')); assert.deepEqual([now().panel, now().web, now().label], [false, 'https://harbour.example/audit', '是不是天气真的在拦着青石港的渡船？']); assert.deepEqual([now().views, now().view], [[], null], 'a source has no other page to turn to'); await tell({ do: 'view', id: 'chain' }); assert.equal(now().view, null);
   await tell({ do: 'web' }); assert.deepEqual(opened, ['https://harbour.example/audit']);
   await key('[', { metaKey: true }); assert.equal(text('.paper h1'), '青石港航运年审', 'the app has these keys, so the page leaves them alone');
   await tell({ do: 'back' }); assert.ok(now().panel); await tell({ do: 'close' }); assert.equal(now().panel, false); await tell({ do: 'forward' }); assert.ok(now().panel);

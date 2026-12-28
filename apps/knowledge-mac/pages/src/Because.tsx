@@ -1,16 +1,16 @@
 // What opens on the right: what one sentence, one line or the whole answer stands on. The page beside it does not move.
-import type { Cite, Claim, Question } from '@commerce/knowledge-contracts/v2';
+import type { Cite, Claim, ClaimRef, Question } from '@commerce/knowledge-contracts/v2';
 import { useEffect, useRef, type ReactNode, type RefObject } from 'react';
 import { claimPanel, type Panel } from './because.ts';
 import { Icon, Lost, Marks, Origin, Sentence, Since, Tags, Text, Waiting, type Ways } from './bits.tsx';
 import { freshOf, looseOf, restsOn } from './front.ts';
 import { fellWord, isShaken, leansOf, nowOf, type Lean } from './leans.ts';
-import { claimAt, claimRefOf, refKey, type Astray, type Book, type TopicData } from './reads.ts';
+import { claimAt, claimKey, claimRefOf, refKey, type Astray, type Book, type TopicData } from './reads.ts';
 import { Side } from './Side.tsx';
 import { useRead } from './useRead.ts';
-import { after, astrayWord, dayWord, gradeWord, many, more, REPLACED, SURE, writtenWord } from './words.ts';
+import { after, astrayWord, dayWord, DOES_TO, gradeWord, many, more, REPLACED, SURE, writtenWord } from './words.ts';
 
-const HEAD = { claim: '凭什么这么说', answer: '凭什么这么说', fresh: '新收下的', lines: '图上没画的', loose: '没挂上图的', column: '这一栏的', astray: '没归上题的' } as const;
+const HEAD = { claim: '凭什么这么说', answer: '凭什么这么说', fresh: '新收下的', lines: '图上没画的', loose: '没挂上图的', column: '这一栏的', astray: '没归上题的', link: '说到它的', step: '凭什么这么连' } as const;
 type Listed = { title: string; /** How sure it is, or how many there are. */ grade?: string | null; /** It has to be looked at again. */ review?: boolean; /** What has become of what it leans on. */ fell?: string | null; head?: string; leans: Lean[] };
 type Given = { data: TopicData; book: Book; panel: Panel; ways: Ways; seen: string | null; astray: Astray | null; stage: RefObject<HTMLElement | null>; onClose: () => void; onAgain: () => void };
 export function Because({ data, book, panel, ways, seen, astray, stage, onClose, onAgain }: Given) {
@@ -22,7 +22,7 @@ export function Because({ data, book, panel, ways, seen, astray, stage, onClose,
   return <Side {...{ box, stage }}><header><h2 id="because">{panel.kind === 'astray' && astray?.owned ? '题外的' : HEAD[panel.kind]}</h2><button type="button" className="tool" aria-label="收起" onClick={onClose}><Icon of="close" /></button></header>
     <div className="inside" key={JSON.stringify(panel)}>{data.lacks.claims ? <Lost why={data.lacks.claims} what="收下的判断" onAgain={onAgain} />
       : listed ? <><h3><Text>{listed.title}</Text></h3>{listed.grade && <p className="grade">{listed.grade}<Marks of={listed.review ? ['要重看'] : []} /></p>}{listed.fell && <p className="fell">{listed.fell}</p>}<hr className="thick" />{listed.head && <h4>{listed.head}</h4>}<Leans {...{ data, leans: listed.leans, ways }} /></>
-      : panel.kind === 'claim' && <OfClaim key={panel.id} {...{ data, book, id: panel.id, ways, onAgain }} />}</div></Side>;
+      : panel.kind === 'link' || panel.kind === 'step' ? <p className="nothing">图上已经没有它了</p> : panel.kind === 'claim' && <OfClaim key={panel.id} {...{ data, book, id: panel.id, ways, onAgain }} />}</div></Side>;
 }
 /** The panels that are a list of sentences. */
 function listOf(panel: Panel, { data, seen, astray }: Pick<Given, 'data' | 'seen' | 'astray'>): Listed | null {
@@ -32,8 +32,16 @@ function listOf(panel: Panel, { data, seen, astray }: Pick<Given, 'data' | 'seen
   if (panel.kind === 'fresh') return { title: '你上次看过以后', leans: plain(freshOf(data, seen).map(fresh => fresh.claim)) };
   if (panel.kind === 'lines') return { title: panel.of, grade: more(panel.ids.length, '条'), leans: plain(panel.ids.flatMap(id => claimAt(versions, id) ?? [])) };
   if (panel.kind === 'loose') { const claims = looseOf(data); return { title: `${many(claims.length, '句')}没挂上图`, leans: plain(claims) }; }
+  if (panel.kind === 'link' || panel.kind === 'step') return ofChain(panel, data);
   if (panel.kind === 'astray') return { title: `${many(astray?.claims.length ?? 0, '句')}${astrayWord(astray?.owned ?? false)}`, leans: plain(astray?.claims ?? []) };
   return null;
+}
+/** What one thing on the chain, or one step of it, was taken from. Null once it is not there any more. */
+function ofChain(panel: Extract<Panel, { kind: 'link' | 'step' }>, { chain, versions }: TopicData): Listed | null {
+  const thing = (name: string) => chain?.things.find(one => one.name === name), distinct = (refs: ClaimRef[]) => leansOf(versions, refs.filter((ref, i) => refs.findIndex(other => claimKey(other) === claimKey(ref)) === i));
+  if (panel.kind === 'link') { const it = thing(panel.name); return it ? { title: it.name, grade: it.note, leans: distinct([...it.from, ...chain!.lines.filter(line => line.from === it.id || line.to === it.id).flatMap(line => line.because)]) } : null; }
+  const from = thing(panel.from), to = thing(panel.to), line = chain?.lines.find(one => one.from === from?.id && one.to === to?.id);
+  return line && from && to ? { title: `${from.name}，${DOES_TO[line.direction]}${to.name}`, grade: line.said ? '有原件直说' : '没有哪份直说，是合起来推的', head: '靠的是', leans: distinct(line.because) } : null;
 }
 /** The sentences something leans on. One the library no longer has under that wording is said to be gone, not passed over. */
 function Leans({ data, leans, ways }: Pick<Given, 'data' | 'ways'> & { leans: Lean[] }) {
@@ -49,10 +57,13 @@ function OfClaim({ data, book, id, ways, onAgain }: Pick<Given, 'data' | 'book' 
   return <><h3><Text>{title}</Text></h3><p className="grade">{gradeWord(claim, data.asOf, old || isShaken(data.versions, claim))}<Tags {...{ data, claim }} /></p>{fell && <p className="fell">{fell}</p>}{now !== undefined && <Since {...{ data, now, ways }} />}<hr className="thick" />
     <Part title="撑它的">{text && <p className="words"><Text>{text}</Text></p>}{supports.length || leans.length ? <><Cites {...{ data, book, cites: supports, ways, quoted: text === null }} />{leans.length > 0 && <Leans {...{ data, leans, ways }} />}</> : <p className="words">还没找到</p>}</Part>
     <Part title="说反话的">{opposes.length ? <Cites {...{ data, book, cites: opposes, ways, quoted: true }} /> : <p className="words">还没找到</p>}</Part>
+    {claim.reasoning && <Owned of={claim.reasoning} />}
     {before && <Before {...{ data, claim, before }} />}
     {data.lacks.questions ? <Part title="还没查清的"><Lost why={data.lacks.questions} what="小题" onAgain={onAgain} /></Part> : asks.length > 0 && <Part title="还没查清的"><ul className="asks">{asks.map(question => <Asked key={question.id} {...{ question, ways }} />)}</ul></Part>}
   </>;
 }
+/** What whoever put it together owns up to. */
+const Owned = ({ of: { inferred, careful, fallsIf } }: { of: NonNullable<Claim['reasoning']> }) => <>{([['推出来的一步', inferred], ['要当心', careful], ['什么情况算它倒', fallsIf]] as const).map(([title, words]) => words && <Part key={title} title={title}><p className="words"><Text>{words}</Text></p></Part>)}</>;
 const Asked = ({ question, ways }: { question: Question; ways: Ways }) => <li><button type="button" className="words" onClick={() => ways.onGo({ page: 'topic', topic: question.id }, question.text)}><Text>{question.text}</Text></button></li>;
 const Before = ({ data, claim, before }: { data: TopicData; claim: Claim; before: Claim }) => <Part title={claim.replaces ? REPLACED[claim.replaces.why] : '以前'}><p className="words" data-gone={claim.replaces?.why === 'was_wrong' || undefined}><Text>{before.text}</Text></p><p className="when">{`${dayWord(claim.times.learned, data.asOf)}换的`}</p></Part>;
 

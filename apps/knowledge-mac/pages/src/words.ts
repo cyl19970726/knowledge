@@ -72,8 +72,10 @@ export const passageNo = (passage: string): string => passage.replace(/^p/, '');
 
 const segmenter = new Intl.Segmenter('zh', { granularity: 'word' });
 /** 一处, 两家, 三个: a number and the one sign after it that says of what. */
-const COUNTS = /^[\d.,]+$|^[〇零一二两三四五六七八九十百千万亿]+$/, ONE_SIGN = /^\p{Script=Han}$/u;
-const goesOn = (sign: string, before: string): boolean => ONE_SIGN.test(sign) && COUNTS.test(before.trimEnd()) || sign === '月' && /[\d〇零一二两三四五六七八九十]\s*个$/u.test(before);
+const COUNTS = /(?:^|\d\s?[–—~～-])[\d.,]+[百千万亿兆]*$|^[〇零一二两三四五六七八九十百千万亿]+$/, ONE_SIGN = /^\p{Script=Han}$/u;
+/** 16,313 MW and 7–10: the unit behind a number, and the second number of two with a dash between them. */
+const UNIT = /^[A-Za-z]{1,3}$/, TO = /\d\s?[–—~～-]$/;
+const goesOn = (sign: string, before: string): boolean => UNIT.test(sign) && /\d\s?$/.test(before) || /^\d/.test(sign) && TO.test(before) || ONE_SIGN.test(sign) && COUNTS.test(before.trimEnd()) || sign === '月' && /[\d〇零一二两三四五六七八九十]\s*个$/u.test(before);
 /** What begins with one of these goes on after it. */
 const OPENS = /[（(《〈“‘「『【[]$/;
 /** Chinese has no spaces, so a line can break inside a word. These are the pieces to keep whole; what follows a word stays with it, what opens a bracket with what is in it, and a number with what it counts. */
