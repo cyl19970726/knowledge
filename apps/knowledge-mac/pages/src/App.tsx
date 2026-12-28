@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import type { Panel } from './because.ts';
 import { Because } from './Because.tsx';
 import { Lost, Waiting, type Ways } from './bits.tsx';
+import { Chain } from './Chain.tsx';
 import { Chrome } from './Chrome.tsx';
 import { Front } from './Front.tsx';
 import * as steps from './history.ts';
@@ -38,19 +39,21 @@ export const Alone = ({ children }: { children: ReactNode }) => <div className="
 /** Who is not let in may have another connection to come in by. */
 const Another = ({ shell, why }: { shell: Shell | null; why: Why }) => shell && (why === 'barred' || why === 'expired') && <button type="button" className="push" onClick={shell.connect}>换一份连接</button>;
 
-const NOTHING: Around = { topics: [], topic: null, back: false, forward: false, label: null, web: null, panel: false, synthetic: false };
-type On = Partial<{ back: () => void; forward: () => void; label: () => void; close: () => void; again: () => void; web: () => void; topic: (id: string) => void }>;
+const NOTHING: Around = { topics: [], topic: null, views: [], view: null, back: false, forward: false, label: null, web: null, panel: false, synthetic: false };
+type On = Partial<{ back: () => void; forward: () => void; label: () => void; close: () => void; again: () => void; web: () => void; topic: (id: string) => void; view: (id: string) => void }>;
 /** Whichever draws the controls is told the same things and asks for the same things. */
 export function Frame({ shell, around = NOTHING, onTold = {}, children }: { shell: Shell | null; around?: Around; onTold?: On; children: ReactNode }) {
   const on = useRef(onTold), said = JSON.stringify(around);
   on.current = onTold;
-  const told = useCallback((what: Told) => what.do === 'topic' ? on.current.topic?.(what.id) : on.current[what.do]?.(), []);
+  const told = useCallback((what: Told) => what.do === 'topic' || what.do === 'view' ? on.current[what.do]?.(what.id) : on.current[what.do]?.(), []);
   useEffect(() => shell?.listen(told), [shell, told]);
   useEffect(() => { shell?.show(JSON.parse(said) as Around); }, [shell, said]);
   return shell ? <div className="window" data-shell>{children}</div> : <Chrome {...{ around, told }}>{children}</Chrome>;
 }
 
-const PART: Record<Part, string> = { questions: '小题', map: '图', rounds: '查的进度', claims: '收下的判断', sources: '原件单子', conclusion: '答案' };
+const PART: Record<Part, string> = { questions: '小题', map: '图', rounds: '查的进度', claims: '收下的判断', sources: '原件单子', conclusion: '答案', chain: '图谱' };
+/** The two pages of a topic, as the toolbar calls them. */
+const VIEWS = [{ id: 'topic', text: '头版' }, { id: 'chain', text: '图谱' }] as const;
 /** What came the last time and did not come now. */
 const lostSince = (before: TopicData, now: TopicData): Part[] => (Object.keys(now.lacks) as Part[]).filter(part => !before.lacks[part]);
 function Window({ topics, library, book, seen, shell, again: readAgain }: { topics: TopicLine[]; library: Library; book: Book; seen: Seen; shell: Shell | null; again: () => void }) {
@@ -96,10 +99,11 @@ function Window({ topics, library, book, seen, shell, again: readAgain }: { topi
     return () => window.removeEventListener('keydown', onKey);
   });
 
-  // On the page of a topic itself there is nothing it is part of, so nothing to go back up to.
-  const label = came && !(at.page === 'topic' && at.topic === root) ? came : null;
-  const around: Around = { topics: topics.map(({ id, text }) => ({ id, text })), topic: root, back: steps.canBack(history), forward: steps.canForward(history), label: label?.name ?? null, web, panel: panel !== null, synthetic: library.synthetic };
-  const onTold: On = { back: () => move(steps.back), forward: () => move(steps.forward), label: () => { if (label) move(now => steps.jump(now, label.index)); }, close, again, web: () => { if (web && shell) shell.web(web); }, topic: id => { const topic = topics.find(item => item.id === id); if (topic) ways.onGo({ page: 'topic', topic: id }, topic.text); } };
+  // On the pages of a topic itself there is nothing it is part of, so nothing to go back up to. A library that has no chains has no page for one either.
+  const own = (at.page === 'topic' || at.page === 'chain') && at.topic === root, label = came && !own ? came : null, views = own && ready && ready.lacks.chain !== 'closed' ? [...VIEWS] : [];
+  const around: Around = { topics: topics.map(({ id, text }) => ({ id, text })), topic: root, views, view: views.length ? at.page : null, back: steps.canBack(history), forward: steps.canForward(history), label: label?.name ?? null, web, panel: panel !== null, synthetic: library.synthetic };
+  const onTold: On = { back: () => move(steps.back), forward: () => move(steps.forward), label: () => { if (label) move(now => steps.jump(now, label.index)); }, close, again, web: () => { if (web && shell) shell.web(web); }, topic: id => { const topic = topics.find(item => item.id === id); if (topic) ways.onGo({ page: 'topic', topic: id }, topic.text); },
+    view: id => { if (own) ways.onGo({ page: id === 'chain' ? 'chain' : 'topic', topic: at.topic }, id === 'chain' ? '图谱' : ready?.topic.text ?? ''); } };
   return <Frame {...{ shell, around, onTold }}>
     {ready && failed && <div className="notice"><Lost {...failed} after="，下面还是刚才读到的" onAgain={again} /><Another {...{ shell }} why={failed.why} /></div>}
     <Stage box={stage} busy={data.state === 'reading'}>
@@ -110,6 +114,7 @@ function Window({ topics, library, book, seen, shell, again: readAgain }: { topi
 }
 function Page({ data, book, at, ways, seen, astray, onAgain }: { data: TopicData; book: Book; at: Place; ways: Ways; seen: string | null; astray: Astray | null; onAgain: () => void }) {
   if (at.page === 'topic') return <Front key={at.topic} {...{ data, ways, seen, astray, onAgain }} />;
+  if (at.page === 'chain') return <Chain key={at.topic} {...{ data, ways, onAgain }} />;
   return at.page === 'thing' ? <Thing key={at.id} id={at.id} {...{ data, ways, onAgain }} /> : <Original {...{ data, book, at, ways, onAgain }} />;
 }
 function useWebPage(book: Book, data: TopicData | null, at: Place): string | null {

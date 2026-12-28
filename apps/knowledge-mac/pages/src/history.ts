@@ -1,7 +1,7 @@
 // Where the reader is and where they have been. One step is a page with whatever is open beside it; going back gives both, as they were left.
 import type { Panel } from './because.ts';
 
-export type Place = { page: 'topic'; topic: string } | { page: 'thing'; topic: string; id: string } | { page: 'source'; topic: string; source: string; passage: string | null };
+export type Place = { page: 'topic'; topic: string } | /** How its claims hang together. */ { page: 'chain'; topic: string } | { page: 'thing'; topic: string; id: string } | { page: 'source'; topic: string; source: string; passage: string | null };
 /** How the reader left a page: how far down it was, null before it was ever drawn, and whether every open question was shown. */
 type Left = { scroll: number | null; unfolded: boolean };
 export type Step = Left & { at: Place; /** What the way back calls it. */ name: string; panel: Panel | null };
@@ -33,7 +33,7 @@ export const canForward = (history: History): boolean => history.now < history.s
 export const back = (history: History): History => canBack(history) ? { ...history, now: history.now - 1 } : history;
 export const forward = (history: History): History => canForward(history) ? { ...history, now: history.now + 1 } : history;
 
-const subject = (at: Place) => at.page === 'source' ? 'source' : at.page === 'thing' ? `thing ${at.id}` : `topic ${at.topic}`;
+const subject = (at: Place) => at.page === 'source' ? 'source' : at.page === 'thing' ? `thing ${at.id}` : at.page === 'chain' ? `chain ${at.topic}` : `topic ${at.topic}`;
 /** The page this one was come to from. Turning over sources is still being among the sources. */
 export function cameFrom(history: History): { index: number; name: string } | null {
   const here = subject(current(history).at);

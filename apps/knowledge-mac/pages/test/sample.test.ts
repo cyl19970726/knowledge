@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ClaimSchema, ConclusionSchema, DriverMapSchema, QuestionSchema, RoundSchema, SourceLineSchema, SourceSchema, UnfinishedSchema, type ClaimRef } from '@commerce/knowledge-contracts/v2';
+import { ChainSchema, ClaimSchema, ConclusionSchema, DriverMapSchema, QuestionSchema, RoundSchema, SourceLineSchema, SourceSchema, UnfinishedSchema, type ClaimRef } from '@commerce/knowledge-contracts/v2';
 import { sampleLibrary } from '../src/sample/index.ts';
 import { claimKey, topicsIn } from '../src/reads.ts';
 
@@ -10,6 +10,11 @@ test('the sample keeps to the contract', async () => {
   for (const claim of claims) ClaimSchema.parse(claim);
   for (const { id } of topicsIn(questions)) { const { rounds, unfinished } = await library.rounds({ questionId: id }); for (const round of rounds) RoundSchema.parse(round); UnfinishedSchema.parse(unfinished); }
   for (const line of await library.sources()) { SourceLineSchema.parse(line); SourceSchema.parse(await library.readSource({ sourceRef: line.sourceRef })); }
+});
+test('the chain of the topic with an answer keeps to the contract and names only claims in force; the other has none', async () => {
+  const [answered, plain] = topicsIn(questions), chain = ChainSchema.parse(await library.chain({ questionId: answered!.id })), held = (ref: ClaimRef) => claims.find(claim => claimKey(claim) === claimKey(ref));
+  for (const ref of [...chain.things.flatMap(thing => thing.from), ...chain.lines.flatMap(line => line.because), ...chain.sentences]) assert.equal(held(ref)?.replacedBy, null);
+  for (const ref of chain.sentences) assert.ok(held(ref)!.reasoning && held(ref)!.independent >= 2); assert.equal(await library.chain({ questionId: plain!.id }), null);
 });
 test('it says of every claim for which question it was found, and tells each question only what changed for that one', async () => {
   assert.deepEqual(foundFor!.map(line => claimKey(line.claim)), claims.map(claimKey)); let small = 0;

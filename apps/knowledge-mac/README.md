@@ -26,7 +26,7 @@ The application is signed for the Mac it was built on. After a new build the Key
 
 ## Pages
 
-A topic, one thing in it, and a source. Whatever is pressed leads on in one of three ways: a name turns to a page of its own, a line or a sentence opens what it stands on at the right while the page stays, and an origin turns to its passage. Going back brings a page back as it was left.
+A topic, how it hangs together, one thing in it, and a source. Whatever is pressed leads on in one of three ways: a name turns to a page of its own, a line or a sentence opens what it stands on at the right while the page stays, and an origin turns to its passage. Going back brings a page back as it was left.
 
 What a question comes down to is the conclusion the library wrote (`/conclusions`): one sentence, how sure it is, the claims it leans on, and up to four columns. A smaller question has one of its own, without columns. Without columns, or without a conclusion, the page shows the lines and every sentence taken in.
 
@@ -48,6 +48,12 @@ Three cells of a conclusion are read and not shown yet, because nobody has agree
 Where in the topic a line lands comes from the map, and `pages/src/place.ts` is the only file that reads it there: a node of kind `place`, the `short` name of a cause, and `what` became of the place. A line nobody has placed is drawn by the names its source uses. Two nodes may read the same, 东湾一处, where each is one landing of several: they stay two, the own name (`spot.called`) stands under the shared one or in brackets after it, and where the library has none the page makes none up. `pages/src/thing.ts` keeps the sentences of the two apart: a name that a source gives counts for a place only if no other sentence in force, drawn or not, uses it for something else, and for one landing of several it never does.
 
 A drawing shows each thing once. One that is driven and drives in turn stands on the side where more is drawn; its other lines are on its own page. What does not fit on the first screen is left out, the lightest lines first. One row below the drawing says all that is missing from it: those lines, the ones that hang nowhere, and what the map itself left out (`hidden`, `underReview`). `pages/src/order.ts` puts the two sides in the order with the fewest crossings.
+
+A topic has two pages, 头版 and 图谱, and the toolbar turns between them. The second is what the library put together at the end of a round (`/chains`): on the left where it starts, on the right what it comes to, and every step between two things a line. `pages/src/chain.ts` says where each goes: a thing stands as many columns to the right as there are steps before it, and what nothing comes of any more stands at the end. A line that passes over a column has a row of its own there, so none runs through a name. With more columns than there is room for, the drawing is moved sideways and not made smaller.
+
+A step that no source says outright is dotted, and what opens on the right says so: 没有哪份直说，是合起来推的. A thing opens the sentences that tell of it. Below the drawing stand the sentences which only come out of several sources at once. Each is a claim like any other, and besides what it stands on it says what was inferred, where to be careful and what would make it fall (`reasoning`).
+
+A library without `/chains` has no 图谱, so there is nothing to turn to. A question split from a topic has none either.
 
 Which claims belong to a topic the library says itself: `foundFor` of `/claims` names the question each wording was found for. With one topic the pages take all of them; with several, `belonging` in `pages/src/reads.ts` takes those found for the topic or for a question under it, whichever wording of a claim it was, and besides them whatever the map (the lines in `unplaced` too) or the conclusion names. Those that belong to no topic are counted on every topic and open from there: 没归到哪道题, or 不在这几道题里 if some were found for a question that hangs under no topic.
 

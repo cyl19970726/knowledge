@@ -19,13 +19,13 @@ func connection(_ library: [String: Any]) -> Connection { Connection(service: li
         let agreed = part("toShell")
         #expect(Said(agreed["begin"]!) == .begin); #expect(Said(agreed["connect"]!) == .connect); #expect(Said(agreed["read"]!) == .read(.map, body: "{\"questionId\":\"q1\"}")); #expect(Said(agreed["web"]!) == .web(URL(string: "https://harbour.example/notice")!))
         guard case .show(let around) = Said(agreed["show"]!) else { Issue.record("show"); return }
-        #expect(around.topics.map(\.text) == ["渡船为什么晚开"]); #expect(around.topic == "q1" && around.back && !around.forward && around.label == "北滩" && around.web == nil && !around.panel && around.synthetic)
+        #expect(around.topics.map(\.text) == ["渡船为什么晚开"]); #expect(around.views.map(\.text) == ["头版", "图谱"] && around.view == "chain"); #expect(around.topic == "q1" && around.back && !around.forward && around.label == "北滩" && around.web == nil && !around.panel && around.synthetic)
     }
     @Test("anything else is not heard") func unsaid() {
         for message: Any in ["begin", ["do": "erase"], ["do": "web", "address": "file:///etc/hosts"], ["do": "web", "address": "javascript:alert(1)"], ["do": "web", "address": "smb://harbour.example/x"], ["do": "web", "address": "vnc://harbour.example"], ["do": "web", "address": "https:"], ["do": "show"], ["do": "read", "port": "map"]] { #expect(Said(message) == nil) }
     }
     @Test("it says what the page expects") func told() throws {
-        let agreed = part("toPage"), tells: [String: Tell] = ["back": .back, "forward": .forward, "label": .label, "close": .close, "again": .again, "web": .web, "topic": .topic("q1")]
+        let agreed = part("toPage"), tells: [String: Tell] = ["back": .back, "forward": .forward, "label": .label, "close": .close, "again": .again, "web": .web, "topic": .topic("q1"), "view": .view("chain")]
         #expect(Set(tells.keys) == Set(agreed.keys))
         for (name, tell) in tells { #expect(same(tell.message, agreed[name]!)) }
         #expect(Tell.topic("\"); alert(1)//").script == #"window.deepResearch?.tell({"do":"topic","id":"\"); alert(1)\/\/"})"#)

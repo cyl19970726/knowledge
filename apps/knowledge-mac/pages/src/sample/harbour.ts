@@ -1,6 +1,6 @@
 // SYNTHETIC. The harbour, its four landings and every source, sentence, name, day and number here are made up. None of it reports anything that happened,
 // and it must never be loaded as knowledge. This topic has an answer, and its lines are told where in the topic they land.
-import { buildDriverMap, confidenceOf, DEFAULT_RULES, type Actor, type Cite, type Claim, type Conclusion, type Endpoint, type FoundFor, type Placement, type Question, type Round, type Source } from '@commerce/knowledge-contracts/v2';
+import { buildDriverMap, confidenceOf, DEFAULT_RULES, type Actor, type Chain, type Cite, type Claim, type Conclusion, type Endpoint, type FoundFor, type Placement, type Question, type Round, type Source } from '@commerce/knowledge-contracts/v2';
 import { DEMO_SCOPE, SYNTHETIC_NOTICE } from '@commerce/knowledge-contracts/v2/demo';
 
 const uuid = (group: number, index: number) => `${String(group).padStart(8, '0')}-0000-4000-8000-${String(index).padStart(12, '0')}`, sha = (group: number, index: number) => `${group}${String(index).padStart(3, '0')}`.padStart(64, '0');
@@ -39,7 +39,8 @@ const ABOUT = '青石港的渡船', FOG = '清晨的雾散得越来越晚', BEIT
 const BEITAN_PAGE = pageRef(1);
 type Script = { /** `name/version` */ key: string; round: number; text: string; supports: string[]; opposes?: string[]; replaces?: [key: string, why: NonNullable<Claim['replacedWhy']>]; scope?: string;
   line?: [from: string, direction: 'pushes' | 'holds_back', to: string, weight: 1 | 2 | 3]; /** Where in the topic it lands, what became of the place, and what to call the cause. `spot`: it is only one of the landings there. */ lands?: [place: string, what: string, short: string]; spot?: true;
-  number?: [percent: number, of: string]; view?: [by: string, at: string]; /** Which question it was found for, where that is one of the smaller ones. */ found?: number };
+  number?: [percent: number, of: string]; view?: [by: string, at: string]; /** Which question it was found for, where that is one of the smaller ones. */ found?: number;
+  /** What several of the others come to when they are put together, and what whoever did it owns up to. */ joins?: { of: string[]; inferred: string | null; careful: string | null; fallsIf: string } };
 const SCRIPT: Script[] = [
   { key: 'shiqiao/1', round: 1, text: '石桥码头一遇大浪就全停。', supports: ['evening#p2'], line: ['大浪', 'holds_back', SHIQIAO, 2] },
   { key: 'sold/1', round: 1, text: '年底前的船票，85% 已经卖出去了。', supports: ['monthly#p3'], number: [85, '已经卖出去'] },
@@ -54,18 +55,21 @@ const SCRIPT: Script[] = [
   { key: 'dongwan/1', round: 3, text: '东湾渡口连日等雾，头班船开不准，7 月起停卖过早票。', supports: ['dongwan#p2'], line: [FOG, 'holds_back', DONGWAN, 3], lands: ['东湾', '一度停卖早票', '雾散得晚'] },
   { key: 'beitan/1', round: 3, text: '北滩渡口 2025 年 3 月写信：以后头班船等雾散了再放，比以前晚 2 小时。', supports: ['audit#p4'], line: [FOG, 'holds_back', BEITAN, 3], lands: ['北滩', '头班晚 2 小时', '雾散得晚'] },
   { key: 'broken/1', round: 3, text: '今年多停的班次，10 班里 6 班是船坏了没人修。', supports: ['monthly#p2'], number: [60, '因为船坏了没人修'] },
+  { key: 'late/1', round: 3, text: '天气只让船晚开，停下的多是没人修', supports: [], joins: { of: ['beitan/1', 'shiqiao/2', 'broken/1'], inferred: '“天气管晚开，人手管停开”，没有哪份这么说过。', careful: '月报是四处渡口合在一起算的，北滩那封信只说北滩。', fallsIf: '查到多停的班次里，因为天气停的比船坏的还多。' } },
+  { key: 'later/1', round: 3, text: '雾散得一年比一年晚，头班还会接着往后推', supports: [], joins: { of: ['fog/1', 'beitan/1', 'dongwan/1'], inferred: '气象站只记了雾，没有说到船。', careful: '雾日记到 2024 年为止，后来怎么样没有数。', fallsIf: '查到今年清晨的雾散得比去年早，或者北滩把头班改回了原来的时间。' } },
+  { key: 'hands/1', round: 3, text: '缺的不是船，是会修船的人', supports: [], joins: { of: ['dock/1', 'broken/1'], inferred: null, careful: '排期表只说南坞一家。', fallsIf: '查到坞里等着的船，多半是在等零件。' } },
 ];
 const claimNames = [...new Set(SCRIPT.map(item => item.key.split('/')[0]!))], claimRef = (key: string) => { const [name, version] = key.split('/') as [string, string], index = claimNames.indexOf(name) + 1; return { id: uuid(13, index), version: uuid(1300 + Number(version), index) }; };
 const end = (name: string): Endpoint => ({ name, pageRef: name === BEITAN ? BEITAN_PAGE : null });
 const claims = SCRIPT.map((item): Claim => {
-  const next = SCRIPT.find(other => other.replaces?.[0] === item.key), quoted = [...item.supports, ...item.view ? [item.view[1]] : []].map(value => SOURCES[value.split('#')[0]!]!), firstHand = quoted.filter(([, , , kind]) => kind === 'original_document' || kind === 'data').length;
+  const next = SCRIPT.find(other => other.replaces?.[0] === item.key), quoted = [...new Set([...item.supports, ...item.view ? [item.view[1]] : [], ...(item.joins?.of ?? []).flatMap(key => SCRIPT.find(other => other.key === key)!.supports)].map(value => value.split('#')[0]!))].map(value => SOURCES[value]!), firstHand = quoted.filter(([, , , kind]) => kind === 'original_document' || kind === 'data').length;
   return {
-    ...claimRef(item.key), text: item.text, kind: item.line ? 'drives' : item.number ? 'number' : item.view ? 'view' : 'fact',
+    ...claimRef(item.key), text: item.text, kind: item.joins ? 'explanation' : item.line ? 'drives' : item.number ? 'number' : item.view ? 'view' : 'fact',
     ...item.line && { drives: { from: end(item.line[0]), direction: item.line[1], to: end(item.line[2]), weight: item.line[3], statedIn: [cite(item.supports[0]!)] } },
-    ...item.number && { number: { value: item.number[0], unit: '%', of: item.number[1], period: { from: '2026-01-01', to: '2026-10-31' }, howCounted: '数值班簿上写的原因' } }, ...item.view && { view: { saidBy: item.view[0], saidIn: cite(item.view[1]) } },
-    times: { happened: null, published: quoted.map(([, , day]) => day).sort().at(-1) ?? null, learned: at(item.round, '09:40'), due: null }, supports: item.supports.map(cite), opposes: (item.opposes ?? []).map(cite), because: [], angles: item.view ? [BEITAN_PAGE] : [], scope: item.scope ?? null,
+    ...item.number && { number: { value: item.number[0], unit: '%', of: item.number[1], period: { from: '2026-01-01', to: '2026-10-31' }, howCounted: '数值班簿上写的原因' } }, ...item.joins && { reasoning: { inferred: item.joins.inferred, careful: item.joins.careful, fallsIf: item.joins.fallsIf } }, ...item.view && { view: { saidBy: item.view[0], saidIn: cite(item.view[1]) } },
+    times: { happened: null, published: quoted.map(([, , day]) => day).sort().at(-1) ?? null, learned: at(item.round, '09:40'), due: null }, supports: item.supports.map(cite), opposes: (item.opposes ?? []).map(cite), because: (item.joins?.of ?? []).map(claimRef), angles: item.view ? [BEITAN_PAGE] : [], scope: item.scope ?? null,
     replaces: item.replaces ? { claim: claimRef(item.replaces[0]), why: item.replaces[1] } : null, proposedBy: writer, independent: quoted.length, searchedAgainst: null,
-    confidence: item.view ? null : confidenceOf({ traced: quoted.length, firstHand, opposition: item.opposes ? 'noted' : 'none', rivalsAgree: false, expired: false, searchedAgainst: false, leansOn: [] }, DEFAULT_RULES.confidence),
+    confidence: item.view ? null : confidenceOf({ traced: quoted.length, firstHand, opposition: item.opposes ? 'noted' : 'none', rivalsAgree: false, expired: false, searchedAgainst: false, leansOn: (item.joins?.of ?? []).map(() => 'low' as const) }, DEFAULT_RULES.confidence),
     state: next ? 'replaced' : item.opposes ? 'contested' : 'standing', replacedBy: next ? claimRef(next.key) : null, replacedWhy: next?.replaces![1] ?? null, reviewedBy: reviewer, judgedBy: null,
   };
 });
@@ -86,6 +90,18 @@ const conclusion: Conclusion = {
   round: 3, by: writer, reviewedBy: reviewer, at: at(3, '09:55'), needsReview: false, previous: null, newBecause: [],
 };
 
+/** How it hangs together, one step after the other. Last of each step stands whether a source says it outright; otherwise somebody put it together. */
+const THINGS: Record<string, [name: string, note: string | null, from: string[]]> = {
+  t1: ['雾散得晚', '第三年平均 9 点才散', ['fog/1']], t2: ['头班等雾', '北滩晚 2 小时', ['beitan/1']], t3: ['停卖早票', '东湾，7 月起', ['dongwan/1']], t4: ['浪太高', '高过 1.5 米', ['shiqiao/2']], t5: ['分批放船', '石桥一批三条', ['shiqiao/2']],
+  t6: ['没人修船', '全港一位师傅', ['dock/1']], t7: ['船坏在坞里', '六条排着队', ['dock/1']], t8: ['船按点开', null, []], t9: ['班次停下', '10 班里 6 班是船坏了', ['broken/1']] };
+const STEPS: [from: string, does: 'pushes' | 'holds_back', to: string, because: string[], weight: 1 | 2 | 3, said: boolean][] = [
+  ['t1', 'pushes', 't2', ['beitan/1', 'dongwan/1'], 2, true], ['t2', 'pushes', 't3', ['dongwan/1'], 1, true], ['t2', 'holds_back', 't8', ['beitan/1', 'dongwan/1'], 2, true], ['t4', 'pushes', 't5', ['shiqiao/2'], 1, true],
+  ['t5', 'holds_back', 't8', ['shiqiao/2'], 1, false], ['t6', 'pushes', 't7', ['dock/1'], 1, true], ['t7', 'pushes', 't9', ['dock/1', 'broken/1'], 2, false]];
+const chain: Chain = {
+  questionId: topic.id, things: Object.entries(THINGS).map(([id, [name, note, from]]) => ({ id, name, note, from: from.map(claimRef) })), lines: STEPS.map(([from, direction, to, because, weight, said]) => ({ from, to, direction, because: because.map(claimRef), said, weight })),
+  sentences: ['late/1', 'later/1', 'hands/1'].map(claimRef), round: 3, by: writer, reviewedBy: reviewer, at: at(3, '09:55'), needsReview: false,
+};
+
 const current = claims.filter(claim => claim.state !== 'replaced');
 const placements = SCRIPT.flatMap(({ key, round, lands, spot = false }): Placement[] => lands ? [{ claim: claimRef(key), questionId: topic.id, lands: true, where: lands[0], spot, called: null, what: lands[1], cause: lands[2], sure: true, by: writer, reviewedBy: reviewer, wrong: null, at: at(round, '09:50') }] : []);
 const map = buildDriverMap({ question: topic, claims: current, placements, questions, asOf: NOW, round: 3, goBackTo: [], staleBasis: DEFAULT_RULES.staleBasis });
@@ -101,4 +117,4 @@ const sources = Object.entries(SOURCES).map(([name, [title, publisher, published
     record: { ref, head: ref, sourceSchemaVersion: 'synthetic/1', sourceKind: 'synthetic', assertionKind: 'source_claim', sourceGroups: [], supersedes: null, receiptId: uuid(14, index + 1), actualCoverage: [], readability: { metadataVisible: true, contentReadable: true, anchorResolved: true, assurance: 'local_transaction', reasons: [] }, limitations: [SYNTHETIC_NOTICE] },
     passages: passages.map((text, i) => ({ id: `p${i + 1}`, text, heardFrom: { name: publisher }, leanedOnBy: current.filter(claim => claim.supports.some(item => item.sourceRef.objectId === ref.objectId && item.passage === `p${i + 1}`)).map(({ id, version }) => ({ id, version })) })) };
 });
-export const harbour = { topic, questions, claims, foundFor: SCRIPT.map((item): FoundFor => ({ claim: claimRef(item.key), questionId: foundFor(item) })), rounds, sources, conclusion, map };
+export const harbour = { topic, questions, claims, foundFor: SCRIPT.map((item): FoundFor => ({ claim: claimRef(item.key), questionId: foundFor(item) })), rounds, sources, conclusion, chain, map };

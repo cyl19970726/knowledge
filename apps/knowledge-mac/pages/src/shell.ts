@@ -2,9 +2,9 @@
 import type { Send } from './service.ts';
 
 /** What the app shows around the page: the list of topics, the two arrows, and the way back by name. */
-export type Around = { topics: { id: string; text: string }[]; topic: string | null; back: boolean; forward: boolean; label: string | null; web: string | null; panel: boolean; /** What is shown is made up. */ synthetic: boolean };
+export type Around = { topics: { id: string; text: string }[]; topic: string | null; /** The pages of this one topic to turn between, and which of them is open. None where there is nothing to turn to. */ views: { id: string; text: string }[]; view: string | null; back: boolean; forward: boolean; label: string | null; web: string | null; panel: boolean; /** What is shown is made up. */ synthetic: boolean };
 /** What the app tells the page to do. */
-export type Told = { do: 'back' | 'forward' | 'label' | 'close' | 'again' | 'web' } | { do: 'topic'; id: string };
+export type Told = { do: 'back' | 'forward' | 'label' | 'close' | 'again' | 'web' } | { do: 'topic' | 'view'; id: string };
 /** Which library the app is connected to. The page is never given the address or the token. Null: none, so the page shows its sample, unless `lost` is there: then a connection is kept, but the Keychain did not let the app have it, or what it gave is no connection. */
 export type Begun = { library: { projectId: string; spaceId: string; purpose: string } | null; lost?: 'refused' | 'broken' };
 export interface Shell {

@@ -64,11 +64,11 @@ extension Connection: CustomStringConvertible, CustomDebugStringConvertible, Cus
 
 /// What a page may ask of a service. These only read.
 public enum Port: String, CaseIterable, Sendable {
-    case questions, map, rounds, conclusions, claims, sources, readSource
+    case questions, map, rounds, conclusions, chains, claims, sources, readSource
     static let base = "/api/v2/projects/:projectId/spaces/:spaceId/knowledge"
     var path: String { self == .readSource ? "/read-source" : "/\(rawValue)" }
-    /// The shapes of these three have no cell for the purpose, so the service takes it from the address.
-    var purposeInAddress: Bool { [.map, .rounds, .conclusions].contains(self) }
+    /// The shapes of these four have no cell for the purpose, so the service takes it from the address.
+    var purposeInAddress: Bool { [.map, .rounds, .conclusions, .chains].contains(self) }
 }
 
 /// Asks the service. It keeps nothing: no cookies, no cache, no saved passwords.

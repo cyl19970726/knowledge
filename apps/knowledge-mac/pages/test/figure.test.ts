@@ -41,7 +41,7 @@ test('a line breaks between words, and inside one only when it has to', () => {
   assert.deepEqual(linesOf('南坞修船厂（鸥嘴）的排期', 19 * 6, 19), ['南坞修船厂', '（鸥嘴）的排', '期']);
   // A number stays with what it counts, and a name is not left with one sign on the next line.
   assert.deepEqual(linesOf('青石港口岸一处', 24 * 6, 24), ['青石港口岸', '一处']);
-  assert.deepEqual(['多花 12 到 36 个月', '2026 年开工', '停了五艘'].map(text => wordsIn(text).join('|')), ['多花 |12 到 |36 个月', '2026 年|开工', '停了|五艘']);
+  assert.deepEqual(['多花 12 到 36 个月', '2026 年开工', '停了五艘', '还缺 1,200 MW', '等了7–10年', '一座 7.5兆瓦的'].map(text => wordsIn(text).join('|')), ['多花 |12 到 |36 个月', '2026 年|开工', '停了|五艘', '还|缺 |1,200 MW', '等|了|7–10年', '一座 |7.5兆瓦|的']);
   assert.ok(linesOf(WORD, 100, 20).length > 1);
   assert.equal(linesOf(WORD, 100, 20).join(''), WORD);
 });

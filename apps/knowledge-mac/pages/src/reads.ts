@@ -1,15 +1,15 @@
 // Puts together what one topic is drawn from, and keeps what was read. Nothing here knows which library it is.
-import type { Cite, Claim, ClaimRef, Conclusion, Question, Round, Source, SourceLine, Unfinished } from '@commerce/knowledge-contracts/v2';
+import type { Chain, Cite, Claim, ClaimRef, Conclusion, Question, Round, Source, SourceLine, Unfinished } from '@commerce/knowledge-contracts/v2';
 import { NotRead, whyOf, type Claims, type Library, type Ref, type Why } from './library.ts';
 import { NO_MAP, placedOn, type Placed } from './place.ts';
 
-export type Part = 'questions' | 'map' | 'rounds' | 'claims' | 'sources' | 'conclusion';
+export type Part = 'questions' | 'map' | 'rounds' | 'claims' | 'sources' | 'conclusion' | 'chain';
 /** What a question comes down to, where there is a sentence. One that the library could write none for counts as not answered yet. */
 export type Concluded = Conclusion & { text: string; confidence: NonNullable<Conclusion['confidence']> };
 const hasSentence = (said: Conclusion | null): said is Concluded => said !== null && said.text !== null && said.confidence !== null;
 export type TopicData = Placed & {
   topic: { id: string; text: string }; question: Question | null; /** The moment that counts as now. */ asOf: string;
-  conclusion: Concluded | null;
+  conclusion: Concluded | null; /** How its claims hang together, where somebody has put them together. */ chain: Chain | null;
   /** Every version of every claim in the library. */ versions: Claim[]; /** Those in force that belong to the topic. */ claims: Claim[];
   /** Set when it cannot be told whether that is all of them: something by which a claim is traced to its topic did not come, or was not said. */ unsure: Why | null;
   questions: Question[]; rounds: Round[]; /** The stored sources that are not worked through yet. Null when nobody said. */ unfinished: Unfinished | null;
@@ -72,8 +72,8 @@ function belonging(id: string, { questions, arrows, unplaced, said, lacks }: Pic
 export async function readTopic(library: Library, id: string): Promise<TopicData> {
   const lacks: TopicData['lacks'] = {};
   const part = async <Result>(name: Part, read: () => Promise<Result>): Promise<Result | null> => { try { return await read(); } catch (error) { lacks[name] = whyOf(error); return null; } };
-  const [listed, map, told, held, lines, said] = await Promise.all([part('questions', () => library.questions()), part('map', () => library.map({ questionId: id })), part('rounds', () => library.rounds({ questionId: id })),
-    part('claims', () => library.claims()), part('sources', () => library.sources()), part('conclusion', () => library.conclusion({ questionId: id }))]);
+  const [listed, map, told, held, lines, said, chain] = await Promise.all([part('questions', () => library.questions()), part('map', () => library.map({ questionId: id })), part('rounds', () => library.rounds({ questionId: id })),
+    part('claims', () => library.claims()), part('sources', () => library.sources()), part('conclusion', () => library.conclusion({ questionId: id })), part('chain', () => library.chain({ questionId: id }))]);
   const shut = (['barred', 'expired'] as const).find(why => Object.values(lacks).includes(why));
   if (shut) throw new NotRead(shut, 'The library does not let this reader in');
   const question = listed?.find(item => item.id === id) ?? null, topic = question ?? map?.question;
@@ -81,7 +81,7 @@ export async function readTopic(library: Library, id: string): Promise<TopicData
   if (!topic) throw new NotRead(listed ? 'missing' : lacks.questions === 'failed' || lacks.map === 'failed' ? 'failed' : lacks.questions ?? 'failed', 'The question did not come');
   const placed = map ? placedOn(map, question?.about[0]?.name ?? null) : NO_MAP, questions = listed ?? [], versions = held?.claims ?? [], belong = belonging(id, { questions, ...placed, said, lacks }, held ?? { claims: [], foundFor: null });
   const read = await sourcesFor(library, { questions, ...belong, unplaced: placed.unplaced, versions, lines, id });
-  return { topic: { id, text: topic.text }, question, asOf: map?.asOf ?? new Date().toISOString(), ...placed, conclusion: hasSentence(said) ? said : null, versions, ...belong, questions, rounds: told?.rounds ?? [], unfinished: told?.unfinished ?? null, ...read, lacks };
+  return { topic: { id, text: topic.text }, question, asOf: map?.asOf ?? new Date().toISOString(), ...placed, conclusion: hasSentence(said) ? said : null, chain, versions, ...belong, questions, rounds: told?.rounds ?? [], unfinished: told?.unfinished ?? null, ...read, lacks };
 }
 /** The sources a topic was read from: where the library holds one topic, all of them. A library that does not list its sources still opens each one that a claim quotes; one that does not open has no name here. */
 async function sourcesFor(library: Library, { questions, claims, unplaced, versions, lines, id }: Pick<TopicData, 'questions' | 'claims' | 'unplaced' | 'versions'> & { lines: SourceLine[] | null; id: string }): Promise<Pick<TopicData, 'sources' | 'named'>> {
@@ -96,6 +96,14 @@ async function sourcesFor(library: Library, { questions, claims, unplaced, versi
     ({ sourceRef, title, publisher, kind, publishedAt, leaningClaims: claims.filter(claim => claim.supports.some(cite => cite.sourceRef.objectId === sourceRef.objectId)).length }), () => null)));
   const named = opened.flatMap(line => line ?? []);
   return { sources: named.filter(line => quoted.has(line.sourceRef.objectId)), named };
+}
+
+/** The sources a sentence stands on, its own and those of whatever it leans on, however far down. One whose name did not come is not here. */
+export function sourcesUnder({ versions, named }: Pick<TopicData, 'versions' | 'named'>, claim: Claim): SourceLine[] {
+  const told = new Set([claim]);
+  for (const one of told) for (const ref of one.because) { const under = claimOf(versions, ref); if (under) told.add(under); }
+  const ids = new Set([...told].flatMap(one => one.supports.map(cite => cite.sourceRef.objectId)));
+  return named.filter(line => ids.has(line.sourceRef.objectId));
 }
 
 /** Keeps what was read; once it has come, the next read of it is immediate. A failed read is forgotten, so it can be tried again. */
@@ -117,7 +125,7 @@ export type Book = { synthetic: boolean; wanted: (still: boolean) => void; topic
 export function bookOf(library: Library): Book {
   const once = <Result>(read: () => Promise<Result>) => { const get = kept(read, () => ''); return async () => get(undefined as void); };
   // Every topic is drawn from the same three lists.
-  const questions = once(() => library.questions()), claims = once(() => library.claims()), sources = once(() => library.sources()), shared: Library = { ...library, questions, claims, sources, map: library.map, rounds: library.rounds, conclusion: library.conclusion, readSource: library.readSource };
+  const questions = once(() => library.questions()), claims = once(() => library.claims()), sources = once(() => library.sources()), shared: Library = { ...library, questions, claims, sources, map: library.map, rounds: library.rounds, conclusion: library.conclusion, chain: library.chain, readSource: library.readSource };
   let wanted = true;
   const topics = kept<void, TopicLine[]>(async () => topicsIn(await questions()), () => ''), topic = kept((id: string) => readTopic(shared, id), id => id);
   // One topic after the other: the reader is on one of them, and need not wait for the rest.

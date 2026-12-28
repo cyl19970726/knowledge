@@ -5,7 +5,7 @@ import type { z } from 'zod';
 import { NotRead, type Library } from './library.ts';
 
 type Ports = typeof V2_PORTS;
-export type Port = 'map' | 'rounds' | 'conclusions' | 'claims' | 'questions' | 'sources' | 'readSource';
+export type Port = 'map' | 'rounds' | 'conclusions' | 'chains' | 'claims' | 'questions' | 'sources' | 'readSource';
 /** Asks one port. It fails only when there was no answer at all. */
 export type Send = (port: Port, body: unknown) => Promise<{ status: number; body: string }>;
 export type Space = { projectId: string; spaceId: string; purpose: string };
@@ -52,6 +52,7 @@ export function serviceLibrary({ projectId, spaceId, purpose }: Space, send: Sen
     readSource: ({ sourceRef, passages }) => ask('readSource', { sourceRef, purpose, ...passages ? { passages } : {} }),
     // One that is not there is left out of the list.
     conclusion: async ({ questionId }) => (await ask('conclusions', { questionIds: [questionId] })).conclusions.find(said => said.questionId === questionId) ?? null,
+    chain: async ({ questionId }) => (await ask('chains', { questionIds: [questionId] })).chains.find(chain => chain.questionId === questionId) ?? null,
   };
 }
 

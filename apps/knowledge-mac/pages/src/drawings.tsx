@@ -28,20 +28,20 @@ type Picking = { onThing: (id: string, name: string) => void; onLine: (key: stri
 export const pickedOf = (panel: Panel | null): string | null => panel?.kind === 'claim' ? panel.id : null;
 const pressing = (act: () => void) => ({ role: 'button', tabIndex: 0, onClick: act, onKeyDown: (event: KeyboardEvent) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); act(); } } });
 const at = (left: number, top: number, width: number, height: number): CSSProperties => ({ left, top, width, height });
-const Lines = ({ of, line }: { of: string[]; line: number }) => <>{of.map((text, i) => <span key={i} className="line" style={{ height: line, lineHeight: `${line}px` }}>{text}</span>)}</>;
+export const Lines = ({ of, line }: { of: string[]; line: number }) => <>{of.map((text, i) => <span key={i} className="line" style={{ height: line, lineHeight: `${line}px` }}>{text}</span>)}</>;
 /** Under a name that several places share, the one that only this place has. */
 const Own = ({ of }: { of: string[] }) => of.length > 0 && <span className="own"><Lines of={of} line={SIZE.whatLine} /></span>;
 
 /** What a line ends in says what it does: a bar holds back, a head pushes, heads at both ends move together, and a ring only came before. */
-function Ending({ x, y, direction }: { x: number; y: number; direction: Drawn['direction'] }) {
-  if (direction === 'holds_back') return <path className="bar" d={`M${x + 3} ${y - 19}V${y + 19}`} />;
+function Ending({ x, y, direction, tall = 19 }: { x: number; y: number; direction: Drawn['direction']; tall?: number }) {
+  if (direction === 'holds_back') return <path className="bar" d={`M${x + 3} ${y - tall}V${y + tall}`} />;
   if (direction === 'comes_before') return <circle className="hollow" cx={x} cy={y} r={5} />;
   return <path className="tip" d={`M${x - 7} ${y - 8}L${x + 6} ${y}L${x - 7} ${y + 8}Z`} />;
 }
-function Stroke({ path, d, end, start, y, from, label, picked, onLine }: { path: Pick<Path, 'key' | 'direction' | 'contested' | 'thick'>; d: string; start: number; end: number; y: number; from: number; label: string; picked: boolean; onLine: (key: string) => void }) {
-  return <g className="stroke" data-direction={path.direction} data-contested={path.contested || undefined} data-picked={picked || undefined} aria-label={label} {...pressing(() => onLine(path.key))}>
+export function Stroke({ path, d, end, start, y, from, tall, label, picked, onLine }: { path: Pick<Path, 'key' | 'direction' | 'contested' | 'thick'> & { /** No source says this step outright. */ inferred?: boolean }; d: string; start: number; end: number; y: number; from: number; /** How far a bar reaches to either side. */ tall?: number; label: string; picked: boolean; onLine: (key: string) => void }) {
+  return <g className="stroke" data-direction={path.direction} data-contested={path.contested || undefined} data-inferred={path.inferred || undefined} data-picked={picked || undefined} aria-label={label} {...pressing(() => onLine(path.key))}>
     <path className="reach" d={d} /><path className="run" d={d} strokeWidth={picked ? 6 : path.thick} />
-    {path.direction === 'moves_together' && <path className="tip" d={`M${start + 8} ${from - 8}L${start - 5} ${from}L${start + 8} ${from + 8}Z`} />}<Ending x={end} y={y} direction={path.direction} />
+    {path.direction === 'moves_together' && <path className="tip" d={`M${start + 8} ${from - 8}L${start - 5} ${from}L${start + 8} ${from + 8}Z`} />}<Ending x={end} y={y} direction={path.direction} tall={tall} />
   </g>;
 }
 

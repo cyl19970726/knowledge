@@ -9,7 +9,8 @@ import { wholeName } from './words.ts';
 export type Panel = { kind: 'claim'; id: string } | { kind: 'answer' } | { kind: 'fresh' }
   /** The lines a drawing had no room for, and those that hang nowhere. */ | { kind: 'lines'; of: string; ids: string[] } | { kind: 'loose' }
   /** Everything a column of the conclusion names. `ids` are the keys of its claims. */ | { kind: 'column'; of: string; ids: string[] }
-  /** The claims of no topic. */ | { kind: 'astray' };
+  /** The claims of no topic. */ | { kind: 'astray' }
+  /** One thing on the chain, and one step between two of them, by their ids there. */ | { kind: 'link'; id: string } | { kind: 'step'; from: string; to: string };
 export type ClaimPanel = { claim: Claim; /** Short, where a line on the map says it short; otherwise the sentence itself. */ title: string; /** The sentence, where the title is not it. */ text: string | null; supports: Cite[]; opposes: Cite[]; /** The claims an explanation or a forecast leans on. */ leans: Lean[]; before: Claim | undefined; asks: Question[] };
 
 export function claimPanel(data: TopicData, id: string): ClaimPanel | undefined {

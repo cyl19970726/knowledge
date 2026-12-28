@@ -31,6 +31,7 @@ export function sampleLibrary(): Library {
       return passages ? { ...source, passages: source.passages.filter(passage => passages.includes(passage.id)) } : source;
     },
     conclusion: async ({ questionId }) => questionId === harbour.topic.id ? harbour.conclusion : null,
+    chain: async ({ questionId }) => questionId === harbour.topic.id ? harbour.chain : null,
   };
 }
 export { LAST_LOOKED };
