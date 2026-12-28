@@ -63,7 +63,9 @@ test('coming back finds a drawing wider than the page where it was moved to', as
 test('the two buttons stay while the next topic is on its way', async () => {
   const { shell, tell, shown } = around(), slow = later<typeof chain>(), [, rooftops] = topicsIn(await whole.questions()), views = () => [shown().views.map(({ text }) => text), shown().view];
   await show(<App library={sample({ chain: ({ questionId }) => questionId === rooftops!.id ? slow.read() : whole.chain({ questionId }) })} {...{ seen, shell }} />); assert.deepEqual(views(), [['头版', '图谱'], 'topic']);
-  await tell({ do: 'topic', id: rooftops!.id }); assert.match(text('.page'), /正在读这道题/); assert.deepEqual(views(), [['头版', '图谱'], 'topic']); await slow.come(chain); assert.deepEqual(views(), [['头版', '图谱'], 'topic']);
+  await tell({ do: 'topic', id: rooftops!.id }); assert.match(text('.page'), /正在读这道题/); assert.deepEqual(views(), [['头版', '图谱'], 'topic']); await tell({ do: 'view', id: 'chain' }); await tell({ do: 'view', id: 'topic' }); await slow.come(chain); assert.deepEqual(views(), [['头版', '图谱'], 'topic']);
+  // Whoever turned to and fro meanwhile still finds the page they came from by its name.
+  await press(one('.page .stroke')); await press(one('.because .origin .link')); assert.equal(shown().label, rooftops!.text);
 });
 test('only one half of it may be there, and one that has to be put together anew says so', async () => {
   await turn({ chain: async () => ({ ...chain, sentences: [], needsReview: true }) }); assert.equal(all('.joined').length, 0); assert.equal(all('.stroke').length, 7); assert.equal(text('.under'), '要重看');

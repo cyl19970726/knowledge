@@ -110,7 +110,7 @@ function Window({ topics, library, book, seen, shell, again: readAgain }: { topi
   const views = own && hasChains.current && (ready || topics.some(({ id }) => id === at.topic)) ? [...VIEWS] : [];
   const around: Around = { topics: topics.map(({ id, text }) => ({ id, text })), topic: root, views, view: views.length ? at.page : null, back: steps.canBack(history), forward: steps.canForward(history), label: label?.name ?? null, web, panel: panel !== null, synthetic: library.synthetic };
   const onTold: On = { back: () => move(steps.back), forward: () => move(steps.forward), label: () => { if (label) move(now => steps.jump(now, label.index)); }, close, again, web: () => { if (web && shell) shell.web(web); }, topic: id => { const topic = topics.find(item => item.id === id); if (topic) ways.onGo({ page: 'topic', topic: id }, topic.text); },
-    view: id => { if (own) ways.onGo({ page: id === 'chain' ? 'chain' : 'topic', topic: at.topic }, id === 'chain' ? '图谱' : ready?.topic.text ?? ''); } };
+    view: id => { if (own) ways.onGo({ page: id === 'chain' ? 'chain' : 'topic', topic: at.topic }, id === 'chain' ? '图谱' : ready?.topic.text ?? topics.find(item => item.id === at.topic)?.text ?? ''); } };
   return <Frame {...{ shell, around, onTold }}>
     {ready && failed && <div className="notice"><Lost {...failed} after="，下面还是刚才读到的" onAgain={again} /><Another {...{ shell }} why={failed.why} /></div>}
     <Stage box={stage} busy={data.state === 'reading'}>
