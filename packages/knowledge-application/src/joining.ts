@@ -79,8 +79,8 @@ const sourcesOf=(claims:readonly Claim[])=>new Set(claims.flatMap(claim=>grounds
 
 // ---------------------------------------------------------------- piece by piece
 
-/** What somebody counts who speaks of the claims themselves: 两个数, 三处, 两座码头. A few of them, and no figure: 两年, 三成, 五倍 and 2 号 are held against what they say. */
-const OF_CLAIMS=/^[一两二三四五六]\s*[^\p{N}\s年月日天周季岁小时分秒成倍折半元角亿万千百十点号%]?$/u;
+/** What somebody counts who speaks of the claims themselves: 两个数, 三处, 两座码头. A few of them, and no figure: 两年, 三成, 五次, 三人 and 2 号 are held against what they say. */
+const OF_CLAIMS=/^[一两二三四五六]\s*[^\p{N}\s年月日天周季岁小时分秒成倍折半元角亿万千百十点号%人次吨米里斤克度级块]?$/u;
 type Thing=JoinWritten['things'][number];type Line=JoinWritten['lines'][number];type JoinedSentence=JoinWritten['sentences'][number];
 export type JoinPiece={key:string;called:string;on:readonly number[]}&({kind:'thing';it:Thing}|{kind:'line';it:Line}|{kind:'sentence';it:JoinedSentence});
 export interface JoinFault {key:string;called:string;why:string}
@@ -132,8 +132,8 @@ export function fitJoin(said:JoinWritten,{claims,earlier}:Pick<JoinAsked,'claims
   const places=new Set<number>(),sentences=said.sentences.flatMap(item=>{if(places.has(item.place))return [];places.add(item.place);
     return [{...item,text:clean(item.text),because:known(item.because),inferred:tidy(item.inferred),careful:tidy(item.careful),fallsIf:clean(item.fallsIf)}];}).sort((a,b)=>a.place-b.place),taken=new Set<string>();
   for(const item of sentences){const {because,text,inferred,careful,fallsIf,old}=item,from=sourcesOf(because.map(n=>given.get(n)!.claim)),more=[inferred,careful,fallsIf].filter(part=>part!==null),lost=lostIn([inferred,careful].filter(part=>part!==null),because).filter(number=>!OF_CLAIMS.test(number)),bare=uncounted(because);
-    // Whoever says the same as before without saying so means the same sentence.
-    item.old=earlier.find(({label,claim})=>!taken.has(label)&&(old===null?claim.text===text:label===old))?.label??null;if(item.old!==null)taken.add(item.old);
+    // Whoever says the same as before without saying so means the same sentence, unless another one says that it takes that place.
+    item.old=earlier.find(({label,claim})=>!taken.has(label)&&(old===null?claim.text===text&&!sentences.some(other=>other.old===label):label===old))?.label??null;if(item.old!==null)taken.add(item.old);
     // What held it up fell, so it cannot stand on something else without a word of it changed: the ledger would not know what for.
     const was=earlier.find(({label})=>label===item.old),why=was?.claim.reasoning,unchanged=was?.fell===true&&was.claim.text===text&&why?.inferred===inferred&&why.careful===careful&&why.fallsIf===fallsIf;
     fault(sentenceOf(item),[...unknown(said.sentences.find(({place})=>place===item.place)!.because),...text?against(text,CHAIN_CHARS.sentence,because):['没写'],...from.size<2?['靠的是同一份原件，单看它就看得出来，不算串起来']:[],
