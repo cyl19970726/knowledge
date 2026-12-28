@@ -421,7 +421,7 @@ ${FENCE}
   - careful：地方、年份、数法有哪里对不上。都对得上，写 null。
   - fallsIf：再找到什么，这句就倒了。写得具体，拿着就能去查。
   - old：顶替以前串出来的哪一句，写它前面的字；没顶替谁，写 null。以前的句子还站得住、还要紧，就一字不动再写一遍，old 写它的字。说的是同一层意思、只是换了说法，也算顶替，别当成新的一句。
-- inferred、careful、fallsIf 每样不超过 ${CHAIN_CHARS.reasoning} 个字。inferred、careful 里只说 because 那几号里的事和数。
+- inferred、careful、fallsIf 每样不超过 ${CHAIN_CHARS.reasoning} 个字。inferred、careful 里只说 because 那几号里的事和数；要提哪一份，写是谁说的，不写编号。
 - 把几句并排复述一遍的，不算。要多说出一层，比如：
   - 两份说的其实是两回事，合起来才知道各管哪一段。
   - 一份说的大数，另一份说里头有多少是虚的。

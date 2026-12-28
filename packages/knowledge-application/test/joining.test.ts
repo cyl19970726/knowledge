@@ -35,7 +35,8 @@ test('a program says what is wrong with each piece, by its name, before anybody 
     [lines(line('船坞排满','泊位不够',[5])),/^“船坞排满”到“泊位不够”这条线：靠的全是有争的，有争的不能单独撑$/],[sentences({careful:'一家说晚 50 分钟'}),/^第 1 句：“推的”“当心”里这几个数，它靠的判断里没有：50$/],
     [{sentences:Array.from({length:7},(_,index)=>sentence(index+1,'加了班次，泊位没加',[2,3]))},/^第 7 句：最多 6 句，多了$/],
   ] as [Partial<JoinWritten>,RegExp][])assert.match(whyNot(over,earlier)??'',says,JSON.stringify(over));
-  assert.equal(whyNot(sentences({fallsIf:'查到每班晚 50 分钟以上'}),earlier),null,'what would make it fall need not have been said by anybody');assert.equal(whyNot(sentences({inferred:'两个数不是一回事，三处各说各的'}),earlier),null,'nor how many claims it speaks of');assert.match(whyNot(sentences({careful:'班次加了五成'}),earlier)??'',/没有：五成$/);
+  assert.equal(whyNot(sentences({fallsIf:'查到每班晚 50 分钟以上'}),earlier),null,'what would make it fall need not have been said by anybody');assert.equal(whyNot(sentences({inferred:'两个数不是一回事，三处各说各的'}),earlier),null,'nor how many claims it speaks of');assert.equal(whyNot(sentences({careful:'两座码头，数法不同'}),earlier),null);
+  for(const [words,lost] of [['班次加了五成','五成'],['隔了两年才数','两年'],['晚了三倍','三倍']] as const)assert.match(whyNot(sentences({careful:words}),earlier)??'',new RegExp(`没有：${lost}$`));
   // More things than a chain holds: the line that brings the first one too many goes, and not the whole of it.
   const names=Array.from({length:15},(_,index)=>`东西${'一二三四五六七八九十'[index%10]}${index<10?'前':'后'}`),row=(count:number):Partial<JoinWritten>=>({things:names.slice(0,count).map(name=>({name,note:null,from:[]})),lines:names.slice(1,count).map((name,index)=>line(names[index]!,name,[2]))});
   assert.deepEqual([whyNot(row(14)),whyNot(row(15))],[null,`“${names[13]}”到“${names[14]}”这条线：链上最多 14 样东西，加上这条就多了`]);
@@ -45,6 +46,9 @@ test('a program says what is wrong with each piece, by its name, before anybody 
   assert.deepEqual(fitJoin(good,{claims:numbered(six),earlier:[]},because=>because.includes(4)).faults.map(({called,why})=>`${called}：${why}`),['第 2 句：有人读得到它靠的这几号，却读不到给你看的别的判断，会漏出去。换几号靠，不然就不交']);
   assert.equal(whyNot(sentences({old:'甲'}),earlier),null);const olds=(...given:[string,string|null][])=>fitJoin({...good,sentences:given.map(([text,old],index)=>sentence(index+1,text,[2,3],{old}))},{claims:numbered(six),earlier}).written.sentences.map(({old})=>old);
   assert.deepEqual([olds(['船多了，码头没多',null]),olds(['甲的新说法','甲'],['甲的又一个说法','甲']),olds(['新的一句','乙'])],[['甲'],['甲',null],[null]],'the very same words are the same sentence, and nothing else is held to be one that is not there');assert.match(whyNot({sentences:[sentence(1,'甲的新说法',[2,3],{old:'甲'}),sentence(2,'甲的又一个说法',[2,3],{old:'甲'})]},earlier)??'',/^第 2 句：甲前头已经有一句顶了$/);
+  // What an earlier one stood on fell. The ledger does not take the same words again for another reason, so something about them has to be said anew.
+  const why={inferred:'没有哪份说这一环',careful:null,fallsIf:'查到加班次以前也一样晚'},fell=[{...earlier[0]!,claim:{...earlier[0]!.claim,state:'needs_review' as const,reasoning:why},fell:true}],again=(over:Partial<JoinWritten['sentences'][number]>,known:JoinAsked['earlier']=fell)=>whyNot(sentences({text:'船多了，码头没多',...why,...over}),known);
+  assert.match(again({})??'',/^第 1 句：它原来靠的倒了，话却一个字没变/);assert.match(again({old:'甲'})??'',/话却一个字没变/);assert.equal(again({fallsIf:'查到南岸一直这么晚'}),null);assert.equal(again({},[{...fell[0]!,fell:false}]),null,'one that stands is simply said again');
   const parts=[{part:1,ok:false,wrong:'说重了'}];assert.deepEqual([siftJoin.join(good),siftJoin.checkJoin({parts})],[{value:good,misfits:[]},{value:{parts},misfits:[]}]);assert.ok(!siftJoin.join({...good,lines:[{from:'甲'}]}));
 });
 test('a piece that goes takes with it only what stood on it alone, and what comes back replaces nothing else',()=>{
@@ -58,6 +62,8 @@ test('a piece that goes takes with it only what stood on it alone, and what come
   const none:JoinWritten={things:[],lines:[],sentences:[]},noted=fault('“开船晚了”下面那句');assert.deepEqual([joinMended(good,[noted],none),joinMended(good,[noted],{...none,things:[{...good.things[2]!,note:'南岸晚 40 分钟'},{...good.things[0]!,note:'没人让它改'}]}).things.map(({note})=>note)],
     [{...good,things:[good.things[0],{name:'开船晚了',note:null,from:[]},good.things[1],good.things[3]]},['南岸码头只开一个','南岸晚 40 分钟','2025 年加了三成',null]]);
   assert.equal(joinMended({...good,sentences:[{...good.sentences[0]!,old:'甲'}]},[fault('第 1 句')],{...none,sentences:[sentence(1,'改好的一句',[2,3])]}).sentences[0]!.old,'甲');
+  // A good one keeps the place it has: the one put right, though it comes first, is a sentence of its own.
+  assert.deepEqual(joinMended({...good,sentences:[good.sentences[0]!,{...good.sentences[1]!,old:'甲'}]},[fault('第 1 句')],{...none,sentences:[sentence(1,'改好的一句',[2,3],{old:'甲'})]}).sentences.map(({old})=>old),[null,'甲']);
 });
 
 const topic={id:id(1),text:'青石港的渡轮是不是越来越不准点？',about:[{name:'青石港的渡轮',pageRef:null}],from:'person'} as unknown as Question;

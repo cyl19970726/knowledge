@@ -2671,6 +2671,7 @@ console.log(source.data.ref, result.data.items, receipt.data.orderedItems);
 </li>
 <li><strong>塌了的不给</strong>：一步靠的判断全塌了，这一步就不在了；东西下面那句靠的塌了，那句就空着；没有线连着的东西也不列。</li>
 <li><code>sentences</code> 是判断的号，话在 <code>/claims</code> 里，带着 <code>reasoning</code>。</li>
+<li>一条线只说什么带着什么，不说眼下有没有。它靠的判断可能是“预计”“可能”，页面上别把它说成已经发生的事；要看是不是，点开 <code>because</code> 那几号。</li>
 <li><strong>读不到的</strong>：串它的时候给模型看过的判断，有一句这个人读不到，这一行就整个不给，跟答案一样。</li>
 </ul>
 <h3 id="knowledge-onboarding--接入维护任务周期-lint-与判断端口">接入维护任务、周期 Lint 与判断端口</h3>

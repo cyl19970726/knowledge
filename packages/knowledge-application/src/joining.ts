@@ -79,8 +79,8 @@ const sourcesOf=(claims:readonly Claim[])=>new Set(claims.flatMap(claim=>grounds
 
 // ---------------------------------------------------------------- piece by piece
 
-/** What somebody counts who speaks of the claims themselves: 两个数, 三处. A few of them, and no figure. */
-const OF_CLAIMS=/^[一两二三四五六]\s*[个份句处家条种头边地样者]?$/u;
+/** What somebody counts who speaks of the claims themselves: 两个数, 三处, 两座码头. A few of them, and no figure: 两年, 三成, 五倍 and 2 号 are held against what they say. */
+const OF_CLAIMS=/^[一两二三四五六]\s*[^\p{N}\s年月日天周季岁小时分秒成倍折半元角亿万千百十点号%]?$/u;
 type Thing=JoinWritten['things'][number];type Line=JoinWritten['lines'][number];type JoinedSentence=JoinWritten['sentences'][number];
 export type JoinPiece={key:string;called:string;on:readonly number[]}&({kind:'thing';it:Thing}|{kind:'line';it:Line}|{kind:'sentence';it:JoinedSentence});
 export interface JoinFault {key:string;called:string;why:string}
@@ -102,7 +102,9 @@ export function joinMended(first:JoinWritten,faults:readonly JoinFault[],second:
   const lines=[...left.lines,...again(second.lines,lineOf,new Set(first.lines.map(line=>lineOf(line).key)))],touched=new Set(lines.flatMap(({from,to})=>[from,to]));
   // A note that nobody could put right goes, and the thing stays: the lines at it are no worse for that.
   const named=new Map([...first.things.map(thing=>bad.has(thingOf(thing).key)?{...thing,note:null,from:[]}:thing),...again(second.things,thingOf,new Set(first.things.map(thing=>thingOf(thing).key)))].map(thing=>[thing.name,thing])),oldOf=new Map(first.sentences.map(({place,old})=>[place,old]));
-  return {lines,things:[...touched].flatMap(name=>named.get(name)??[]),sentences:[...left.sentences,...again(second.sentences,sentenceOf,new Set(first.sentences.map(item=>sentenceOf(item).key))).map(item=>({...item,old:item.old??oldOf.get(item.place)??null}))].sort((a,b)=>a.place-b.place)};
+  // Nor does one put right take the place that a good one, which nobody sent back, already has.
+  const held=new Set(left.sentences.flatMap(({old})=>old??[])),placed=(old:string|null)=>old!==null&&held.has(old)?null:old;
+  return {lines,things:[...touched].flatMap(name=>named.get(name)??[]),sentences:[...left.sentences,...again(second.sentences,sentenceOf,new Set(first.sentences.map(item=>sentenceOf(item).key))).map(item=>({...item,old:placed(item.old??oldOf.get(item.place)??null)}))].sort((a,b)=>a.place-b.place)};
 }
 
 // ---------------------------------------------------------------- writing it
@@ -132,9 +134,12 @@ export function fitJoin(said:JoinWritten,{claims,earlier}:Pick<JoinAsked,'claims
   for(const item of sentences){const {because,text,inferred,careful,fallsIf,old}=item,from=sourcesOf(because.map(n=>given.get(n)!.claim)),more=[inferred,careful,fallsIf].filter(part=>part!==null),lost=lostIn([inferred,careful].filter(part=>part!==null),because).filter(number=>!OF_CLAIMS.test(number)),bare=uncounted(because);
     // Whoever says the same as before without saying so means the same sentence.
     item.old=earlier.find(({label,claim})=>!taken.has(label)&&(old===null?claim.text===text:label===old))?.label??null;if(item.old!==null)taken.add(item.old);
+    // What held it up fell, so it cannot stand on something else without a word of it changed: the ledger would not know what for.
+    const was=earlier.find(({label})=>label===item.old),why=was?.claim.reasoning,unchanged=was?.fell===true&&was.claim.text===text&&why?.inferred===inferred&&why.careful===careful&&why.fallsIf===fallsIf;
     fault(sentenceOf(item),[...unknown(said.sentences.find(({place})=>place===item.place)!.because),...text?against(text,CHAIN_CHARS.sentence,because):['没写'],...from.size<2?['靠的是同一份原件，单看它就看得出来，不算串起来']:[],
       ...fallsIf?[]:['没写再找到什么它就倒'],...more.some(part=>charsIn(part)>CHAIN_CHARS.reasoning)?[`“推的”“当心”“怎么算倒”每样最多 ${CHAIN_CHARS.reasoning} 个字`]:[],...more.some(part=>ADDRESS.test(part))?['里头有网址']:[],...lost.length?[`“推的”“当心”里这几个数，它靠的判断里没有：${lost.join('、')}`]:[],
       ...disputed(because),...bare.length?[`${bare.join('、')} 号没说是怎么数的，不能拿来撑一句`]:[],...tellsMore(because)?['有人读得到它靠的这几号，却读不到给你看的别的判断，会漏出去。换几号靠，不然就不交']:[],
+      ...unchanged?['它原来靠的倒了，话却一个字没变：照现在靠的，把“推的”“当心”“怎么算倒”重写']:[],
       ...old===null||item.old===old?[]:[earlier.some(({label})=>label===old)?`${old}前头已经有一句顶了`:`以前的句子里没有${old}`]]);}
   const many=(items:readonly {key:string;called:string}[],most:number,what:string)=>{for(const piece of items.slice(most))fault(piece,[`最多 ${most} ${what}，多了`]);};
   many(lines.map(lineOf),CHAIN_MAX.lines,'条线');many(sentences.map(sentenceOf),CHAIN_MAX.sentences,'句');
