@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CONTRACT_VERSION } from '../src/index.js';
-import { AnswerSchema, CONTRACT_VERSION_V2, ConclusionRowSchema, ConclusionSchema, ConclusionsRequestSchema, countIndependent, ClaimDraftSchema, ClaimSchema, DEFAULT_RULES, DriverMapSchema, EnvelopeV2Schema, PageDraftSchema, PageSchema, PutBackRequestSchema, QuestionDraftSchema, QuestionSchema, RoundSchema, PutBackResultSchema, ReadDraftResultSchema, ReadSourceRequestSchema, RulesSchema, SearchResultSchema, SourceSchema, StateChangeSchema, TakeQuestionResultSchema, UnfinishedSchema, V2_PORTS, claimsToReview, confidenceOf, driveIsBacked, isComparable, latestSame, saysTheSame, saysTheSameAgainstMore, saysTheSameWithLess, uncertaintyOf, type Backing, type Claim, type PageDraft } from '../src/v2/index.js';
+import { AnswerSchema, CONTRACT_VERSION_V2, ChainRowSchema, ChainSchema, ConclusionRowSchema, ConclusionSchema, ConclusionsRequestSchema, countIndependent, ClaimDraftSchema, ClaimSchema, DEFAULT_RULES, DriverMapSchema, EnvelopeV2Schema, PageDraftSchema, PageSchema, PutBackRequestSchema, QuestionDraftSchema, QuestionSchema, RoundSchema, PutBackResultSchema, ReadDraftResultSchema, ReadSourceRequestSchema, RulesSchema, SearchResultSchema, SourceSchema, StateChangeSchema, TakeQuestionResultSchema, UnfinishedSchema, V2_PORTS, claimsToReview, confidenceOf, driveIsBacked, isComparable, latestSame, saysTheSame, saysTheSameAgainstMore, saysTheSameWithLess, uncertaintyOf, type Backing, type Claim, type PageDraft } from '../src/v2/index.js';
 import { SYNTHETIC_NOTICE, createDemo } from '../src/v2/demo.js';
 
 const demo = createDemo();
@@ -420,8 +420,27 @@ test('a sentence names what it leans on, and a question without one what comes c
   assert.deepEqual([{ questionIds: [] }, { questionIds: [row.questionId], limit: 1 }, { questionIds: Array.from({ length: 101 }, () => row.questionId) }, { questionIds: [row.questionId], asOf: demo.now }].map(item => ok(ConclusionsRequestSchema, item)), [false, false, false, true]);
 });
 
+test('a chain runs one way between things that stand on a line, and each step names what it leans on', () => {
+  const [a, b, c] = demo.claims.map(({ id, version }) => ({ id, version })), by = demo.claims[0]!.proposedBy;
+  const thing = (id: string, over: object = {}) => ({ id, name: `thing ${id}`, note: null, from: [], ...over }), line = (from: string, to: string, over: object = {}) => ({ from, to, direction: 'pushes', because: [a], said: true, ...over });
+  const row = { questionId: demo.questions[0]!.id, things: [thing('t1', { note: '12 of 40', from: [b] }), thing('t2'), thing('t3')], lines: [line('t1', 't2'), line('t2', 't3', { direction: 'holds_back', said: false }), line('t1', 't3')], sentences: [c], round: 1, by, reviewedBy: by };
+  assert.deepEqual([row, { ...row, sentences: [] }, { ...row, things: [], lines: [] }, { ...row, reviewedBy: null }].map(item => ok(ChainRowSchema, item)), [true, true, true, true], 'a line or a sentence is enough');
+  for (const [what, wrong] of Object.entries({
+    'nothing at all': { ...row, things: [], lines: [], sentences: [] }, 'a ring': { ...row, lines: [...row.lines, line('t3', 't1')] }, 'a step to itself': { ...row, lines: [...row.lines, line('t2', 't2')] }, 'the same step twice': { ...row, lines: [...row.lines, line('t1', 't2', { said: false })] },
+    'a thing on no line': { ...row, things: [...row.things, thing('t4')] }, 'a line to nowhere': { ...row, lines: [...row.lines, line('t1', 't9')] }, 'one name twice': { ...row, things: [row.things[0], thing('t2', { name: 'thing t3' }), row.things[2]] }, 'one id twice': { ...row, things: [...row.things, thing('t3', { name: 'other' })] },
+    'a step that leans on nothing': { ...row, lines: [line('t1', 't2', { because: [] }), ...row.lines.slice(1)] }, 'a note out of nothing': { ...row, things: [thing('t1', { note: 'x' }), ...row.things.slice(1)] }, 'claims under no note': { ...row, things: [thing('t1', { from: [a] }), ...row.things.slice(1)] },
+    'a sentence twice': { ...row, sentences: [c, c] }, 'a weight before anybody reads it': { ...row, lines: row.lines.map(item => ({ ...item, weight: 1 })) },
+  })) assert.equal(ok(ChainRowSchema, wrong), false, what);
+  const read = { ...row, lines: row.lines.map(item => ({ ...item, weight: 2 })), at: demo.now, needsReview: false };
+  assert.deepEqual([read, { ...read, things: [], lines: [], sentences: [], needsReview: true }, { ...read, lines: row.lines }].map(item => ok(ChainSchema, item)), [true, true, false], 'all that it leaned on may have fallen since');
+  // What it took to get there stands beside an explanation, and beside nothing else; and it is part of what the claim says.
+  const reasoning = { inferred: null, careful: 'other years', fallsIf: 'a count of the same year' }, explained = claim('explanation');
+  assert.deepEqual([{ ...explained, reasoning }, { ...explained, reasoning: { ...reasoning, fallsIf: '' } }, { ...claim('drives'), reasoning }].map(item => ok(ClaimSchema, item)), [true, false, false]);
+  assert.deepEqual([saysTheSame({ ...explained, reasoning }, explained), saysTheSame({ ...explained, reasoning }, { ...explained, reasoning: { ...reasoning } })], [false, true]);
+});
+
 test('every port has its own path and tool name', () => {
   const ports = Object.values(V2_PORTS);
-  assert.deepEqual(ports.map(port => port.tool), ['ask', 'read_page', 'put_back', 'put_question', 'take_question', 'read_source', 'search', 'read_draft', 'map', 'conclusions', 'rounds', 'claims', 'questions', 'changes', 'pages', 'sources']);
+  assert.deepEqual(ports.map(port => port.tool), ['ask', 'read_page', 'put_back', 'put_question', 'take_question', 'read_source', 'search', 'read_draft', 'map', 'conclusions', 'chains', 'rounds', 'claims', 'questions', 'changes', 'pages', 'sources']);
   assert.equal(new Set(ports.map(port => port.path)).size, ports.length);
 });

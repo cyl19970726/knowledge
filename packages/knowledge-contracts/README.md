@@ -10,7 +10,7 @@ The schemas bound text, arrays, cursors, bytes and graph depth. The application 
 
 ## Contract v2 (`@commerce/knowledge-contracts/v2`)
 
-v2 names five things: question, source, claim, page and rules. It adds the five ports (`ask`, `read_page`, `put_back`, `put_question`, `take_question`), eleven reads (`read_source`, `search`, `read_draft`, `map`, `conclusions`, `rounds`, `claims`, `questions`, `changes`, `pages`, `sources`) and pure functions that both the server and the browser can call, above all `buildDriverMap`, `confidenceOf` and `claimsToReview`. **These are types and algorithms. A server opens the ports one by one**, see `docs/knowledge/integration.md`, and v1 keeps its version, shapes and stored values.
+v2 names five things: question, source, claim, page and rules. It adds the five ports (`ask`, `read_page`, `put_back`, `put_question`, `take_question`), twelve reads (`read_source`, `search`, `read_draft`, `map`, `conclusions`, `chains`, `rounds`, `claims`, `questions`, `changes`, `pages`, `sources`) and pure functions that both the server and the browser can call, above all `buildDriverMap`, `confidenceOf` and `claimsToReview`. **These are types and algorithms. A server opens the ports one by one**, see `docs/knowledge/integration.md`, and v1 keeps its version, shapes and stored values.
 
 - A frozen claim or page holds only what its author wrote. `independent`, `confidence`, `state`, source features and passages are computed, appear only in the read shapes, and can be recomputed without publishing a new version.
 - A page leans on an exact claim version, never on a whole page. A sentence without a passage or a claim is refused.

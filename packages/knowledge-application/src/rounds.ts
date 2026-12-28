@@ -6,6 +6,7 @@ import type {ReadContext} from './index.ts';
 import type {OnStored,PutBackJob} from './library-sources.ts';
 import {LANE_ORDER,type AskedFor} from './questions.ts';
 import {createConcluder,notConcluded,type Concluded,type ConclusionToWrite} from './concluding.ts';
+import {createJoiner,notJoined,type Joined,type JoinToDo} from './joining.ts';
 import {createPlacer,type PlacedRow,type PlacesToFill} from './placing.ts';
 import {CALLS_PER_PART,partsOf,type ClaimModels,type DigestNote,type DigestResult,type NamedSubmission,type createSourceDigest} from './source-digest.ts';
 import type {SourceFeaturePort} from './source-features.ts';
@@ -65,6 +66,8 @@ export interface DigestTask {round:number;job:string;sourceRef:KnowledgeRef;purp
   attempt:number;questions:AskedFor[]}
 /** One question that the round at its end has something to say about, and what the calls for it are counted under. */
 export interface ConclusionTask extends ConclusionToWrite,Pick<DigestTask,'round'|'job'|'part'|'lane'|'attempt'> {/** Each time it is given out it is another one, and only the last may be handed in, and once. */ turn:string}
+/** One topic whose claims are to be put side by side, before anybody says what it comes down to. */
+export interface JoinTask extends JoinToDo,Pick<DigestTask,'round'|'job'|'part'|'lane'|'attempt'> {/** As for a sentence. */ turn:string}
 /** Why a part goes back: `later` once the models can be asked again, `again` because this attempt came to nothing, `never` because no other one would do better. */
 export type GiveBack='later'|'again'|'never';
 /** One round at a time in each space. Every write is one transaction, so whoever stops halfway loses at most one part. With the end of a round, some of what its writers left open becomes questions. */
@@ -101,6 +104,13 @@ export interface RoundPort {
    * once this attempt no longer has the part, so it can be said late.
    */
   giveBack(context:ReadContext,task:DigestTask,why:GiveBack,reason:string,options?:{endRound:boolean}):Promise<void>;
+  /**
+   * To be asked first of all, before `toConclude`: the topic that this round puts together, once every source is worked through that anybody handed in. Null until then, where nothing is new under any topic, and where the calls that are left
+   * would not do for this and for the sentences after it. Given out once in a round.
+   */
+  toJoin(context:ReadContext):Promise<JoinTask|null>;
+  /** The chain and its new sentences, or why there is none: all of it or nothing. A sentence that the gate turns away is left out. `stopped` as for a sentence. */
+  join(context:ReadContext,task:JoinTask,joined:Joined,stopped?:boolean):Promise<void>;
   /**
    * To be asked before `next`: once the open round has nothing left that it may do, what it still has to write about, first the question of a person and then one under it. Null until then, and where there is nothing new to say.
    * Each of the two is given out once in a round, whatever becomes of it.
@@ -140,7 +150,7 @@ const reasonOf=(error:unknown)=>(error instanceof KnowledgeError?`${error.code}:
 export function createRoundRunner(options:{port:RoundPort;digest:ReturnType<typeof createSourceDigest>;features:Pick<SourceFeaturePort,'readSource'>;
   mayShare:(source:Source)=>boolean;models:LibraryModels;writer:Omit<CapabilityContext,'purpose'|'scope'>;reviewer:Actor;scopes:readonly Scope[];
   now:()=>Date;rules?:Rules;report?:(message:string)=>void;realNow?:()=>number}){
-  const {port,digest,features,mayShare,models,writer,reviewer,scopes,now,rules=DEFAULT_RULES,report=()=>undefined,realNow=Date.now}=options,{limits}=rules,placeArrows=createPlacer({features,mayShare}),conclude=createConcluder({features,mayShare});
+  const {port,digest,features,mayShare,models,writer,reviewer,scopes,now,rules=DEFAULT_RULES,report=()=>undefined,realNow=Date.now}=options,{limits}=rules,placeArrows=createPlacer({features,mayShare}),conclude=createConcluder({features,mayShare}),join=createJoiner({features,mayShare});
   // A round that has not enough calls for one part could never do anything, and neither could the next.
   if(limits.modelCallsPerRound<CALLS_PER_PART)throw new Error(`A round needs at least ${CALLS_PER_PART} model calls`);
   const stopping=new AbortController(),working=new Map<string,Promise<void>>(),again=new Set<string>(),pauses=new Map<string,{failures:number;until:number}>();
@@ -177,8 +187,20 @@ export function createRoundRunner(options:{port:RoundPort;digest:ReturnType<type
     if(!part)return {last,submissions:[],notes:[],unknowns:[],unfinished:false};
     return {last,...await digest({writer:context,reviewer,models,source,part,first:task.part===0,questions:task.questions,now:now(),operation:operationOf(task)})};
   }
+  /** Puts side by side what stands under a topic, so that what is said of it after that can lean on it. What comes to nothing is left to the next round, as with a sentence. True where nothing more is to be asked now. */
+  async function putTogether(context:ReadContext,halt:AbortSignal,lost:AbortSignal,{answered,rest}:{answered():void;rest():void}):Promise<boolean>{
+    const task=halt.aborted?null:await port.toJoin(context);if(!task)return false;
+    try{const joined=await join({writer:{...writer,...context},reviewer,models:modelsFor(context.scope,task,halt),toDo:task});halt.throwIfAborted();await port.join(context,task,joined);answered();return false;}
+    catch(error){
+      if(lost.aborted)return true;
+      const {question:{id}}=task,why=halt.aborted?STOPPED:reasonOf(error),unasked=howToGiveBack(error)==='later';if(!halt.aborted)report(`Putting together what stands under ${id} came to nothing: ${why}`);
+      await port.join(context,task,{row:null,submissions:[],notes:[notJoined(id,`没串成，下一圈再串：${why}`)],failed:true,unasked:unasked||halt.aborted},halt.aborted);
+      if(unasked&&!halt.aborted)rest();return unasked||halt.aborted;
+    }
+  }
   /** What a round that is about to end has to say. No source waits for it and no round fails over it: what comes to nothing is left to the next round. */
   async function sayWhatItComesTo(context:ReadContext,halt:AbortSignal,lost:AbortSignal,{answered,rest}:{answered():void;rest():void}):Promise<void>{
+    if(await putTogether(context,halt,lost,{answered,rest}))return;
     for(let task=halt.aborted?null:await port.toConclude(context);task;task=await port.toConclude(context)){
       const {question:{id}}=task;
       try{const said=await conclude({writer:{...writer,...context},reviewer,models:modelsFor(context.scope,task,halt),toWrite:task});halt.throwIfAborted();await port.conclude(context,task,said);answered();}

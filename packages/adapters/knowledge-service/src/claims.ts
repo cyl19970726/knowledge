@@ -31,6 +31,9 @@ export async function migrateClaims(pool:Pool):Promise<void>{
     CREATE TABLE IF NOT EXISTS ccl_knowledge_conclusions(
       project_id text NOT NULL,space_id text NOT NULL,seq bigint GENERATED ALWAYS AS IDENTITY,at timestamptz NOT NULL,question_id text NOT NULL,conclusion jsonb NOT NULL,shown jsonb NOT NULL,PRIMARY KEY(project_id,space_id,seq));
     CREATE INDEX IF NOT EXISTS ccl_conclusions_question ON ccl_knowledge_conclusions(project_id,space_id,question_id,seq);
+    CREATE TABLE IF NOT EXISTS ccl_knowledge_chains(
+      project_id text NOT NULL,space_id text NOT NULL,seq bigint GENERATED ALWAYS AS IDENTITY,at timestamptz NOT NULL,round integer NOT NULL,question_id text NOT NULL,chain jsonb,failed boolean NOT NULL,shown jsonb NOT NULL,PRIMARY KEY(project_id,space_id,seq));
+    CREATE INDEX IF NOT EXISTS ccl_chains_question ON ccl_knowledge_chains(project_id,space_id,question_id,seq);
     CREATE OR REPLACE FUNCTION ccl_claims_reject_mutation() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'Published claims are frozen and their changes append only'; END; $$;
     DROP TRIGGER IF EXISTS ccl_claims_immutable ON ccl_knowledge_claims;
     CREATE TRIGGER ccl_claims_immutable BEFORE UPDATE OR DELETE ON ccl_knowledge_claims FOR EACH ROW EXECUTE FUNCTION ccl_claims_reject_mutation();
@@ -39,8 +42,10 @@ export async function migrateClaims(pool:Pool):Promise<void>{
     DROP TRIGGER IF EXISTS ccl_placements_immutable ON ccl_knowledge_placements;
     CREATE TRIGGER ccl_placements_immutable BEFORE UPDATE OR DELETE ON ccl_knowledge_placements FOR EACH ROW EXECUTE FUNCTION ccl_claims_reject_mutation();
     DROP TRIGGER IF EXISTS ccl_conclusions_immutable ON ccl_knowledge_conclusions;
-    CREATE TRIGGER ccl_conclusions_immutable BEFORE UPDATE OR DELETE ON ccl_knowledge_conclusions FOR EACH ROW EXECUTE FUNCTION ccl_claims_reject_mutation()`);
-  await installCapabilityWriterGuards(pool,['ccl_knowledge_claims','ccl_knowledge_claim_changes','ccl_knowledge_placements','ccl_knowledge_conclusions','ccl_knowledge_renames']);
+    CREATE TRIGGER ccl_conclusions_immutable BEFORE UPDATE OR DELETE ON ccl_knowledge_conclusions FOR EACH ROW EXECUTE FUNCTION ccl_claims_reject_mutation();
+    DROP TRIGGER IF EXISTS ccl_chains_immutable ON ccl_knowledge_chains;
+    CREATE TRIGGER ccl_chains_immutable BEFORE UPDATE OR DELETE ON ccl_knowledge_chains FOR EACH ROW EXECUTE FUNCTION ccl_claims_reject_mutation()`);
+  await installCapabilityWriterGuards(pool,['ccl_knowledge_claims','ccl_knowledge_claim_changes','ccl_knowledge_placements','ccl_knowledge_conclusions','ccl_knowledge_chains','ccl_knowledge_renames']);
 }
 export function scoped(context:ReadContext):[string,string]{
   const {scope,principal}=context;
@@ -82,8 +87,9 @@ export const tookDown=async(client:Queryable,args:readonly string[],{asOf=null}:
   WHERE x.project_id=$1 AND x.space_id=$2 AND x.standing->>'state'='needs_review' AND x.because IS NOT NULL AND ($3::timestamptz IS NULL OR x.at<=$3::timestamptz) AND NOT EXISTS(SELECT 1 FROM ccl_knowledge_claim_changes y
     WHERE y.project_id=$1 AND y.space_id=$2 AND y.claim_id=x.claim_id AND y.claim_version=x.claim_version AND y.seq>x.seq AND y.standing->>'state'<>'needs_review' AND ($3::timestamptz IS NULL OR y.at<=$3::timestamptz))`,[...args,asOf])).rows.map(row=>row.key));
 /** This time, but never before the last row: a clock that was set back would otherwise change what an earlier moment looked like. */
-export async function momentOf(client:PoolClient,context:ReadContext,now:Date):Promise<Date>{
-  const last=(await client.query<{at:Date|null}>(`SELECT GREATEST((SELECT max(at) FROM ccl_knowledge_claim_changes WHERE ${here}),(SELECT max(at) FROM ccl_knowledge_placements WHERE ${here}),(SELECT max(at) FROM ccl_knowledge_conclusions WHERE ${here})) AS at`,scoped(context))).rows[0]!.at;
+export const momentOf=(client:PoolClient,context:ReadContext,now:Date)=>momentIn(client,scoped(context),now);
+export async function momentIn(client:Pick<PoolClient,'query'>,args:readonly [string,string],now:Date):Promise<Date>{
+  const last=(await client.query<{at:Date|null}>(`SELECT GREATEST((SELECT max(at) FROM ccl_knowledge_claim_changes WHERE ${here}),(SELECT max(at) FROM ccl_knowledge_placements WHERE ${here}),(SELECT max(at) FROM ccl_knowledge_conclusions WHERE ${here}),(SELECT max(at) FROM ccl_knowledge_chains WHERE ${here})) AS at`,[...args])).rows[0]!.at;
   return new Date(Math.max(now.getTime(),last?.getTime()??0));
 }
 /** The pages of this space lend their names, and so does whatever a source says was renamed, so that one speaker under two names counts as one. */

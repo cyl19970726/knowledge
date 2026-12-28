@@ -4,6 +4,7 @@ import type {Actor,Cite,Claim,ClaimRef,Source} from '@commerce/knowledge-contrac
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {groundsOf,type ClaimSubmission,type WrittenClaim} from './claims.ts';
 import type {ConclusionAsked,ConclusionCheck,ConclusionDraft,ConclusionWritten,SentBack} from './concluding.ts';
+import type {JoinAsked,JoinCheck,JoinPiece,JoinSentBack,JoinWritten} from './joining.ts';
 import type {PlaceLine,PlaceVerdict,PlacesAsked} from './placing.ts';
 import type {AskedFor} from './questions.ts';
 import type {ReadContext} from './index.ts';
@@ -26,7 +27,7 @@ export interface ClaimForReview {id:string;draft:WrittenClaim;supports:string[];
 /** What came back: what can be used of it, what had to be left out, and the model that really answered. */
 export interface Answer<T> {value:T;misfits:readonly Misfit[];model:string}
 interface ToCheck {desk:Desk;claims:readonly ClaimForReview[];show:readonly string[]}
-/** The ten things a model is asked for: six for the claims of one part, the first four of them the writer's and the last two the reviewer's, two for where the arrows of a whole source land, and two for what a question comes down to at the end of a round. Whoever runs a call also counts it. */
+/** The twelve things a model is asked for: six for the claims of one part, the first four of them the writer's and the last two the reviewer's, two for where the arrows of a whole source land, two for what the claims under a topic show only when they are put side by side, and two for what a question comes down to at the end of a round. Whoever runs a call also counts it. */
 export interface ClaimModels {
   read(input:{source:DeskSource;passages:readonly {id:string;text:string}[]}):Promise<Answer<Reading>>;
   propose(input:{desk:Desk;main:string;questions:readonly AskedFor[]}):Promise<Answer<Proposal>>;
@@ -40,6 +41,10 @@ export interface ClaimModels {
   place(input:PlacesAsked):Promise<Answer<PlaceLine[]>>;
   /** By another model than the one that placed them: whether each line holds. */
   checkPlaces(input:PlacesAsked&{lines:readonly PlaceLine[]}):Promise<Answer<PlaceVerdict[]>>;
+  /** How the claims under a topic hang together, and what only several sources at once show. `sentBack`: what was written a moment ago, and which pieces of it are to be written anew. */
+  join(input:JoinAsked&{sentBack:JoinSentBack|null}):Promise<Answer<JoinWritten>>;
+  /** By another model than the one that wrote it: piece by piece, whether it holds. */
+  checkJoin(input:JoinAsked&{pieces:readonly JoinPiece[]}):Promise<Answer<JoinCheck>>;
   /** What the claims under a question come down to. `sentBack`: what was written a moment ago, and which pieces of it are to be written anew. */
   conclude(input:ConclusionAsked&{sentBack:SentBack|null}):Promise<Answer<ConclusionWritten>>;
   /** By another model than the one that wrote it: piece by piece, whether it holds. */
@@ -47,7 +52,7 @@ export interface ClaimModels {
 }
 export interface NamedSubmission extends ClaimSubmission {id:string;made:ClaimRef}
 /** Everything that did not become a claim, and why; and who checked an arrow the second time. Kept for people to look at and never shown to a model again. */
-export interface DigestNote {kind:'void_finding'|'needs_person'|'dropped'|'said_already'|'same_words'|'refused'|'commands_in_source'|'not_in_source'|'compared'|'rechecked'|'too_many'|'misfit'|'unknown'|'same_family'|'not_placed'|'not_concluded'|'conclusion_cut';text:string;detail:unknown}
+export interface DigestNote {kind:'void_finding'|'needs_person'|'dropped'|'said_already'|'same_words'|'refused'|'commands_in_source'|'not_in_source'|'compared'|'rechecked'|'too_many'|'misfit'|'unknown'|'same_family'|'not_placed'|'not_concluded'|'conclusion_cut'|'not_joined'|'join_cut';text:string;detail:unknown}
 export interface DigestResult {submissions:NamedSubmission[];notes:DigestNote[];
   /** What the writer left open. Where the claim it came up with is one the library has, it may become a question. Out of a part with commands in it none does: nobody checks these words, and whoever takes a question acts on them. */
   unknowns:{text:string;claim:ClaimRef|null}[];

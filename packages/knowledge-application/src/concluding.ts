@@ -17,7 +17,7 @@ export const ROUNDS_TO_CONCLUDE=2;
 export const CLAIMS_SHOWN=40;
 /** How long each piece may be, in characters. Punctuation does not count, and a Latin letter or a digit is half a character, as wide as it is. */
 export const CONCLUSION_CHARS={answer:36,title:6,note:14,short:16} as const;
-const charsIn=(text:string)=>[...text.replace(/[\p{P}\p{Z}\s]/gu,'')].reduce((sum,sign)=>sum+(/^[\x21-\x7e]$/u.test(sign)?.5:1),0);
+export const charsIn=(text:string)=>[...text.replace(/[\p{P}\p{Z}\s]/gu,'')].reduce((sum,sign)=>sum+(/^[\x21-\x7e]$/u.test(sign)?.5:1),0);
 
 /** A claim as it stood when it was shown to whoever wrote. */
 export type ShownClaim=ClaimRef&Pick<Claim,'state'>;
@@ -34,7 +34,7 @@ export type ConclusionWritten=z.infer<typeof ConclusionWrittenSchema>;
 /** One line for each piece, by the number that it was shown with. */
 export const ConclusionCheckSchema=z.object({parts:z.array(z.object({part:z.int(),ok:z.boolean(),wrong:z.string().nullable()}))});
 export type ConclusionCheck=z.infer<typeof ConclusionCheckSchema>;
-const whole=<T>(schema:z.ZodType<T>)=>(raw:unknown):{value:T;misfits:Misfit[]}|null=>{const {success,data}=schema.safeParse(raw);return success?{value:data,misfits:[]}:null;};
+export const whole=<T>(schema:z.ZodType<T>)=>(raw:unknown):{value:T;misfits:Misfit[]}|null=>{const {success,data}=schema.safeParse(raw);return success?{value:data,misfits:[]}:null;};
 /** An answer of another shape is of no use, in whatever part of it that is. */
 export const siftConclusion={conclude:whole(ConclusionWrittenSchema),checkConclusion:whole(ConclusionCheckSchema)};
 
@@ -64,7 +64,7 @@ export const heardBy=(readers:readonly string[],its:readonly string[])=>readers.
  * What is written may retell any claim that was shown, so all of them are ones that the same people hear of: those who hear of the most claims here, and among equals the larger circle. The others stay out.
  * Of more than `CLAIMS_SHOWN` those stay that the last sentence names, then those that came in for this very question, then the newest. Others stay then than when that sentence was written, and this alone is nothing new.
  */
-export function conclusionToWrite({question,topicId,claims,cameInFor,under,placements,rows,lastShown,readersOf,tookDown}:{question:Question;/** Whose map its arrows lie on, null where no person asked anything above it. It has columns if it is that topic itself. */ topicId:string|null;
+export function conclusionToWrite({question,topicId,claims,cameInFor,under,placements,rows,lastShown,readersOf,tookDown,atMost=CLAIMS_SHOWN}:{/** So many claims at the most. */ atMost?:number;question:Question;/** Whose map its arrows lie on, null where no person asked anything above it. It has columns if it is that topic itself. */ topicId:string|null;
   /** Every version of every claim, oldest first. */
   claims:readonly Claim[];cameInFor:ReadonlyMap<string,string|null>;under:ReadonlySet<string>;placements:readonly Placement[];
   /** What was written about this question, oldest first. */
@@ -78,7 +78,7 @@ export function conclusionToWrite({question,topicId,claims,cameInFor,under,place
   for(const claim of found){const readers=[...readersOf(claim)].sort(),key=readers.join('\n');circles.set(key,{readers,times:(circles.get(key)?.times??0)+1});}
   const {readers}=[...circles.values()].sort((a,b)=>b.times-a.times||b.readers.length-a.readers.length)[0]!,heard=found.filter(claim=>heardBy(readers,readersOf(claim)));
   const earlier=rows.filter(({shown})=>shown.every(ref=>heardBy(readers,readersOf(ref)))),last=earlier.at(-1)??null,stands=standsBy(claims,tookDown),order=new Map(claims.map((claim,index)=>[claim,index]));
-  const keptFor=(row:ConclusionRow|undefined)=>{const named=new Set(row?namedIn(row).map(ref=>keyOf(stands.now(ref)??ref)):[]),rank=(claim:Claim)=>named.has(keyOf(claim))?0:its(claim)?1:2;return [...heard].sort((a,b)=>rank(a)-rank(b)||order.get(b)!-order.get(a)!).slice(0,CLAIMS_SHOWN).sort((a,b)=>order.get(a)!-order.get(b)!);};
+  const keptFor=(row:ConclusionRow|undefined)=>{const named=new Set(row?namedIn(row).map(ref=>keyOf(stands.now(ref)??ref)):[]),rank=(claim:Claim)=>named.has(keyOf(claim))?0:its(claim)?1:2;return [...heard].sort((a,b)=>rank(a)-rank(b)||order.get(b)!-order.get(a)!).slice(0,atMost).sort((a,b)=>order.get(a)!-order.get(b)!);};
   const shownOf=(some:readonly Claim[])=>some.map(({id,version,state})=>({id,version,state})),kept=keptFor(last?.row),shown=shownOf(kept),same=sameShown(claims);
   if(lastShown&&(same(shown,lastShown)||last&&same(last.shown,lastShown)&&same(shownOf(keptFor(earlier.at(-2)?.row)),lastShown)))return null;
   const placed=topicId===null?()=>null:placementFinder(topicId,placements,claims);
