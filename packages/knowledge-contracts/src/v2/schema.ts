@@ -114,6 +114,16 @@ export const NumberSchema = z.strictObject({ value: z.number().finite(), unit: T
 export const isComparable = (number: z.infer<typeof NumberSchema>): boolean => number.howCounted !== null && !!number.period?.from && !!number.period.to;
 /** "They think …". `saidIn` is the source where they said it, a chat included. */
 export const ViewSchema = z.strictObject({ saidBy: Text(300), saidIn: CiteSchema });
+/** What whoever put several claims together has to own up to. Only an explanation that was written at the end of a round has it. */
+export const ReasoningSchema = z.strictObject({
+  /** The step that none of the claims says. Null when they say all of it. */
+  inferred: Text(500).nullable(),
+  /** Where the claims do not quite match: other places, other years, another way of counting. */
+  careful: Text(500).nullable(),
+  /** What one would have to find for this to fall. */
+  fallsIf: Text(500),
+});
+export type Reasoning = z.infer<typeof ReasoningSchema>;
 /**
  * `was_wrong`: the old one never held. `has_changed`: it held until the world moved on. `more_support`: it says the same with more behind it,
  * so whatever leans on the old one is judged by the new one, see `claimsToReview`. `more_opposition`: it says the same with more against it,
@@ -125,7 +135,7 @@ export const ReplacedWhySchema = z.enum(['was_wrong', 'has_changed', 'more_suppo
 const claimBody = {
   text: Text(),
   kind: ClaimKindSchema,
-  drives: DrivesSchema.optional(), forecast: ForecastSchema.optional(), number: NumberSchema.optional(), view: ViewSchema.optional(),
+  drives: DrivesSchema.optional(), forecast: ForecastSchema.optional(), number: NumberSchema.optional(), view: ViewSchema.optional(), reasoning: ReasoningSchema.optional(),
   times: z.strictObject({
     /** `to` is also null while it is still going on. */
     happened: DaySpanSchema.nullable(),
@@ -143,6 +153,7 @@ type ClaimBody = z.infer<z.ZodObject<typeof claimBody>>;
 function checkClaimBody(claim: ClaimBody, ctx: z.RefinementCtx): void {
   for (const kind of ['drives', 'forecast', 'number', 'view'] as const)
     if ((claim.kind === kind) !== (claim[kind] !== undefined)) issue(ctx, [kind], `Only a ${kind} claim carries ${kind}, and it must`);
+  if (claim.reasoning && claim.kind !== 'explanation') issue(ctx, ['reasoning'], 'Only an explanation carries reasoning');
   const reasoned = claim.kind === 'explanation' || claim.kind === 'forecast';
   if (reasoned && claim.because.length === 0) issue(ctx, ['because'], 'An explanation or a forecast must name the claims it leans on');
   if (!reasoned && claim.kind !== 'view' && claim.supports.length === 0) issue(ctx, ['supports'], 'A claim without a supporting passage cannot be stored');
@@ -163,12 +174,12 @@ function checkClaimBody(claim: ClaimBody, ctx: z.RefinementCtx): void {
 export const ClaimDraftSchema = z.strictObject(claimBody).superRefine(checkClaimBody);
 export type ClaimDraft = z.infer<typeof ClaimDraftSchema>;
 
-const wordsAndCells = ({ text, kind, drives, forecast, number, view, times, angles, scope, because, proposedBy }: ClaimDraft) => {
+const wordsAndCells = ({ text, kind, drives, forecast, number, view, reasoning, times, angles, scope, because, proposedBy }: ClaimDraft) => {
   const end = ({ name, pageRef }: Endpoint) => [name, pageRef?.objectId];
   return JSON.stringify([text, kind,
     drives && [end(drives.from), end(drives.to), drives.direction, drives.weight, drives.statedIn?.map(citeKey)],
     forecast && [forecast.lookAt, forecast.where, forecast.countsAsTrue, forecast.countsAsFalse, forecast.saidBy, forecast.saidOdds, forecast.ourOdds?.value, forecast.ourOdds?.model, proposedBy.principalId, proposedBy.kind, proposedBy.model],
-    number && [number.value, number.unit, number.of, number.period?.from, number.period?.to, number.howCounted], view && [view.saidBy, citeKey(view.saidIn)],
+    number && [number.value, number.unit, number.of, number.period?.from, number.period?.to, number.howCounted], view && [view.saidBy, citeKey(view.saidIn)], reasoning && [reasoning.inferred, reasoning.careful, reasoning.fallsIf],
     times.happened?.from, times.happened?.to, times.due, angles.map(item => item.objectId).sort(), scope, because.map(item => item.id).sort()]);
 };
 const holdsAll = (cites: readonly Cite[], of: readonly Cite[]) => { const held = new Set(cites.map(citeKey)); return of.every(item => held.has(citeKey(item))); };
@@ -449,6 +460,69 @@ export const ConclusionSchema = z.strictObject({
 });
 export type Conclusion = z.infer<typeof ConclusionSchema>;
 
+// ---------------------------------------------------------------- chain
+
+/** In characters, as for a conclusion. */
+export const CHAIN_MAX = Object.freeze({ things: 14, lines: 24, sentences: 6, name: 40, note: 100, because: 10 });
+const ThingIdSchema = z.string().regex(/^t[1-9]\d?$/, 'Expected the id of a thing such as t3');
+const ChainThingSchema = z.strictObject({
+  id: ThingIdSchema,
+  /** What several sources call by different names stands here once, under one short name. */
+  name: Text(CHAIN_MAX.name),
+  /** The most telling thing that the claims say about it. Null where none held up. */
+  note: Text(CHAIN_MAX.note).nullable(),
+  /** The claims that the note is taken from. */
+  from: List(ClaimRefSchema, CHAIN_MAX.because),
+});
+const chainLine = {
+  from: ThingIdSchema, to: ThingIdSchema, direction: z.enum(['pushes', 'holds_back']),
+  /** The claims this step leans on. */
+  because: z.array(ClaimRefSchema).min(1).max(CHAIN_MAX.because),
+  /** One of them says outright that one drives the other. Otherwise somebody put it together from several, and a page has to show that. */
+  said: z.boolean(),
+};
+const ChainLineSchema = z.strictObject(chainLine);
+const chainBody = {
+  questionId: IdSchema,
+  things: List(ChainThingSchema, CHAIN_MAX.things),
+  /** The sentences that only come out of several sources at once, the most telling first. Each is an explanation among the claims. */
+  sentences: List(ClaimRefSchema, CHAIN_MAX.sentences),
+  round: z.int().min(1).max(1_000_000), by: ActorSchema, reviewedBy: ActorSchema.nullable(),
+};
+/** Whether these steps ever lead back to where they came from. */
+export function goesRound(lines: readonly { from: string; to: string }[]): boolean {
+  const left = new Set(lines);
+  for (let before = -1; before !== left.size;) { before = left.size; for (const line of left) if (![...left].some(({ to }) => to === line.from)) left.delete(line); }
+  return left.size > 0;
+}
+const checkChain = (row: { things: readonly { id: string; name: string; note: string | null; from: readonly ClaimRef[] }[]; lines: readonly { from: string; to: string }[]; sentences: readonly ClaimRef[] }, ctx: z.RefinementCtx) => {
+  const ids = new Set(row.things.map(({ id }) => id));
+  if (ids.size !== row.things.length) issue(ctx, ['things'], 'Things must be distinct');
+  if (!distinct(row.things.map(({ name }) => name))) issue(ctx, ['things'], 'No two things have one name');
+  row.things.forEach(({ id, note, from }, index) => {
+    if ((note === null) !== (from.length === 0)) issue(ctx, ['things', index, 'from'], 'A note names the claims it is taken from, and only a note does');
+    if (!row.lines.some(line => line.from === id || line.to === id)) issue(ctx, ['things', index], 'A thing stands on a line, or it is no part of the chain');
+  });
+  if (row.lines.some(({ from, to }) => !ids.has(from) || !ids.has(to))) issue(ctx, ['lines'], 'A line runs between two things of this chain');
+  if (!distinct(row.lines.map(({ from, to }) => `${from} ${to}`))) issue(ctx, ['lines'], 'Two things have one line between them');
+  if (goesRound(row.lines)) issue(ctx, ['lines'], 'A chain runs one way');
+  if (!distinct(row.sentences.map(claimKey))) issue(ctx, ['sentences'], 'Each sentence stands here once');
+};
+/** One row of the ledger of chains: how the claims under a topic hang together, step by step. Rows are only ever added, and the last one of a topic counts. */
+export const ChainRowSchema = z.strictObject({ ...chainBody, lines: List(ChainLineSchema, CHAIN_MAX.lines) }).superRefine((row, ctx) => {
+  checkChain(row, ctx);
+  if (!row.lines.length && !row.sentences.length) issue(ctx, ['lines'], 'A chain without a line and without a sentence says nothing');
+});
+export type ChainRow = z.infer<typeof ChainRowSchema>;
+/** The same as somebody reads it. What leaned on claims that fell since is left out, and so are the things that no line touches any more. */
+export const ChainSchema = z.strictObject({
+  ...chainBody, lines: List(z.strictObject({ ...chainLine, /** How many sources carry this step, three standing for more. */ weight: WeightSchema }), CHAIN_MAX.lines),
+  at: TimestampSchema,
+  /** One of the claims it names fell since it was written. The next round that can puts it together anew. */
+  needsReview: z.boolean(),
+}).superRefine(checkChain);
+export type Chain = z.infer<typeof ChainSchema>;
+
 // ---------------------------------------------------------------- driver map
 
 /** `page:…`, `name:…`, `place:…`, `spot:…` or `question:…`. Long enough for a name whose normalized form grows. */
@@ -519,7 +593,7 @@ export const RoundSchema = z.strictObject({
 }).superRefine((round, ctx) => { if ((round.endedAt === null) !== (round.step !== null)) issue(ctx, ['step'], 'A running round, and only that, has a step'); });
 export type Round = z.infer<typeof RoundSchema>;
 
-// ---------------------------------------------------------------- the five ports, plus eleven reads
+// ---------------------------------------------------------------- the five ports, plus twelve reads
 
 const Purpose = Text(100);
 export const QuestionDraftSchema = z.strictObject({
@@ -621,6 +695,8 @@ export const MapRequestSchema = z.strictObject({ questionId: IdSchema, asOf: Tim
 export const ConclusionsRequestSchema = z.strictObject({ questionIds: z.array(IdSchema).min(1).max(100), asOf: TimestampSchema.optional() });
 /** The latest of each of these questions, in the order they were asked for. A question is missing here while nobody has written one, and just so when it, or a claim that the sentence was written from, is none that the caller may read: then it is the latest one that they may, if any. */
 export const ConclusionsResultSchema = z.strictObject({ conclusions: List(ConclusionSchema, 100) });
+/** The latest of each of these topics, by the same rules as for conclusions. Only what a person asked has one. */
+export const ChainsResultSchema = z.strictObject({ chains: List(ChainSchema, 100) });
 /**
  * Why a stored source has not become claims yet: a model is at it now (`being_done`), it waits its turn in the open round (`in_line`), a later round
  * takes it (`next_round`), the calls or rounds of the day are used up (`day_used_up`), the models cannot be asked and are tried again later
@@ -715,6 +791,7 @@ export const V2_PORTS = Object.freeze({
   readDraft: { tool: 'read_draft', path: '/read-draft', request: ReadDraftRequestSchema, result: ReadDraftResultSchema },
   map: { tool: 'map', path: '/map', request: MapRequestSchema, result: DriverMapSchema },
   conclusions: { tool: 'conclusions', path: '/conclusions', request: ConclusionsRequestSchema, result: ConclusionsResultSchema },
+  chains: { tool: 'chains', path: '/chains', request: ConclusionsRequestSchema, result: ChainsResultSchema },
   rounds: { tool: 'rounds', path: '/rounds', request: RoundsRequestSchema, result: RoundsResultSchema },
   claims: { tool: 'claims', path: '/claims', request: ListRequestSchema, result: ClaimsResultSchema },
   questions: { tool: 'questions', path: '/questions', request: ListRequestSchema, result: QuestionsResultSchema },

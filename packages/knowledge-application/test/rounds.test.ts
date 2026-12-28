@@ -4,7 +4,8 @@ import type {Cost} from '@commerce/knowledge-contracts';
 import {DEFAULT_RULES,type Claim,type Source} from '@commerce/knowledge-contracts/v2';
 import {KnowledgeError} from '@commerce/knowledge-core/types';
 import {ProviderOutputError} from '../src/provider-execution.ts';
-import {RETRY_MINUTES,SPACES_AT_ONCE,createRoundReader,createRoundRunner,howToGiveBack,lanesOpen,limitReached,sumCost,type BeginCall,type ConclusionTask,type DigestTask,type RoundPort} from '../src/rounds.ts';
+import {RETRY_MINUTES,SPACES_AT_ONCE,createRoundReader,createRoundRunner,howToGiveBack,lanesOpen,limitReached,sumCost,type BeginCall,type ConclusionTask,type DigestTask,type JoinTask,type RoundPort} from '../src/rounds.ts';
+import type {Joined} from '../src/joining.ts';
 import type {Concluded} from '../src/concluding.ts';
 import type {PlacedRow,PlacesToFill} from '../src/placing.ts';
 import {CALLS_PER_PART,PART_CHARS} from '../src/source-digest.ts';
@@ -45,13 +46,13 @@ test('what a failure says about the source, if anything',()=>{
 const NOTHING={rounds:[],unfinished:{count:0,items:[]}};
 /** A port that hands out the given parts, and a digest that does what it is told. */
 function runner(jobs:{texts?:string[];question?:string}[],digest:(input:{begin:BeginCall;part:string;first:boolean;operation:string})=>Promise<void>=async()=>undefined,over:{closed?:boolean;purposes?:string[];perRound?:number;unfinished?:(part:string)=>boolean;toFill?:PlacesToFill;models?:(begin:BeginCall)=>object;/** No source is waiting. */ toWrite?:boolean}={}){
-  let closing=async():Promise<void>=>undefined;const log:string[]=[],reports:string[]=[],time={at:0},state={placed:[] as PlacedRow[],begun:[] as string[],ended:[] as unknown[],toConclude:[] as ConclusionTask[],said:[] as Concluded[],stopped:[] as boolean[],lost:new AbortController(),look:():void=>undefined};
+  let closing=async():Promise<void>=>undefined;const log:string[]=[],reports:string[]=[],time={at:0},state={placed:[] as PlacedRow[],begun:[] as string[],ended:[] as unknown[],toConclude:[] as ConclusionTask[],said:[] as Concluded[],stopped:[] as boolean[],toJoin:[] as JoinTask[],joined:[] as (Joined&{stopped:boolean})[],lost:new AbortController(),look:():void=>undefined};
   const texts=(index:number)=>jobs[index]?.texts??['合成的一段'],left=jobs.map((_,index)=>({index,part:0,attempt:0}));
   const source=(index:number)=>({title:null,features:{publisher:null},passages:texts(index).map((text,at)=>({id:`p${at+1}`,text}))}) as unknown as Source;
   const port:RoundPort={
     async enqueue(_context,stored){left.push({index:Number(stored.sourceRef.objectId),part:0,attempt:0});return {id:stored.sourceRef.objectId,state:'queued'};},
     async open(){log.push('open');return !over.toWrite;},
-    async openToConclude(){const due=state.toConclude.length>0;log.push(`write ${due}`);return due;},
+    async openToConclude(){const due=state.toConclude.length+state.toJoin.length>0;log.push(`write ${due}`);return due;},
     async alone(_scope,run){log.push('alone');state.lost=new AbortController();await run(state.lost.signal,async()=>state.look());await closing();return true;},
     async next(){const next=left[0];if(!next){log.push('done');return null;}next.attempt++;
       return {round:1,job:`j${next.index}`,sourceRef:{...scope,domain:'source',objectId:String(next.index),versionId:'v',contentDigest:null},purpose,lane:'person',part:next.part,attempt:next.attempt,questions:[]} satisfies DigestTask;},
@@ -60,6 +61,8 @@ function runner(jobs:{texts?:string[];question?:string}[],digest:(input:{begin:B
     async finish(_context,task,{last,submissions,notes,unfinished}){log.push(`${unfinished?'unfinished':'finish'} ${task.job}/${task.part}${last?' last':''}${submissions.length?` claims:${submissions.length}`:''}${notes.length?` ${notes.map(note=>`${note.kind}:${note.text}`)}`:''}`);
       if(last&&!unfinished&&over.toFill)return over.toFill;if(last||unfinished)left.shift();else Object.assign(left[0]!,{part:task.part+1,attempt:0});return null;},
     async place(_context,task,{rows,notes}){log.push(`place ${task.job}/${task.part}#${task.attempt}${notes.length?` ${notes.map(note=>note.kind)}`:''}`);state.placed.push(...rows);left.shift();},
+    async toJoin(){return left.length?null:state.toJoin.shift()??null;},
+    async join(_context,task,joined,stopped=false){log.push(`join ${task.job}${joined.row?` ${joined.row.lines.length} lines`:''}${joined.notes.length?` ${joined.notes.map(note=>note.text)}`:''}`);state.joined.push({...joined,stopped});},
     async toConclude(){return left.length?null:state.toConclude.shift()??null;},
     async conclude(_context,task,said,stopped){state.stopped.push(stopped??false);log.push(`conclude ${task.job}${said.row?` ${said.row.text}`:''}${said.notes.length?` ${said.notes.map(note=>note.text)}`:''}`);state.said.push(said);},
     async giveBack(_scope,task,why,reason,options){log.push(`${why} ${task.job}/${task.part}#${task.attempt}${options?.endRound?' end':''}`);if(why==='never'||why==='again'&&task.attempt>1)left.shift();assert.ok(reason);},
@@ -165,6 +168,19 @@ test('a sentence alone opens a round where no source waits, and models that coul
   assert.deepEqual([await tick(second-1),down=false,await tick(1)],[[],false,['open','write true','alone','conclude conclusion:q1 有些晚了。','done']]);down=true;assert.equal((await tick(0)).length,5,'and once it went well there is no pause left');assert.deepEqual([await tick(first-1),(await tick(1)).length],[[],5],'nor any count of them');down=false;await tick(second);
   state.toConclude.length=0;const from=log.length;await round.tick();await round.idle();assert.deepEqual(log.slice(from),['open','write false']);
 });
+test('a topic is put together before anybody says what it comes down to, and what goes wrong with that holds the sentences up only where no model can be asked',async()=>{
+  const claims=Array.from({length:6},(_,index)=>({claim:{id:`c${index}`,version:'v1',text:`第 ${index} 处码头晚了`,kind:'fact',scope:null,state:'standing',confidence:'low',times:{published:null},supports:[{sourceRef:{objectId:String(index),versionId:'v'},passage:'p1'}],opposes:[],because:[]} as unknown as Claim,place:null}));
+  const shared={claims,round:1,part:0,attempt:3,lane:'person' as const,shown:[],before:null},question=(id:string)=>({id,text:'合成的题？',about:[],from:'person'}) as never,join=():JoinTask=>({...shared,question:question('q1'),earlier:[],job:'conclusion:joining:q1',turn:'j1'}),say=():ConclusionTask=>({...shared,claims:claims.slice(0,1),question:question('q1'),withColumns:false,job:'conclusion:q1',turn:'t1'});
+  const operations:string[]=[],answers={join:{things:[{name:'缺人',note:null,from:[]},{name:'码头晚了',note:null,from:[]}],lines:[{from:'缺人',to:'码头晚了',direction:'pushes',because:[1,2],said:false}],sentences:[]},checkJoin:{parts:[{part:1,ok:true,wrong:null}]},conclude:{answer:'有些晚了。',because:[1],columns:[],nearest:[]},checkConclusion:{parts:[{part:1,ok:true,wrong:null}]}};
+  const work=async(answer:(step:string)=>void=()=>undefined)=>{const made=runner([{}],undefined,{models:begin=>Object.fromEntries(Object.entries(answers).map(([step,value])=>[step,async()=>{const {call,end}=await begin({step:step as keyof typeof answers,model:'m'});operations.push(call.operationId);answer(step);await end({cost:cost(),modelReturned:'m'});return {value,misfits:[],model:`${step}-back`};}]))});
+    made.state.toJoin.push(join());made.state.toConclude.push(say());return made;},run=async(...given:Parameters<typeof work>)=>{const made=await work(...given);await made.round.tick();await made.round.idle();return made;};
+  const good=await run();assert.deepEqual([good.log.slice(3),operations],[['join conclusion:joining:q1 1 lines','conclude conclusion:q1 有些晚了。','done'],['conclusion:joining:q1/0/3/1','conclusion:joining:q1/0/3/2','conclusion:q1/0/3/1','conclusion:q1/0/3/2']]);
+  const lost=(code:string)=>`join conclusion:joining:q1 没串成，下一圈再串：${code}`;
+  for(const [code,both] of [['PROVIDER_OUTPUT_INVALID',true],['MODEL_RATE_LIMITED',false]] as const){const {log,state:{joined:[one]},reports}=await run(step=>{if(step==='join')throw failed(code);});
+    assert.deepEqual([log.slice(3),one!.failed,one!.unasked,one!.row,reports.length],[[lost(`${code}: synthetic`),...both?['conclude conclusion:q1 有些晚了。']:[],'done'],true,!both,null,1],code);assert.match(reports[0]!,/^Putting together what stands under q1 came to nothing: /);}
+  let stop!:()=>Promise<void>;const stopped=await work(()=>{void stop();});stop=()=>stopped.round.stop();await stopped.round.tick();await stopped.round.idle();assert.deepEqual([stopped.log.slice(3),stopped.state.joined.map(({stopped,unasked})=>[stopped,unasked])],[[lost('SERVICE_STOPPED: The service was stopped'),'done'],[[true,true]]]);
+  const gone=await work(()=>{gone.state.lost.abort();});await gone.round.tick();await gone.round.idle();assert.deepEqual([gone.log.slice(3),gone.reports],[[],[]]);
+});
 test('a round whose service stops before anybody was asked what it comes down to stays open for that',async()=>{
   const {round,log}=runner([{}],async()=>{void round.stop();});await round.tick();await round.idle();assert.deepEqual(log,['open','alone','finish j0/0 last']);
 });
@@ -172,7 +188,7 @@ test('three spaces at most are worked in at once, and after each part the next o
   const names=['a','b','c','d','e'],spaces=names.map(spaceId=>({...scope,spaceId})),left=new Map(names.map(name=>[name,3])),done:string[]=[],turn=()=>new Promise(resolve=>setTimeout(resolve,2));let inside=0,most=0,begun=0;
   const port={open:async()=>true,async alone(_scope:unknown,run:(lost:AbortSignal,look:()=>Promise<void>)=>Promise<void>){most=Math.max(most,++inside);begun++;try{await run(new AbortController().signal,async()=>undefined);}finally{inside--;}return true;},
     next:async({scope:{spaceId}}:{scope:{spaceId:string}})=>left.get(spaceId)?{round:1,job:spaceId,sourceRef:{...scope,spaceId,domain:'source',objectId:'0',versionId:'v',contentDigest:null},purpose,lane:'self',part:0,attempt:1,questions:[]}:null,
-    async finish({scope:{spaceId}}:{scope:{spaceId:string}}){left.set(spaceId,left.get(spaceId)!-1);done.push(spaceId);return null;},async giveBack(){},async toConclude(){return null;}} as unknown as RoundPort;
+    async finish({scope:{spaceId}}:{scope:{spaceId:string}}){left.set(spaceId,left.get(spaceId)!-1);done.push(spaceId);return null;},async giveBack(){},async toJoin(){return null;},async toConclude(){return null;}} as unknown as RoundPort;
   const make=()=>createRoundRunner({port,mayShare:()=>true,scopes:spaces,now:()=>new Date(0),models:{writer:'small',reviewer:'large',forRound:()=>({}) as never},reviewer:{principalId:'reviewer',kind:'agent',model:'large'},
     writer:{principal:{id:'writer',clientInstallationId:'writer',projectId:'synthetic',spaceIds:names,purposes:[purpose],actor:{kind:'agent',model:'small'}},authorization:{actions:[],adapterIds:[],rightsPolicyIds:[]}},
     features:{readSource:async()=>({passages:[{id:'p1',text:'合成'}]}) as unknown as Source},digest:async()=>{await turn();return {submissions:[],notes:[],unknowns:[],unfinished:false};}});
